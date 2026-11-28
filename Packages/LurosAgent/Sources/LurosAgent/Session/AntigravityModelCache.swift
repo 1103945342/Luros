@@ -294,7 +294,7 @@ public enum AntigravityModelParser {
     ) -> (contextWindow: Int, maxTokens: Int, acceptsImages: Bool, reasoning: Bool) {
         let lower = id.lowercased()
         let isClaude = lower.contains("claude")
-        let defaultContext = isClaude ? 250_000 : AntigravityModels.defaultContextWindow
+        let defaultContext = isClaude ? 250_000 : 1_048_576
         let defaultOutput = isClaude ? 64_000 : 65_536
 
         let contextWindow: Int = catalog?.contextWindow
