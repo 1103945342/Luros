@@ -1360,7 +1360,7 @@ final class ChatController: UIViewController {
         if let poolID = accountPoolIDs[key], let matched = quotaSnapshots[poolID] {
             return matched
         }
-        let resolvedStoreID = selection.storeID ?? selection.provider.storeID
+        let resolvedStoreID = selection.storeID ?? EnabledModels.storeID(of: selection.provider)
         if let oauthMatch = quotaSnapshots["oauth:\(resolvedStoreID)"] {
             return oauthMatch
         }

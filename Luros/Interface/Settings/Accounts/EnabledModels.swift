@@ -113,7 +113,7 @@ enum EnabledModels {
         return nil
     }
 
-    private static func storeID(of provider: AgentProvider) -> String {
+    static func storeID(of provider: AgentProvider) -> String {
         switch provider {
         case .githubCopilot: "github-copilot"
         case .anthropic: "anthropic-api-key"
