@@ -6,7 +6,7 @@ import LurosProtocol
 /// One model served by an Antigravity account, parsed from Code Assist's
 /// `fetchAvailableModels` response so both `AccountDesk` and chat sessions
 /// use the account's live model roster (including models newer than kwwk's
-/// bundled seed, and excluding tier-disabled models).
+/// bundled seed, and excluding tier-disabled/internal models).
 public struct AntigravityCachedModel: Codable, Sendable, Equatable {
     public var id: String
     public var name: String
@@ -16,6 +16,10 @@ public struct AntigravityCachedModel: Codable, Sendable, Equatable {
     public var reasoning: Bool
     public var efforts: [String]
     public var thinkingLevelMap: [String: String?]?
+    /// Maps each served wire variant ID (or the model's own ID) to Code Assist's
+    /// internal `model` enum string (`MODEL_PLACEHOLDER_...`) used in
+    /// `request.labels.model_enum`.
+    public var variantEnums: [String: String]?
 
     public init(
         id: String,
@@ -26,6 +30,7 @@ public struct AntigravityCachedModel: Codable, Sendable, Equatable {
         reasoning: Bool,
         efforts: [String],
         thinkingLevelMap: [String: String?]? = nil,
+        variantEnums: [String: String]? = nil,
     ) {
         self.id = id
         self.name = name
@@ -35,6 +40,7 @@ public struct AntigravityCachedModel: Codable, Sendable, Equatable {
         self.reasoning = reasoning
         self.efforts = efforts
         self.thinkingLevelMap = thinkingLevelMap
+        self.variantEnums = variantEnums
     }
 
     /// Applies this live entry onto `model` while keeping `model.api`,
@@ -51,10 +57,67 @@ public struct AntigravityCachedModel: Codable, Sendable, Equatable {
     }
 }
 
+/// Up-to-date Antigravity model family defaults for models newer than kwwk's
+/// bundled `antigravity-models.json` seed (e.g. `gemini-4-neon`), so even
+/// before a live `fetchAvailableModels` cache is populated, requests send valid
+/// variant IDs instead of bare family slugs that Code Assist rejects with 404.
+public enum AntigravityCatalogSupplement {
+    public static let entries: [AntigravityCachedModel] = [
+        AntigravityCachedModel(
+            id: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            contextWindow: 512_000,
+            maxTokens: 65_536,
+            acceptsImages: true,
+            reasoning: true,
+            efforts: ["low", "medium", "high", "xhigh"],
+            thinkingLevelMap: [
+                AgentReasoningEffort.off.rawValue: nil,
+                AgentReasoningEffort.minimal.rawValue: nil,
+                AgentReasoningEffort.low.rawValue: "gemini-4-neon-low",
+                AgentReasoningEffort.medium.rawValue: "gemini-4-neon-medium",
+                AgentReasoningEffort.high.rawValue: "gemini-4-neon-high",
+                AgentReasoningEffort.xhigh.rawValue: "gemini-4-neon-xhigh",
+                AgentReasoningEffort.max.rawValue: nil,
+            ],
+        ),
+    ]
+
+    private static let byID: [String: AntigravityCachedModel] = Dictionary(
+        uniqueKeysWithValues: entries.map { ($0.id, $0) },
+    )
+
+    public static func entry(for id: String) -> AntigravityCachedModel? {
+        if let direct = byID[id] {
+            return direct
+        }
+        for candidate in entries {
+            if candidate.thinkingLevelMap?.values.contains(where: { $0 == id }) == true {
+                return AntigravityCachedModel(
+                    id: id,
+                    name: candidate.name,
+                    contextWindow: candidate.contextWindow,
+                    maxTokens: candidate.maxTokens,
+                    acceptsImages: candidate.acceptsImages,
+                    reasoning: candidate.reasoning,
+                    efforts: candidate.efforts,
+                    thinkingLevelMap: nil,
+                )
+            }
+        }
+        return nil
+    }
+
+    public static func applying(to original: Model) -> Model {
+        guard let supplement = entry(for: original.id) else { return original }
+        return supplement.applying(to: original)
+    }
+}
+
 /// Parses Code Assist's `fetchAvailableModels` JSON payload into runnable chat
-/// models, folding per-level variants (`-low`, `-medium`, `-high`, `-xhigh`)
-/// into families with `thinkingLevelMap` so each effort selects a valid server
-/// model ID.
+/// models, folding per-level variants (`-low`, `-medium`, `-high`, `-xhigh`,
+/// `-max`) and `groupedModels` families into `thinkingLevelMap` so each effort
+/// selects a valid server model ID.
 public enum AntigravityModelParser {
     private static let retiredModels: Set<String> = [
         "gemini-2.5-flash",
@@ -99,6 +162,25 @@ public enum AntigravityModelParser {
             orderedIDs.append(id)
         }
 
+        // Parse `groupedModels` from Code Assist when present so server-declared
+        // variant groupings (e.g. `gemini-4-neon` -> `low/medium/high/xhigh`)
+        // take precedence over static heuristics.
+        var groupedVariantOwner: [String: (familyID: String, level: AgentReasoningEffort)] = [:]
+        if let groupedModels = payload["groupedModels"] as? [String: Any] {
+            for (groupID, rawGroup) in groupedModels {
+                guard let groupDict = rawGroup as? [String: Any],
+                      let levels = groupDict["supportedThinkingLevels"] as? [[String: Any]]
+                else { continue }
+                for item in levels {
+                    guard let suffix = item["thinkingSuffix"] as? String,
+                          let effort = AgentReasoningEffort(rawValue: suffix.lowercased())
+                    else { continue }
+                    let variantID = "\(groupID)-\(suffix.lowercased())"
+                    groupedVariantOwner[variantID] = (groupID, effort)
+                }
+            }
+        }
+
         // Precompute bundled catalog family reverse map: variantID -> (family, level)
         let catalogFamilies = ModelsCatalog.models(for: AntigravityModels.provider)
         var catalogVariantOwner: [String: (family: Model, level: AgentReasoningEffort)] = [:]
@@ -115,12 +197,30 @@ public enum AntigravityModelParser {
             let dict: [String: Any]
             let familyID: String
             let level: AgentReasoningEffort?
+            let isTiered: Bool
             let catalogFamily: Model?
+            let modelEnum: String?
         }
 
         var enabledEntries: [RawEntry] = []
         for id in orderedIDs {
             guard let dict = rawModels[id] as? [String: Any], isEnabledChatModel(id: id, dict: dict) else {
+                continue
+            }
+            let modelEnum = (dict["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedEnum = (modelEnum?.isEmpty == false) ? modelEnum : nil
+
+            if let grouped = groupedVariantOwner[id] {
+                let catalog = ModelsCatalog.model(provider: AntigravityModels.provider, id: grouped.familyID)
+                enabledEntries.append(RawEntry(
+                    id: id,
+                    dict: dict,
+                    familyID: grouped.familyID,
+                    level: grouped.level,
+                    isTiered: false,
+                    catalogFamily: catalog,
+                    modelEnum: resolvedEnum,
+                ))
                 continue
             }
             if let mapped = catalogVariantOwner[id] {
@@ -129,7 +229,9 @@ public enum AntigravityModelParser {
                     dict: dict,
                     familyID: mapped.family.id,
                     level: mapped.level,
+                    isTiered: false,
                     catalogFamily: mapped.family,
+                    modelEnum: resolvedEnum,
                 ))
                 continue
             }
@@ -140,7 +242,23 @@ public enum AntigravityModelParser {
                     dict: dict,
                     familyID: matched.familyID,
                     level: matched.level,
+                    isTiered: false,
                     catalogFamily: catalog,
+                    modelEnum: resolvedEnum,
+                ))
+                continue
+            }
+            if id.lowercased().hasSuffix("-tiered"), id.count > "-tiered".count {
+                let baseFamily = String(id.dropLast("-tiered".count))
+                let catalog = ModelsCatalog.model(provider: AntigravityModels.provider, id: baseFamily)
+                enabledEntries.append(RawEntry(
+                    id: id,
+                    dict: dict,
+                    familyID: baseFamily,
+                    level: nil,
+                    isTiered: true,
+                    catalogFamily: catalog,
+                    modelEnum: resolvedEnum,
                 ))
                 continue
             }
@@ -150,7 +268,9 @@ public enum AntigravityModelParser {
                 dict: dict,
                 familyID: id,
                 level: nil,
+                isTiered: false,
                 catalogFamily: catalog,
+                modelEnum: resolvedEnum,
             ))
         }
 
@@ -168,12 +288,16 @@ public enum AntigravityModelParser {
         for familyID in familyOrder {
             guard let variants = grouped[familyID], let primary = variants.first else { continue }
             let leveled = variants.filter { $0.level != nil }
+            let tiered = variants.first { $0.isTiered }
 
-            // If a family has explicit level variants (e.g. -low/-medium/-high),
-            // expose the family with an explicit `thinkingLevelMap` containing ONLY
-            // the variants this account actually serves.
-            // Exception: if there is a standalone entry with the exact `familyID`
-            // and no leveled variants, emit it directly without a level map.
+            var variantEnums: [String: String] = [:]
+            for variant in variants {
+                if let modelEnum = variant.modelEnum {
+                    variantEnums[variant.id] = modelEnum
+                }
+            }
+            let storedEnums = variantEnums.isEmpty ? nil : variantEnums
+
             if !leveled.isEmpty {
                 var map: [String: String?] = [
                     AgentReasoningEffort.off.rawValue: nil,
@@ -195,11 +319,20 @@ public enum AntigravityModelParser {
                     .map(\.rawValue)
 
                 let catalog = primary.catalogFamily
-                let displayName = catalog?.name ?? strippedDisplayName(
-                    (primary.dict["displayName"] as? String) ?? familyID,
-                    fallbackID: familyID,
+                let supplement = AntigravityCatalogSupplement.entry(for: familyID)
+                let displayName = catalog?.name
+                    ?? supplement?.name
+                    ?? strippedDisplayName(
+                        (primary.dict["displayName"] as? String) ?? familyID,
+                        fallbackID: familyID,
+                    )
+                let metadata = modelMetadata(
+                    id: familyID,
+                    dict: primary.dict,
+                    catalog: catalog,
+                    supplement: supplement,
+                    hasLevelVariants: true,
                 )
-                let metadata = modelMetadata(id: familyID, dict: primary.dict, catalog: catalog, hasLevelVariants: true)
                 result.append(AntigravityCachedModel(
                     id: familyID,
                     name: displayName,
@@ -209,23 +342,71 @@ public enum AntigravityModelParser {
                     reasoning: !efforts.isEmpty || metadata.reasoning,
                     efforts: efforts,
                     thinkingLevelMap: map,
+                    variantEnums: storedEnums,
                 ))
-            } else {
-                let catalog = primary.catalogFamily
-                let displayName = catalog?.name ?? {
-                    let raw = (primary.dict["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return (raw?.isEmpty == false ? raw! : primary.id)
-                }()
-                let metadata = modelMetadata(id: primary.id, dict: primary.dict, catalog: catalog, hasLevelVariants: false)
-                let efforts: [String]
-                if let catalog {
-                    efforts = supportedThinkingLevels(catalog).map(\.rawValue)
-                } else if metadata.reasoning, geminiGeneration(primary.id) >= 3 {
-                    efforts = [
+            } else if let tiered {
+                // When Code Assist serves only `<family>-tiered` (which takes
+                // `thinkingLevel` in `generationConfig.thinkingConfig`), expose
+                // the family ID with every supported effort mapped to that
+                // `-tiered` wire ID so `variantId` always emits the valid ID.
+                let catalog = tiered.catalogFamily
+                let supplement = AntigravityCatalogSupplement.entry(for: familyID)
+                let displayName = catalog?.name
+                    ?? supplement?.name
+                    ?? strippedDisplayName(
+                        (tiered.dict["displayName"] as? String) ?? familyID,
+                        fallbackID: familyID,
+                    )
+                let metadata = modelMetadata(
+                    id: familyID,
+                    dict: tiered.dict,
+                    catalog: catalog,
+                    supplement: supplement,
+                    hasLevelVariants: true,
+                )
+                let map: [String: String?] = [
+                    AgentReasoningEffort.off.rawValue: nil,
+                    AgentReasoningEffort.minimal.rawValue: nil,
+                    AgentReasoningEffort.low.rawValue: tiered.id,
+                    AgentReasoningEffort.medium.rawValue: tiered.id,
+                    AgentReasoningEffort.high.rawValue: tiered.id,
+                    AgentReasoningEffort.xhigh.rawValue: nil,
+                    AgentReasoningEffort.max.rawValue: nil,
+                ]
+                result.append(AntigravityCachedModel(
+                    id: familyID,
+                    name: displayName,
+                    contextWindow: metadata.contextWindow,
+                    maxTokens: metadata.maxTokens,
+                    acceptsImages: metadata.acceptsImages,
+                    reasoning: true,
+                    efforts: [
                         AgentReasoningEffort.low.rawValue,
                         AgentReasoningEffort.medium.rawValue,
                         AgentReasoningEffort.high.rawValue,
-                    ]
+                    ],
+                    thinkingLevelMap: map,
+                    variantEnums: storedEnums,
+                ))
+            } else {
+                let catalog = primary.catalogFamily
+                let supplement = AntigravityCatalogSupplement.entry(for: primary.id)
+                let displayName = catalog?.name ?? supplement?.name ?? {
+                    let raw = (primary.dict["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (raw?.isEmpty == false ? raw! : primary.id)
+                }()
+                let metadata = modelMetadata(
+                    id: primary.id,
+                    dict: primary.dict,
+                    catalog: catalog,
+                    supplement: supplement,
+                    hasLevelVariants: false,
+                )
+                let efforts: [String]
+                if let catalog {
+                    efforts = supportedThinkingLevels(catalog).map(\.rawValue)
+                } else if let supplement {
+                    efforts = supplement.efforts
                 } else if metadata.reasoning {
                     efforts = [
                         AgentReasoningEffort.low.rawValue,
@@ -244,6 +425,7 @@ public enum AntigravityModelParser {
                     reasoning: metadata.reasoning,
                     efforts: efforts,
                     thinkingLevelMap: nil,
+                    variantEnums: storedEnums,
                 ))
             }
         }
@@ -252,6 +434,7 @@ public enum AntigravityModelParser {
 
     private static func isEnabledChatModel(id: String, dict: [String: Any]) -> Bool {
         guard !id.isEmpty, id.count <= 256, AntigravityOAuth.isChatModel(id) else { return false }
+        if dict["isInternal"] as? Bool == true { return false }
         if dict["disabled"] as? Bool == true || id.hasSuffix("-disabled") { return false }
         if let tag = dict["tagTitle"] as? String, tag.caseInsensitiveCompare("Unavailable") == .orderedSame {
             return false
@@ -290,45 +473,46 @@ public enum AntigravityModelParser {
         id: String,
         dict: [String: Any],
         catalog: Model?,
+        supplement: AntigravityCachedModel?,
         hasLevelVariants: Bool,
     ) -> (contextWindow: Int, maxTokens: Int, acceptsImages: Bool, reasoning: Bool) {
         let lower = id.lowercased()
         let isClaude = lower.contains("claude")
-        let defaultContext = isClaude ? 250_000 : 1_048_576
+        let defaultContext = isClaude ? 250_000 : (lower.contains("gemini-4-neon") ? 512_000 : 1_048_576)
         let defaultOutput = isClaude ? 64_000 : 65_536
 
-        let contextWindow: Int = catalog?.contextWindow
-            ?? (dict["contextWindow"] as? Int)
+        let contextWindow: Int = (dict["contextWindow"] as? Int)
             ?? (dict["maxInputTokens"] as? Int)
             ?? ((dict["maxTokens"] as? Int).flatMap { $0 >= 128_000 ? $0 : nil })
+            ?? catalog?.contextWindow
+            ?? supplement?.contextWindow
             ?? defaultContext
-        let maxTokens: Int = catalog?.maxTokens
-            ?? (dict["maxOutputTokens"] as? Int)
+        let maxTokens: Int = (dict["maxOutputTokens"] as? Int)
+            ?? catalog?.maxTokens
+            ?? supplement?.maxTokens
             ?? defaultOutput
-        let acceptsImages: Bool = catalog?.input.contains(.image)
-            ?? (dict["supportsImages"] as? Bool ?? !lower.hasPrefix("gpt-oss"))
-        let reasoning: Bool = catalog?.reasoning
-            ?? (dict["supportsThinking"] as? Bool)
+        let acceptsImages: Bool = (dict["supportsImages"] as? Bool)
+            ?? catalog?.input.contains(.image)
+            ?? supplement?.acceptsImages
+            ?? !lower.hasPrefix("gpt-oss")
+        let reasoning: Bool = (dict["supportsThinking"] as? Bool)
+            ?? catalog?.reasoning
+            ?? supplement?.reasoning
             ?? (hasLevelVariants || (!lower.hasPrefix("gpt-oss") && !(isClaude && !lower.contains("thinking"))))
         return (contextWindow, maxTokens, acceptsImages, reasoning)
-    }
-
-    private static func geminiGeneration(_ id: String) -> Int {
-        let lower = id.lowercased()
-        guard let range = lower.range(of: #"(?:^|/)gemini-(\d+)"#, options: .regularExpression) else { return 0 }
-        let digits = lower[range].reversed().prefix { $0.isNumber }.reversed()
-        return Int(String(digits)) ?? 0
     }
 }
 
 /// Per-account live Antigravity model catalog cache, persisted without
 /// credentials under `LurosDataRoot` so both `credential-import` and chat
-/// session workers resolve the exact live variants for each account.
+/// session workers resolve the exact live variants and `model_enum` labels
+/// for each account.
 public final class AntigravityModelCache: @unchecked Sendable {
     public static let shared = AntigravityModelCache()
 
     private struct StoredCatalog: Codable {
         var fetchedAt: Date
+        var projectID: String?
         var models: [AntigravityCachedModel]
     }
 
@@ -339,38 +523,134 @@ public final class AntigravityModelCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var memory: [Key: StoredCatalog] = [:]
+    private var projectToStore: [String: Key] = [:]
+    private var enumsByProject: [String: [String: String]] = [:]
 
     public init() {}
 
     public func models(for storeID: String, dataRoot: LurosDataRoot? = nil) -> [AntigravityCachedModel]? {
-        let root = dataRoot ?? .current
-        let key = Key(rootPath: root.url.path, storeID: storeID)
-        if let cached = lock.withLock({ memory[key] }) {
-            return cached.models
-        }
-        guard let disk = readFromDisk(storeID: storeID, dataRoot: root) else { return nil }
-        lock.withLock { memory[key] = disk }
-        return disk.models
+        catalog(for: storeID, dataRoot: dataRoot)?.models
+    }
+
+    public func isFresh(for storeID: String, maxAge: TimeInterval, dataRoot: LurosDataRoot? = nil) -> Bool {
+        guard let entry = catalog(for: storeID, dataRoot: dataRoot) else { return false }
+        return Date().timeIntervalSince(entry.fetchedAt) < maxAge
     }
 
     public func model(for storeID: String, id: String, dataRoot: LurosDataRoot? = nil) -> AntigravityCachedModel? {
-        models(for: storeID, dataRoot: dataRoot)?.first { $0.id == id }
+        guard let list = models(for: storeID, dataRoot: dataRoot) else { return nil }
+        if let exact = list.first(where: { $0.id == id }) {
+            return exact
+        }
+        for family in list {
+            if family.thinkingLevelMap?.values.contains(where: { $0 == id }) == true {
+                return AntigravityCachedModel(
+                    id: id,
+                    name: family.name,
+                    contextWindow: family.contextWindow,
+                    maxTokens: family.maxTokens,
+                    acceptsImages: family.acceptsImages,
+                    reasoning: family.reasoning,
+                    efforts: family.efforts,
+                    thinkingLevelMap: nil,
+                    variantEnums: family.variantEnums,
+                )
+            }
+        }
+        return nil
     }
 
-    public func store(_ models: [AntigravityCachedModel], for storeID: String, dataRoot: LurosDataRoot? = nil) {
+    public func store(
+        _ models: [AntigravityCachedModel],
+        for storeID: String,
+        projectID: String? = nil,
+        dataRoot: LurosDataRoot? = nil,
+    ) {
         let root = dataRoot ?? .current
         let key = Key(rootPath: root.url.path, storeID: storeID)
-        let entry = StoredCatalog(fetchedAt: Date(), models: models)
-        lock.withLock { memory[key] = entry }
+        let resolvedProject = projectID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveProject = (resolvedProject?.isEmpty == false)
+            ? resolvedProject
+            : lock.withLock { memory[key]?.projectID }
+        let entry = StoredCatalog(fetchedAt: Date(), projectID: effectiveProject, models: models)
+        lock.withLock {
+            memory[key] = entry
+            indexLocked(entry, for: key)
+        }
         writeToDisk(entry, storeID: storeID, dataRoot: root)
+    }
+
+    public func bindProject(_ projectID: String, to storeID: String, dataRoot: LurosDataRoot? = nil) {
+        let trimmed = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let root = dataRoot ?? .current
+        let key = Key(rootPath: root.url.path, storeID: storeID)
+        _ = catalog(for: storeID, dataRoot: root)
+        lock.withLock {
+            projectToStore[trimmed] = key
+            if var entry = memory[key] {
+                entry.projectID = trimmed
+                memory[key] = entry
+                indexLocked(entry, for: key)
+            }
+        }
+    }
+
+    public func modelEnum(projectID: String, variantID: String) -> String? {
+        let trimmed = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return lock.withLock { enumsByProject[trimmed]?[variantID] }
+    }
+
+    public func models(forProject projectID: String) -> [AntigravityCachedModel]? {
+        let trimmed = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return lock.withLock {
+            guard let key = projectToStore[trimmed] else { return nil }
+            return memory[key]?.models
+        }
     }
 
     public func remove(storeID: String, dataRoot: LurosDataRoot? = nil) {
         let root = dataRoot ?? .current
         let key = Key(rootPath: root.url.path, storeID: storeID)
-        lock.withLock { memory[key] = nil }
+        lock.withLock {
+            if let removed = memory.removeValue(forKey: key), let projectID = removed.projectID {
+                if projectToStore[projectID] == key {
+                    projectToStore.removeValue(forKey: projectID)
+                    enumsByProject.removeValue(forKey: projectID)
+                }
+            }
+            projectToStore = projectToStore.filter { $0.value != key }
+        }
         let url = root.antigravityModelsFile(for: storeID)
         try? FileManager.default.removeItem(at: url)
+    }
+
+    private func catalog(for storeID: String, dataRoot: LurosDataRoot?) -> StoredCatalog? {
+        let root = dataRoot ?? .current
+        let key = Key(rootPath: root.url.path, storeID: storeID)
+        if let cached = lock.withLock({ memory[key] }) {
+            return cached
+        }
+        guard let disk = readFromDisk(storeID: storeID, dataRoot: root) else { return nil }
+        lock.withLock {
+            memory[key] = disk
+            indexLocked(disk, for: key)
+        }
+        return disk
+    }
+
+    private func indexLocked(_ entry: StoredCatalog, for key: Key) {
+        guard let projectID = entry.projectID, !projectID.isEmpty else { return }
+        projectToStore[projectID] = key
+        var map: [String: String] = [:]
+        for model in entry.models {
+            for (variantID, modelEnum) in model.variantEnums ?? [:] {
+                map[variantID] = modelEnum
+            }
+        }
+        enumsByProject[projectID] = map
     }
 
     private func readFromDisk(storeID: String, dataRoot: LurosDataRoot) -> StoredCatalog? {

@@ -176,7 +176,14 @@ enum AgentModelTester {
         case .quotaExhausted: reason = "The model account's quota is exhausted."
         case .rateLimited: reason = "The model provider rate-limited the request."
         case .contextTooLong: reason = "The model provider rejected the input as too large."
-        case .requestRejected: reason = "The model provider rejected the request."
+        case .requestRejected:
+            if failure.httpStatus == 404,
+               failure.message.localizedCaseInsensitiveContains("this account is not served")
+            {
+                reason = "This account does not have access to the selected model."
+            } else {
+                reason = "The model provider rejected the request."
+            }
         case .serviceUnavailable: reason = "The model provider is unavailable."
         case .timeout: reason = "The model request timed out."
         case .network: reason = "The connection to the model provider failed."

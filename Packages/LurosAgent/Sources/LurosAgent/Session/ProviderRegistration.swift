@@ -13,6 +13,7 @@ public enum ProviderRegistration {
         parameters: AgentModelParameters? = nil,
         quotaStore: QuotaCacheStore? = nil,
         dataRoot: LurosDataRoot? = nil,
+        refreshAntigravityCatalog: Bool = false,
     ) async throws -> ResolvedAuth? {
         guard let credentials = try await manager.credentials(for: storeID) else { return nil }
         // A second account of one provider (`anthropic#2`) registers as the
@@ -112,13 +113,42 @@ public enum ProviderRegistration {
             catalogKey: catalogKey(storeID: baseStoreID),
             parameters: parameters,
         )
-        if baseStoreID == "antigravity",
-           let live = AntigravityModelCache.shared.model(for: storeID, id: model.id, dataRoot: dataRoot)
-        {
-            model = live.applying(to: model)
+        if baseStoreID == "antigravity" {
+            await APIRegistry.shared.register(
+                AntigravityProvider(
+                    client: AntigravityTransportClient.shared,
+                    hubVersion: AntigravityHubVersion(fixed: AntigravityHubVersionClient.fallbackVersion),
+                ),
+                scope: AntigravityModels.provider,
+            )
+            if refreshAntigravityCatalog,
+               !AntigravityModelCache.shared.isFresh(for: storeID, maxAge: 600, dataRoot: dataRoot)
+            {
+                await warmAntigravityCatalog(
+                    storeID: storeID,
+                    credentials: credentials,
+                    manager: manager,
+                    dataRoot: dataRoot,
+                )
+            }
+            if let projectID = AntigravityOAuth.projectId(credentials) {
+                AntigravityModelCache.shared.bindProject(projectID, to: storeID, dataRoot: dataRoot)
+            }
+            if let live = AntigravityModelCache.shared.model(for: storeID, id: model.id, dataRoot: dataRoot) {
+                model = live.applying(to: model)
+            } else {
+                model = AntigravityCatalogSupplement.applying(to: model)
+            }
             if let parameters {
                 model = ProviderResolver.applying(parameters, to: model)
             }
+            return ResolvedAuth(
+                model: model,
+                modelLabel: resolved.modelLabel,
+                authResolver: antigravityAuthResolver(storeID: storeID, manager: manager),
+                providerSlots: resolved.providerSlots,
+                authResolvers: resolved.authResolvers,
+            )
         }
         // Nobody promised a hand-entered endpoint takes OpenAI's `developer`
         // role, and a reasoning model sends its system prompt under it: the
@@ -168,6 +198,68 @@ public enum ProviderRegistration {
     static func namesStoredExtras(_ storeID: String) -> Bool {
         storeID == "antigravity" || storeID == "kiro"
             || storeID == QoderSite.global.id || storeID == QoderSite.cn.id
+    }
+
+    private static func antigravityAuthResolver(
+        storeID: String,
+        manager: OAuthManager,
+    ) -> @Sendable (Model, String?) async throws -> ResolvedProviderAuth? {
+        { _, _ in
+            do {
+                let authorization = try await manager.authorization(for: storeID)
+                guard let credentials = try await manager.credentials(for: storeID) else { return nil }
+                return ResolvedProviderAuth(
+                    token: authorization.apiKey,
+                    scheme: .bearer,
+                    metadata: credentials.extras.filter { ["projectId", "email", "tier", "paidTier"].contains($0.key) },
+                    onRejected: authorization.onRejected,
+                )
+            } catch OAuthError.missing, OAuthError.unknownProvider {
+                return nil
+            }
+        }
+    }
+
+    private static func warmAntigravityCatalog(
+        storeID: String,
+        credentials: OAuthCredentials,
+        manager: OAuthManager,
+        dataRoot: LurosDataRoot?,
+    ) async {
+        var liveCredentials = credentials
+        if let freshToken = try? await manager.apiKey(for: storeID), !freshToken.isEmpty {
+            liveCredentials = (try? await manager.credentials(for: storeID)) ?? credentials
+            liveCredentials.access = freshToken
+        }
+        if AntigravityOAuth.projectId(liveCredentials) == nil
+            || (AntigravityOAuth.tier(liveCredentials) == nil && AntigravityOAuth.paidTier(liveCredentials) == nil)
+        {
+            if let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: liveCredentials.access) {
+                if let projectId = meta.projectId, !projectId.isEmpty {
+                    liveCredentials.extras["projectId"] = .string(projectId)
+                }
+                if let tier = meta.tier, !tier.isEmpty {
+                    liveCredentials.extras["tier"] = .string(tier)
+                }
+                if let paidTier = meta.paidTier, !paidTier.isEmpty {
+                    liveCredentials.extras["paidTier"] = .string(paidTier)
+                }
+            }
+        }
+        guard AntigravityOAuth.projectId(liveCredentials) != nil else { return }
+        if let payload = try? await Deadline.within(.seconds(5), {
+            try await AntigravityLiveDiscovery.fetchAvailableModels(credentials: liveCredentials)
+        }) {
+            let parsed = AntigravityModelParser.parse(payload: payload)
+            if !parsed.isEmpty {
+                AntigravityModelCache.shared.store(
+                    parsed,
+                    for: storeID,
+                    projectID: AntigravityOAuth.projectId(liveCredentials),
+                    dataRoot: dataRoot,
+                )
+            }
+        }
     }
 
     /// The catalog a store id's models are filed under, when the two names

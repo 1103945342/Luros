@@ -60,5 +60,12 @@ struct ModelConnectivityTests {
         let reason = AgentModelTester.safeFailure(failure, phase: "authorization")
         #expect(reason.contains("401") && reason.contains("authorization"))
         #expect(!reason.contains("private-token") && !reason.contains("https://"))
+
+        let entitlement = ProviderFailure(
+            message: "Antigravity: this account is not served gemini-4-carbon-high (Requested entity was not found.)",
+            httpStatus: 404,
+        )
+        let entitlementReason = AgentModelTester.safeFailure(entitlement, phase: "response")
+        #expect(entitlementReason == "This account does not have access to the selected model. HTTP 404. Stage: response.")
     }
 }

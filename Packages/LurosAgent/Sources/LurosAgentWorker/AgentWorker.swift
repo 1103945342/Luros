@@ -310,7 +310,13 @@ public enum AgentWorker {
                 guard let taskID = request.taskID else {
                     throw LurosError(.badRequest, "agentSignIn comes with its task")
                 }
-                try await accounts.start(signIn, taskID: taskID, reporter: SignInReporter(context: context))
+                let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
+                try await accounts.start(
+                    signIn,
+                    taskID: taskID,
+                    dataRoot: LurosDataRoot(home: home),
+                    reporter: SignInReporter(context: context),
+                )
                 return TaskHandle(taskID: taskID, kind: .signIn)
             }
         case .agentSignInRespond:

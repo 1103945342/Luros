@@ -73,6 +73,11 @@ enum ProviderModels {
         }
         let catalog = catalogKey(provider, credentials: credentials)
         var models = catalog.map { ModelsCatalog.models(for: $0).map(\.id) } ?? []
+        if provider == .antigravity {
+            for supplement in AntigravityCatalogSupplement.entries where !models.contains(supplement.id) {
+                models.insert(supplement.id, at: 0)
+            }
+        }
         if case let .string(model)? = credentials.extras[AgentSignInField.defaultModel.rawValue], !model.isEmpty {
             models.removeAll { $0 == model }
             models.insert(model, at: 0)
@@ -147,6 +152,24 @@ enum ProviderModels {
                     reasoning: live.reasoning,
                     catalogName: capabilities[id]?.catalogName ?? live.id,
                     catalogTitle: live.name,
+                    catalogProvider: capabilities[id]?.catalogProvider ?? AntigravityModels.provider,
+                    source: capabilities[id]?.source ?? "catalog",
+                )
+            }
+        } else if provider == .antigravity {
+            for id in models {
+                guard let supplement = AntigravityCatalogSupplement.entry(for: id) else { continue }
+                let supplementEfforts = supplement.efforts.compactMap { AgentReasoningEffort(rawValue: $0) }
+                if !supplementEfforts.isEmpty {
+                    efforts[id] = supplementEfforts
+                }
+                capabilities[id] = AgentModelCapabilities(
+                    contextWindow: supplement.contextWindow,
+                    maxTokens: supplement.maxTokens,
+                    acceptsImages: supplement.acceptsImages,
+                    reasoning: supplement.reasoning,
+                    catalogName: capabilities[id]?.catalogName ?? supplement.id,
+                    catalogTitle: supplement.name,
                     catalogProvider: capabilities[id]?.catalogProvider ?? AntigravityModels.provider,
                     source: capabilities[id]?.source ?? "catalog",
                 )
@@ -238,17 +261,20 @@ enum ProviderModels {
     ) async throws -> [String] {
         let accountStoreID = storeID ?? provider.storeID
         if provider == .antigravity {
-            let hubVersion = await AntigravityHubVersion.shared.current(client: URLSessionHTTPClient.shared)
-            let payload = try await AntigravityOAuth.fetchAvailableModels(
+            let payload = try await AntigravityLiveDiscovery.fetchAvailableModels(
                 credentials: credentials,
-                hubVersion: hubVersion,
                 client: URLSessionHTTPClient.shared,
             )
             let parsed = AntigravityModelParser.parse(payload: payload)
             guard !parsed.isEmpty else {
                 throw LurosError(.unavailable, "The provider did not return a model list.")
             }
-            AntigravityModelCache.shared.store(parsed, for: accountStoreID, dataRoot: dataRoot)
+            AntigravityModelCache.shared.store(
+                parsed,
+                for: accountStoreID,
+                projectID: AntigravityOAuth.projectId(credentials),
+                dataRoot: dataRoot,
+            )
             return parsed.map(\.id)
         }
         // Trae's roster and Raccoon's catalogue are the account's own, read

@@ -197,6 +197,7 @@ public enum ProviderResolver {
                     parameters: modelParameters,
                     quotaStore: quotaStore,
                     dataRoot: dataRoot,
+                    refreshAntigravityCatalog: !(credentials is DeliveredCredentialSource),
                 )
             }
         } catch is Deadline.Exceeded {

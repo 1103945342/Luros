@@ -480,7 +480,12 @@ public actor AccountDesk {
     /// Accepts the task and starts the flow; its events and final `state`
     /// follow the reply. A method the provider does not offer is refused
     /// before anything starts, and the sign-in still running goes on.
-    public func start(_ request: AgentSignInRequest, taskID: TaskID, reporter: SignInReporter) async throws {
+    public func start(
+        _ request: AgentSignInRequest,
+        taskID: TaskID,
+        dataRoot: LurosDataRoot? = nil,
+        reporter: SignInReporter,
+    ) async throws {
         let method = request.method ?? request.provider.signInMethod
         guard request.provider.signInMethods.contains(method) else {
             throw LurosError(
@@ -499,7 +504,7 @@ public actor AccountDesk {
         let run = SignInRun(taskID: taskID, provider: request.provider, accountID: accountID, method: method)
         running = run
         run.work = Task { [weak self] in
-            await self?.perform(run, reporter: reporter)
+            await self?.perform(run, dataRoot: dataRoot, reporter: reporter)
         }
     }
 
@@ -583,6 +588,28 @@ public actor AccountDesk {
         let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: credentials)
         if !usesAPIKey {
             credentials = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials)
+        }
+        if provider == .antigravity,
+           AntigravityOAuth.projectId(credentials) == nil
+           || (AntigravityOAuth.tier(credentials) == nil && AntigravityOAuth.paidTier(credentials) == nil),
+           let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: credentials.access)
+        {
+            var changed = false
+            if let projectId = meta.projectId, !projectId.isEmpty, AntigravityOAuth.projectId(credentials) != projectId {
+                credentials.extras["projectId"] = .string(projectId)
+                changed = true
+            }
+            if let tier = meta.tier, !tier.isEmpty, AntigravityOAuth.tier(credentials) != tier {
+                credentials.extras["tier"] = .string(tier)
+                changed = true
+            }
+            if let paidTier = meta.paidTier, !paidTier.isEmpty, AntigravityOAuth.paidTier(credentials) != paidTier {
+                credentials.extras["paidTier"] = .string(paidTier)
+                changed = true
+            }
+            if changed {
+                try? await store.store(credentials, for: accountID)
+            }
         }
         let models: [String]
         do {
@@ -759,7 +786,7 @@ public actor AccountDesk {
         return SignInOptions(kimiIdentity: KimiIdentity.identity(recordedIn: previous))
     }
 
-    private func perform(_ run: SignInRun, reporter: SignInReporter) async {
+    private func perform(_ run: SignInRun, dataRoot: LurosDataRoot? = nil, reporter: SignInReporter) async {
         let taskID = run.taskID
         do {
             let options = await options(for: run)
@@ -777,6 +804,14 @@ public actor AccountDesk {
             } catch {
                 // A store error names a status, never the secret.
                 throw LurosError(.internal, "Unable to save your sign-in: \(error.localizedDescription). Try again.")
+            }
+            if run.provider == .antigravity, !(store is DeliveredCredentialSource) {
+                _ = try? await ProviderModels.fetch(
+                    .antigravity,
+                    storeID: run.accountID,
+                    credentials: signedIn,
+                    dataRoot: dataRoot,
+                )
             }
             reporter.finish(taskID, .succeeded, "You are signed in.")
         } catch {

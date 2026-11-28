@@ -220,4 +220,164 @@ struct ProviderModelsTests {
         #expect(AntigravityModels.variantId(model: resolved.model, reasoning: .high) == "gemini-4-neon-high")
         #expect(AntigravityModels.variantId(model: resolved.model, reasoning: .low) == "gemini-4-neon-low")
     }
+
+    @Test
+    func `Antigravity parser captures groupedModels, model enums, tiered variants, and filters isInternal`() async throws {
+        let payload: [String: Any] = [
+            "groupedModels": [
+                "gemini-4-neon": [
+                    "supportedThinkingLevels": [
+                        ["thinkingSuffix": "low"],
+                        ["thinkingSuffix": "medium"],
+                        ["thinkingSuffix": "high"],
+                        ["thinkingSuffix": "xhigh"],
+                    ],
+                ],
+            ],
+            "models": [
+                "gemini-4-neon-low": ["displayName": "Gemini 4 Neon (Low)", "model": "MODEL_PLACEHOLDER_M667", "maxTokens": 512_000, "maxOutputTokens": 65_536],
+                "gemini-4-neon-medium": ["displayName": "Gemini 4 Neon (Medium)", "model": "MODEL_PLACEHOLDER_M667"],
+                "gemini-4-neon-high": ["displayName": "Gemini 4 Neon (High)", "model": "MODEL_PLACEHOLDER_M667"],
+                "gemini-4-neon-xhigh": ["displayName": "Gemini 4 Neon (XHigh)", "model": "MODEL_PLACEHOLDER_M667"],
+                "gemini-4-carbon-tiered": ["displayName": "Gemini 4 Carbon", "model": "MODEL_PLACEHOLDER_M500", "maxOutputTokens": 262_144],
+                "internal-probe": ["displayName": "Internal", "isInternal": true],
+            ],
+        ]
+        let parsed = AntigravityModelParser.parse(payload: payload)
+        let byID = Dictionary(uniqueKeysWithValues: parsed.map { ($0.id, $0) })
+        #expect(byID["internal-probe"] == nil)
+
+        let neon = try #require(byID["gemini-4-neon"])
+        #expect(neon.efforts == ["low", "medium", "high", "xhigh"])
+        #expect(neon.contextWindow == 512_000)
+        #expect(neon.variantEnums?["gemini-4-neon-xhigh"] == "MODEL_PLACEHOLDER_M667")
+
+        let carbon = try #require(byID["gemini-4-carbon"])
+        #expect(carbon.thinkingLevelMap?["high"] == "gemini-4-carbon-tiered")
+        #expect(carbon.variantEnums?["gemini-4-carbon-tiered"] == "MODEL_PLACEHOLDER_M500")
+    }
+
+    @Test
+    func `Antigravity supplement supplies Gemini 4 Neon when live cache is absent`() async throws {
+        let creds = OAuthCredentials(
+            access: "ya29-ag",
+            refresh: "1//ag",
+            expires: .max,
+            extras: ["projectId": .string("proj-neon")],
+        )
+        let manager = OAuthManager(source: DeliveredCredentialSource(["antigravity": creds]))
+        let resolved = try #require(try await ProviderRegistration.resolve(
+            storeID: "antigravity",
+            manager: manager,
+            modelOverride: "gemini-4-neon",
+        ))
+        #expect(resolved.model.name == "Gemini 4 Neon")
+        #expect(resolved.model.contextWindow == 512_000)
+        #expect(AntigravityModels.variantId(model: resolved.model, reasoning: .high) == "gemini-4-neon-high")
+        #expect(AntigravityModels.variantId(model: resolved.model, reasoning: .xhigh) == "gemini-4-neon-xhigh")
+    }
+
+    @Test
+    func `Antigravity transport upgrades User-Agent, adds agent labels, keeps xhigh, and handles 404 host fallback`() async throws {
+        let ua = AntigravityHubVersionClient.formatUserAgent(version: "2.9.1")
+        #expect(ua.hasPrefix("antigravity/hub/2.36.0 (aidev_client; os_type=darwin; arch=arm64; cl="))
+
+        let tempHome = FileManager.default.temporaryDirectory.appendingPathComponent("ag-tx-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempHome) }
+        let root = LurosDataRoot(home: tempHome)
+        let parsed = AntigravityModelParser.parse(payload: [
+            "models": [
+                "gemini-4-neon-xhigh": ["displayName": "Gemini 4 Neon (XHigh)", "model": "MODEL_PLACEHOLDER_M667"],
+            ],
+        ])
+        AntigravityModelCache.shared.store(parsed, for: "antigravity", projectID: "proj-tx", dataRoot: root)
+        defer { AntigravityModelCache.shared.remove(storeID: "antigravity", dataRoot: root) }
+
+        final class RecordingHTTPClient: HTTPClient, @unchecked Sendable {
+            private let lock = NSLock()
+            var seenURLs: [URL] = []
+            var seenHeaders: [[String: String]] = []
+            var seenBodies: [[String: Any]] = []
+            var handler: @Sendable (URL, [String: String], Data?) -> (Int, Data)
+
+            init(handler: @escaping @Sendable (URL, [String: String], Data?) -> (Int, Data)) {
+                self.handler = handler
+            }
+
+            func stream(
+                url: URL,
+                method _: String,
+                headers: [String: String],
+                body: Data?,
+                cancellation _: CancellationHandle?,
+            ) async throws -> (HTTPURLResponse, AsyncThrowingStream<Data, Error>) {
+                let parsedBody = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+                lock.withLock {
+                    seenURLs.append(url)
+                    seenHeaders.append(headers)
+                    seenBodies.append(parsedBody)
+                }
+                let (status, payload) = handler(url, headers, body)
+                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [:])!
+                let stream = AsyncThrowingStream<Data, Error> { continuation in
+                    continuation.yield(payload)
+                    continuation.finish()
+                }
+                return (response, stream)
+            }
+        }
+
+        let recording = RecordingHTTPClient { url, _, _ in
+            if url.host == "daily-cloudcode-pa.googleapis.com" {
+                let body = Data(#"{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}"#.utf8)
+                return (404, body)
+            }
+            if url.host == "cloudcode-pa.googleapis.com" {
+                let body = Data("data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]}}]}}\n\n".utf8)
+                return (200, body)
+            }
+            return (404, Data())
+        }
+        let client = AntigravityTransportClient(
+            inner: recording,
+            versionClient: AntigravityHubVersionClient(fixed: "2.36.0"),
+        )
+        let envelope: [String: Any] = [
+            "model": "gemini-4-neon-xhigh",
+            "project": "proj-tx",
+            "userAgent": "antigravity",
+            "requestType": "agent",
+            "requestId": "agent-old",
+            "request": [
+                "sessionId": "-12345",
+                "contents": [["role": "user", "parts": [["text": "hi"]]]],
+                "generationConfig": ["thinkingConfig": ["includeThoughts": true, "thinkingLevel": "high"]],
+            ],
+        ]
+        let rawBody = try JSONSerialization.data(withJSONObject: envelope)
+        let (response, stream) = try await client.stream(
+            url: URL(string: "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse")!,
+            method: "POST",
+            headers: ["User-Agent": "antigravity/hub/2.9.1 darwin/arm64"],
+            body: rawBody,
+            cancellation: nil,
+        )
+        var collected = Data()
+        for try await chunk in stream { collected.append(chunk) }
+
+        #expect(response.statusCode == 200)
+        #expect(recording.seenURLs.map(\.host) == ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"])
+        #expect(recording.seenHeaders[0]["User-Agent"]?.contains("aidev_client;") == true)
+        #expect(recording.seenHeaders[0]["User-Agent"]?.contains("antigravity/hub/2.36.0") == true)
+
+        let body0 = recording.seenBodies[0]
+        #expect((body0["requestId"] as? String)?.hasPrefix("agent/") == true)
+        let req0 = try #require(body0["request"] as? [String: Any])
+        let labels = try #require(req0["labels"] as? [String: String])
+        #expect(labels["model_enum"] == "MODEL_PLACEHOLDER_M667")
+        #expect(labels["used_claude"] == "false")
+        #expect(labels["used_non_gemini_model"] == "false")
+        let thinking = try #require((req0["generationConfig"] as? [String: Any])?["thinkingConfig"] as? [String: Any])
+        #expect(thinking["thinkingLevel"] as? String == "xhigh")
+    }
 }
