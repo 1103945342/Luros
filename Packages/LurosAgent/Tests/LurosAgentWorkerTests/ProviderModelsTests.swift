@@ -278,16 +278,21 @@ struct ProviderModelsTests {
     }
 
     @Test
-    func `Antigravity transport upgrades User-Agent, adds agent labels, keeps xhigh, and handles 404 host fallback`() async throws {
+    func `Antigravity transport upgrades User-Agent, prepends identity, adds agent labels, keeps xhigh, and handles 404 host fallback`() async throws {
         let ua = AntigravityHubVersionClient.formatUserAgent(version: "2.9.1")
-        #expect(ua.hasPrefix("antigravity/hub/2.36.0 (aidev_client; os_type=darwin; arch=arm64; cl="))
+        #expect(ua == "antigravity/hub/2.35.2 (aidev_client; os_type=darwin; arch=arm64; cl=1029311855)")
+        #expect(AntigravityHubVersionClient.formatUserAgent(version: "9.9.9") == ua)
 
         let tempHome = FileManager.default.temporaryDirectory.appendingPathComponent("ag-tx-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempHome) }
         let root = LurosDataRoot(home: tempHome)
         let parsed = AntigravityModelParser.parse(payload: [
             "models": [
-                "gemini-4-neon-xhigh": ["displayName": "Gemini 4 Neon (XHigh)", "model": "MODEL_PLACEHOLDER_M667"],
+                "gemini-4-neon-xhigh": [
+                    "displayName": "Gemini 4 Neon (XHigh)",
+                    "model": "MODEL_PLACEHOLDER_M667",
+                    "modelProvider": "MODEL_PROVIDER_GOOGLE",
+                ],
             ],
         ])
         AntigravityModelCache.shared.store(parsed, for: "antigravity", projectID: "proj-tx", dataRoot: root)
@@ -340,7 +345,7 @@ struct ProviderModelsTests {
         }
         let client = AntigravityTransportClient(
             inner: recording,
-            versionClient: AntigravityHubVersionClient(fixed: "2.36.0"),
+            versionClient: AntigravityHubVersionClient(fixed: "2.35.2"),
         )
         let envelope: [String: Any] = [
             "model": "gemini-4-neon-xhigh",
@@ -368,16 +373,41 @@ struct ProviderModelsTests {
         #expect(response.statusCode == 200)
         #expect(recording.seenURLs.map(\.host) == ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"])
         #expect(recording.seenHeaders[0]["User-Agent"]?.contains("aidev_client;") == true)
-        #expect(recording.seenHeaders[0]["User-Agent"]?.contains("antigravity/hub/2.36.0") == true)
+        #expect(recording.seenHeaders[0]["User-Agent"]?.contains("antigravity/hub/2.35.2") == true)
 
         let body0 = recording.seenBodies[0]
         #expect((body0["requestId"] as? String)?.hasPrefix("agent/") == true)
         let req0 = try #require(body0["request"] as? [String: Any])
+        let sys0 = try #require(req0["systemInstruction"] as? [String: Any])
+        let sysParts = try #require(sys0["parts"] as? [[String: Any]])
+        #expect((sysParts.first?["text"] as? String)?.contains("<identity>") == true)
         let labels = try #require(req0["labels"] as? [String: String])
         #expect(labels["model_enum"] == "MODEL_PLACEHOLDER_M667")
         #expect(labels["used_claude"] == "false")
+        #expect(labels["used_claude_conservative"] == "false")
         #expect(labels["used_non_gemini_model"] == "false")
         let thinking = try #require((req0["generationConfig"] as? [String: Any])?["thinkingConfig"] as? [String: Any])
         #expect(thinking["thinkingLevel"] as? String == "xhigh")
+
+        // Enriches 403 error payloads with ErrorInfo reason codes so UI diagnostics show why.
+        let deniedClient = AntigravityTransportClient(
+            inner: RecordingHTTPClient { _, _, _ in
+                let payload = Data(#"{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED"}]}}"#.utf8)
+                return (403, payload)
+            },
+            versionClient: AntigravityHubVersionClient(fixed: "2.35.2"),
+        )
+        let (deniedResp, deniedStream) = try await deniedClient.stream(
+            url: URL(string: "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse")!,
+            method: "POST",
+            headers: [:],
+            body: rawBody,
+            cancellation: nil,
+        )
+        var deniedBytes = Data()
+        for try await chunk in deniedStream { deniedBytes.append(chunk) }
+        #expect(deniedResp.statusCode == 403)
+        let deniedText = String(decoding: deniedBytes, as: UTF8.self)
+        #expect(deniedText.contains("VALIDATION_REQUIRED"))
     }
 }

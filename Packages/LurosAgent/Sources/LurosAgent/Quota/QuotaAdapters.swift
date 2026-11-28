@@ -10,7 +10,32 @@ public struct DefaultKWWKQuotaUsageProvider: KWWKQuotaUsageProvider {
     public init() {}
 
     public func usage(for storeID: String, credentials: OAuthCredentials) async throws -> [OAuthUsageWindow]? {
-        guard let reader = OAuthUsage.readers[AccountIDs.base(of: storeID)] else { return nil }
+        let base = AccountIDs.base(of: storeID)
+        if base == "antigravity" {
+            var live = credentials
+            if AntigravityOAuth.projectId(live) == nil,
+               let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: live.access),
+               let projectId = meta.projectId, !projectId.isEmpty
+            {
+                live.extras["projectId"] = .string(projectId)
+                if let tier = meta.tier, !tier.isEmpty { live.extras["tier"] = .string(tier) }
+                if let paidTier = meta.paidTier, !paidTier.isEmpty { live.extras["paidTier"] = .string(paidTier) }
+            }
+            let models: [String: Any]
+            do {
+                models = try await AntigravityLiveDiscovery.fetchAvailableModels(credentials: live)
+            } catch let error as AntigravityLiveDiscovery.DiscoveryError {
+                if error.status == 429 {
+                    throw OAuthUsageError.rateLimited(retryAfterSeconds: OAuthUsage.retryAfterSeconds(nil))
+                }
+                throw OAuthUsageError.unavailable(providerId: base, status: error.status, detail: error.message)
+            } catch let error as OAuthError {
+                throw OAuthUsageError.unavailable(providerId: base, status: nil, detail: error.localizedDescription)
+            }
+            let summary = try? await AntigravityLiveDiscovery.retrieveUserQuotaSummary(credentials: live)
+            return AntigravityUsageReader.windows(models: models, summary: summary)
+        }
+        guard let reader = OAuthUsage.readers[base] else { return nil }
         return try await reader.usage(credentials, using: URLSessionHTTPClient.shared)
     }
 }

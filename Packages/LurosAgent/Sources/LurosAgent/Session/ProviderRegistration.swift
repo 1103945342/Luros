@@ -231,19 +231,15 @@ public enum ProviderRegistration {
             liveCredentials = (try? await manager.credentials(for: storeID)) ?? credentials
             liveCredentials.access = freshToken
         }
-        if AntigravityOAuth.projectId(liveCredentials) == nil
-            || (AntigravityOAuth.tier(liveCredentials) == nil && AntigravityOAuth.paidTier(liveCredentials) == nil)
-        {
-            if let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: liveCredentials.access) {
-                if let projectId = meta.projectId, !projectId.isEmpty {
-                    liveCredentials.extras["projectId"] = .string(projectId)
-                }
-                if let tier = meta.tier, !tier.isEmpty {
-                    liveCredentials.extras["tier"] = .string(tier)
-                }
-                if let paidTier = meta.paidTier, !paidTier.isEmpty {
-                    liveCredentials.extras["paidTier"] = .string(paidTier)
-                }
+        if let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: liveCredentials.access) {
+            if let projectId = meta.projectId, !projectId.isEmpty {
+                liveCredentials.extras["projectId"] = .string(projectId)
+            }
+            if let tier = meta.tier, !tier.isEmpty {
+                liveCredentials.extras["tier"] = .string(tier)
+            }
+            if let paidTier = meta.paidTier, !paidTier.isEmpty {
+                liveCredentials.extras["paidTier"] = .string(paidTier)
             }
         }
         let snapshot = liveCredentials

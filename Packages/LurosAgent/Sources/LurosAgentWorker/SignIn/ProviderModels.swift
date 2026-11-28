@@ -239,7 +239,12 @@ enum ProviderModels {
         dataRoot: LurosDataRoot? = nil,
     ) async -> [String: AgentModelLimits] {
         let resolvedStoreID = storeID ?? provider.storeID
-        let manager = OAuthManager(source: DeliveredCredentialSource([resolvedStoreID: credentials]))
+        let base = AccountIDs.base(of: resolvedStoreID)
+        let refreshers = KimiIdentity.refreshers(for: base)
+        let manager = OAuthManager(
+            source: DeliveredCredentialSource([resolvedStoreID: credentials]),
+            providers: base == resolvedStoreID ? refreshers : refreshers.map { AccountRefresher(base: $0, id: resolvedStoreID) },
+        )
         var limits: [String: AgentModelLimits] = [:]
         for model in models where limits[model] == nil && !model.isEmpty && model.count <= 256 {
             guard let resolved = try? await ProviderRegistration.resolve(

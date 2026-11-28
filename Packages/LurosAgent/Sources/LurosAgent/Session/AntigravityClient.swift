@@ -13,14 +13,18 @@ import FoundationNetworking
 public actor AntigravityHubVersionClient {
     public static let shared = AntigravityHubVersionClient()
 
-    public static let fallbackVersion = "2.36.0"
+    public static let fallbackVersion = "2.35.2"
     public static let fallbackChangelist = "1029311855"
+    public static let cliUserAgent = "antigravity/cli/1.5.18 (aidev_client; os_type=darwin; arch=arm64; cl=1030252320; auth_method=consumer)"
     public static let manifestURL = URL(
         string: "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml",
     )!
     public static let cacheLifetime: TimeInterval = 6 * 60 * 60
 
     /// Verified Hub changelists from official `language_server` metadata.
+    /// Each version and `cl=` belong to the same real build; unknown newer
+    /// manifest versions stay on the newest verified `(version, cl)` pair
+    /// rather than pairing an unverified version with an older build's `cl=`.
     private static let changelists: [String: String] = [
         "2.23.0": "998057262",
         "2.24.0": "1000335682",
@@ -32,7 +36,6 @@ public actor AntigravityHubVersionClient {
         "2.35.0": "1028447422",
         "2.35.1": "1029194470",
         "2.35.2": "1029311855",
-        "2.36.0": "1029311855",
     ]
 
     private let fixed: String?
@@ -71,9 +74,13 @@ public actor AntigravityHubVersionClient {
     }
 
     public static func formatUserAgent(version: String) -> String {
-        let effective = isAtLeast(version, floor: fallbackVersion) ? version : fallbackVersion
-        let cl = changelists[effective] ?? fallbackChangelist
-        return "antigravity/hub/\(effective) (aidev_client; os_type=darwin; arch=arm64; cl=\(cl))"
+        if isAtLeast(version, floor: fallbackVersion), let cl = changelists[version] {
+            return "antigravity/hub/\(version) (aidev_client; os_type=darwin; arch=arm64; cl=\(cl))"
+        }
+        if let cl = changelists[version], isAtLeast(version, floor: "2.32.1") {
+            return "antigravity/hub/\(version) (aidev_client; os_type=darwin; arch=arm64; cl=\(cl))"
+        }
+        return "antigravity/hub/\(fallbackVersion) (aidev_client; os_type=darwin; arch=arm64; cl=\(fallbackChangelist))"
     }
 
     static func fetch(client: any HTTPClient) async -> String? {
@@ -229,7 +236,8 @@ public enum AntigravityLiveDiscovery {
             paidTier: AntigravityOAuth.paidTier(credentials),
         )
         var lastError: Error = OAuthError.invalidResponse("Antigravity listed no models")
-        for host in [dailyHost, productionHost] {
+        var had404 = false
+        for host in [dailyHost, productionHost, sandboxDailyHost] {
             for tier in tiers {
                 var bodyObj: [String: Any] = ["project": projectId]
                 if !tier.isEmpty {
@@ -263,6 +271,9 @@ public enum AntigravityLiveDiscovery {
                 if response.statusCode == 401 {
                     throw err
                 }
+                if response.statusCode == 404 {
+                    had404 = true
+                }
                 if !tier.isEmpty, response.statusCode == 400 || response.statusCode == 404 {
                     lastError = err
                     continue
@@ -273,7 +284,65 @@ public enum AntigravityLiveDiscovery {
                 }
             }
         }
+        if had404, let url = URL(string: "\(dailyHost)/v1internal:fetchAvailableModels") {
+            let bodyData = try JSONSerialization.data(withJSONObject: ["project": projectId])
+            if let (response, data) = try? await client.request(
+                url: url,
+                method: "POST",
+                headers: [
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer \(credentials.access)",
+                    "User-Agent": AntigravityHubVersionClient.cliUserAgent,
+                ],
+                body: bodyData,
+            ), (200 ..< 300).contains(response.statusCode),
+                let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                let models = object["models"] as? [String: Any], !models.isEmpty
+            {
+                return object
+            }
+        }
         _ = refusedTiers
+        throw lastError
+    }
+
+    public static func retrieveUserQuotaSummary(
+        credentials: OAuthCredentials,
+        client: any HTTPClient = URLSessionHTTPClient.shared,
+        versionClient: AntigravityHubVersionClient = .shared,
+    ) async throws -> [String: Any] {
+        guard let projectId = AntigravityOAuth.projectId(credentials) else {
+            throw OAuthError.invalidResponse("the Antigravity login names no Google Cloud project")
+        }
+        let userAgent = await versionClient.userAgent(client: client)
+        let bodyData = try JSONSerialization.data(withJSONObject: ["project": projectId])
+        var lastError: Error = OAuthError.invalidResponse("Antigravity returned no quota summary")
+        for host in [dailyHost, productionHost] {
+            guard let url = URL(string: "\(host)/v1internal:retrieveUserQuotaSummary") else { continue }
+            let (response, data) = try await client.request(
+                url: url,
+                method: "POST",
+                headers: [
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer \(credentials.access)",
+                    "User-Agent": userAgent,
+                ],
+                body: bodyData,
+            )
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if (200 ..< 300).contains(response.statusCode) {
+                return object ?? [:]
+            }
+            let err = DiscoveryError(
+                method: "retrieveUserQuotaSummary",
+                status: response.statusCode,
+                message: apiErrorText(object, data: data),
+            )
+            if response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 429 {
+                throw err
+            }
+            lastError = err
+        }
         throw lastError
     }
 
@@ -376,6 +445,11 @@ public final class AntigravityTransportClient: HTTPClient, @unchecked Sendable {
             timeoutSeconds: timeoutSeconds,
         )
 
+        if response.statusCode == 403, url.path.contains("streamGenerateContent") {
+            let errorBytes = await Self.drain(stream)
+            return (response, Self.replay(Self.enriched403Payload(errorBytes)))
+        }
+
         guard response.statusCode == 404,
               url.path.contains("streamGenerateContent")
         else {
@@ -433,8 +507,29 @@ public final class AntigravityTransportClient: HTTPClient, @unchecked Sendable {
             }
         }
 
+        // Try once with the Antigravity CLI signature on dailyHost when Hub UA returns 404.
+        var cliHeaders = upgradedHeaders
+        cliHeaders["User-Agent"] = AntigravityHubVersionClient.cliUserAgent
+        if let result = try? await inner.stream(
+            url: url,
+            method: method,
+            headers: cliHeaders,
+            body: rewrittenBody,
+            cancellation: cancellation,
+            timeoutSeconds: timeoutSeconds,
+        ), (200 ..< 300).contains(result.0.statusCode) {
+            return result
+        }
+
         return (response, Self.replay(errorBytes))
     }
+
+    private static let identityPrefix = """
+    <identity>
+    You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.
+    You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.
+    </identity>
+    """
 
     /// Rewrites an Antigravity `streamGenerateContent` JSON envelope in place.
     func enhanceEnvelope(_ data: Data) -> Data {
@@ -459,6 +554,29 @@ public final class AntigravityTransportClient: HTTPClient, @unchecked Sendable {
                     break
                 }
             }
+        }
+
+        // Prepend the official Hub <identity> block on systemInstruction when absent.
+        if var sys = request["systemInstruction"] as? [String: Any],
+           var parts = sys["parts"] as? [[String: Any]]
+        {
+            let combined = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            if !combined.contains("<identity>") {
+                if let firstIndex = parts.firstIndex(where: { ($0["text"] as? String)?.isEmpty == false }),
+                   let existing = parts[firstIndex]["text"] as? String
+                {
+                    parts[firstIndex]["text"] = Self.identityPrefix + "\n\n" + existing
+                } else {
+                    parts.insert(["text": Self.identityPrefix], at: 0)
+                }
+                sys["parts"] = parts
+                request["systemInstruction"] = sys
+            }
+        } else {
+            request["systemInstruction"] = [
+                "role": "user",
+                "parts": [["text": Self.identityPrefix]],
+            ]
         }
 
         // Fix `thinkingLevel` when kwwk clamped `-xhigh` / `-max` to `"high"`.
@@ -495,15 +613,31 @@ public final class AntigravityTransportClient: HTTPClient, @unchecked Sendable {
             labels["model_enum"] = modelEnum
         }
         let lowerModel = modelID.lowercased()
-        let isClaude = lowerModel.contains("claude")
-        let isGemini = lowerModel.contains("gemini")
+        let cachedProvider = AntigravityModelCache.shared.modelProvider(projectID: projectID, variantID: modelID)
+        let isClaude = (cachedProvider == "MODEL_PROVIDER_ANTHROPIC") || lowerModel.contains("claude")
+        let isGemini = cachedProvider.map { $0 == "MODEL_PROVIDER_GOOGLE" } ?? lowerModel.contains("gemini")
         labels["used_claude"] = isClaude ? "true" : "false"
-        labels["used_claude_conservative"] = "false"
+        labels["used_claude_conservative"] = isClaude ? "true" : "false"
         labels["used_non_gemini_model"] = isGemini ? "false" : "true"
         request["labels"] = labels
 
         envelope["request"] = request
         return (try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys, .withoutEscapingSlashes])) ?? data
+    }
+
+    private static func enriched403Payload(_ data: Data) -> Data {
+        guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              var error = root["error"] as? [String: Any]
+        else { return data }
+        let details = (error["details"] as? [[String: Any]]) ?? []
+        let reason = details.compactMap { $0["reason"] as? String }.first { !$0.isEmpty }
+        let message = (error["message"] as? String) ?? ""
+        if let reason, !message.contains(reason) {
+            error["message"] = message.isEmpty ? "[\(reason)]" : "[\(reason)] \(message)"
+            root["error"] = error
+            return (try? JSONSerialization.data(withJSONObject: root)) ?? data
+        }
+        return data
     }
 
     private func fallbackVariantBody(for data: Data) -> Data? {

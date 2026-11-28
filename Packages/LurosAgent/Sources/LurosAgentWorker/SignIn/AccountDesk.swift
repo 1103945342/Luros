@@ -590,8 +590,6 @@ public actor AccountDesk {
             credentials = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials)
         }
         if provider == .antigravity,
-           AntigravityOAuth.projectId(credentials) == nil
-           || (AntigravityOAuth.tier(credentials) == nil && AntigravityOAuth.paidTier(credentials) == nil),
            let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: credentials.access)
         {
             var changed = false

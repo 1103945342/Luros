@@ -125,6 +125,10 @@ final class ChatController: UIViewController {
     private var loadedRulerIndices: [Int] = []
     private var modelLoader: Task<Void, Never>?
     private let modelAccounts = SharedModelLoad<[String: [String]], [AgentAccount]>()
+    private var quotaSnapshots: [String: AgentQuotaSnapshot] = [:]
+    private var accountPoolIDs: [String: String] = [:]
+    private var quotaLoader: Task<Void, Never>?
+    private var lastQuotaWorkingState = false
     @objc private dynamic weak var modelSheet: ComposerChoiceSheet?
     private static let modelLogger = Logger(subsystem: "com.fluoxetine.luros", category: "ModelPicker")
     private var selectionCheck: Task<Void, Never>?
@@ -260,6 +264,9 @@ final class ChatController: UIViewController {
         composer.onCompactContext = { [weak self] in
             guard let self, let chat else { return }
             ChatActions.askToCompact(for: chat.id, runtime: runtime, from: self)
+        }
+        composer.onRefreshQuota = { [weak self] in
+            self?.refreshActiveQuota(force: true)
         }
         composer.todoPanel.onHide = { [weak self] in self?.confirmHideTodoList() }
         composer.onRunCommand = { [weak self] command, arguments in
@@ -960,6 +967,10 @@ final class ChatController: UIViewController {
                     hasContent: !composer.draft.text.isEmpty || !composer.draft.attachments.isEmpty,
                 )
             }
+            if lastQuotaWorkingState, !summary.isWorking {
+                refreshActiveQuota(force: false)
+            }
+            lastQuotaWorkingState = summary.isWorking
 
         }
     }
@@ -1275,9 +1286,89 @@ final class ChatController: UIViewController {
         )
         composer.modelBar.setEfforts(selection?.supportedEfforts ?? [], selected: selection?.effort)
         composer.modelBar.setTiers(selection?.supportedTiers ?? [], selected: selection?.tier)
+        refreshActiveQuota(force: false)
     }
 
     // MARK: - Provider quota
+
+    private func refreshActiveQuota(force: Bool) {
+        let selection = chat.flatMap { ComposerModelSelection.selection(for: $0.id) }
+        guard let selection else {
+            quotaLoader?.cancel()
+            composer.setProviderQuota(nil, model: nil)
+            return
+        }
+        composer.setProviderQuota(matchedQuotaSnapshot(for: selection), model: selection.model)
+
+        quotaLoader?.cancel()
+        quotaLoader = Task { [weak self] in
+            guard let self else { return }
+            let accountKey = AccountNames.storageKey(provider: selection.provider, storeID: selection.storeID)
+            if accountPoolIDs[accountKey] == nil {
+                if let listed = try? await LurosService.app.agentAccountList(extraModels: [:], onlyExtraModels: true) {
+                    guard !Task.isCancelled else { return }
+                    for account in listed.accounts {
+                        if let poolID = account.poolID, !poolID.isEmpty {
+                            let key = AccountNames.storageKey(provider: account.provider, storeID: account.storeID)
+                            accountPoolIDs[key] = poolID
+                        }
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            if !force,
+               let cached = try? await LurosService.app.agentProviderQuota(
+                   provider: selection.provider,
+                   mode: .cachedOnly,
+                   foreground: true,
+                   force: false,
+               ),
+               !Task.isCancelled
+            {
+                applyQuotaResponse(cached, for: selection)
+            }
+
+            let mode: AgentQuotaFetchMode = force ? .manualRefresh : .attentionGated
+            if let live = try? await LurosService.app.agentProviderQuota(
+                provider: selection.provider,
+                mode: mode,
+                foreground: true,
+                force: force,
+            ),
+               !Task.isCancelled
+            {
+                applyQuotaResponse(live, for: selection)
+            }
+        }
+    }
+
+    private func applyQuotaResponse(_ response: AgentProviderQuotaResponse, for expected: ComposerModelSelection) {
+        for snapshot in response.quotas {
+            quotaSnapshots[snapshot.poolID] = snapshot
+        }
+        guard let current = chat.flatMap({ ComposerModelSelection.selection(for: $0.id) }),
+              current.provider == expected.provider,
+              current.storeID == expected.storeID,
+              current.model == expected.model
+        else { return }
+        composer.setProviderQuota(matchedQuotaSnapshot(for: current), model: current.model)
+    }
+
+    private func matchedQuotaSnapshot(for selection: ComposerModelSelection) -> AgentQuotaSnapshot? {
+        let key = AccountNames.storageKey(provider: selection.provider, storeID: selection.storeID)
+        if let poolID = accountPoolIDs[key], let matched = quotaSnapshots[poolID] {
+            return matched
+        }
+        let resolvedStoreID = selection.storeID ?? selection.provider.storeID
+        if let oauthMatch = quotaSnapshots["oauth:\(resolvedStoreID)"] {
+            return oauthMatch
+        }
+        if selection.storeID == nil {
+            return quotaSnapshots.values.first { $0.provider == selection.provider }
+        }
+        return nil
+    }
 
     /// The usage icon on a model group opens that account's quota over the
     /// picker, which asks afresh and comes back here (owner, 2026-11-28).

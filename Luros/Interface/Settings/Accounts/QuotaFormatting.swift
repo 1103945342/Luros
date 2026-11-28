@@ -200,6 +200,7 @@ enum QuotaFormatting {
 
     struct ComposerQuotaDisplay: Equatable {
         var badgeText: String
+        var remainingPercent: Decimal?
         var usedPercent: Decimal?
         var headline: String
         var detail: String
@@ -208,36 +209,49 @@ enum QuotaFormatting {
 
     static func primaryWindow(in snapshot: AgentQuotaSnapshot, for model: String?) -> AgentQuotaWindow? {
         guard !snapshot.windows.isEmpty else { return nil }
-        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !model.isEmpty {
-            if let exact = snapshot.windows.first(where: {
-                let idBase = $0.id.lowercased().split(separator: ":").first.map(String.init) ?? $0.id.lowercased()
-                return idBase == model || model.hasPrefix(idBase) || idBase.hasPrefix(model) || $0.label.lowercased() == model
-            }) {
-                return exact
+        if let rawModel = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !rawModel.isEmpty {
+            let familyBase = strippingModelTierSuffix(rawModel)
+            let directMatches = snapshot.windows.filter { window in
+                let idBase = window.id.lowercased().split(separator: ":").first.map(String.init) ?? window.id.lowercased()
+                let label = window.label.lowercased()
+                return idBase == rawModel
+                    || idBase == familyBase
+                    || rawModel.hasPrefix(idBase)
+                    || idBase.hasPrefix(rawModel)
+                    || idBase.hasPrefix(familyBase + "-")
+                    || label == rawModel
+                    || label == familyBase
             }
-            if model.contains("gemini"),
-               let gemini = snapshot.windows.first(where: {
-                   $0.id.lowercased().hasPrefix("gemini") || $0.label.lowercased().contains("gemini")
-               })
-            {
-                return gemini
+            if let picked = preferredWindow(from: directMatches) {
+                return picked
             }
-            if model.contains("claude") || model.contains("gpt"),
-               let pool = snapshot.windows.first(where: {
-                   $0.id.lowercased().hasPrefix("claude-gpt") || $0.label.lowercased().contains("claude & gpt")
-               })
-            {
-                return pool
+            if rawModel.contains("gemini") {
+                let geminiMatches = snapshot.windows.filter {
+                    $0.id.lowercased().hasPrefix("gemini") || $0.label.lowercased().contains("gemini")
+                }
+                if let picked = preferredWindow(from: geminiMatches) {
+                    return picked
+                }
             }
-            if model.contains("opus"),
-               let opus = snapshot.windows.first(where: { $0.label.lowercased().contains("opus") })
-            {
-                return opus
+            if rawModel.contains("claude") || rawModel.contains("gpt") {
+                let poolMatches = snapshot.windows.filter {
+                    $0.id.lowercased().hasPrefix("claude-gpt") || $0.label.lowercased().contains("claude & gpt")
+                }
+                if let picked = preferredWindow(from: poolMatches) {
+                    return picked
+                }
             }
-            if model.contains("sonnet"),
-               let sonnet = snapshot.windows.first(where: { $0.label.lowercased().contains("sonnet") })
-            {
-                return sonnet
+            if rawModel.contains("opus") {
+                let opusMatches = snapshot.windows.filter { $0.label.lowercased().contains("opus") }
+                if let picked = preferredWindow(from: opusMatches) {
+                    return picked
+                }
+            }
+            if rawModel.contains("sonnet") {
+                let sonnetMatches = snapshot.windows.filter { $0.label.lowercased().contains("sonnet") }
+                if let picked = preferredWindow(from: sonnetMatches) {
+                    return picked
+                }
             }
         }
         return snapshot.windows.first(where: { $0.id == "fiveHour" })
@@ -245,30 +259,53 @@ enum QuotaFormatting {
             ?? snapshot.windows.first
     }
 
+    private static func preferredWindow(from candidates: [AgentQuotaWindow]) -> AgentQuotaWindow? {
+        guard !candidates.isEmpty else { return nil }
+        return candidates.min { lhs, rhs in
+            let lhsWeekly = lhs.id.hasSuffix(":sevenDay") || lhs.windowSeconds == 604_800
+            let rhsWeekly = rhs.id.hasSuffix(":sevenDay") || rhs.windowSeconds == 604_800
+            if lhsWeekly != rhsWeekly {
+                return !lhsWeekly
+            }
+            return lhs.remainingPercent < rhs.remainingPercent
+        }
+    }
+
+    private static func strippingModelTierSuffix(_ id: String) -> String {
+        for suffix in ["-minimal", "-xhigh", "-medium", "-high", "-low", "-max", "-tiered"] {
+            if id.hasSuffix(suffix), id.count > suffix.count {
+                return String(id.dropLast(suffix.count))
+            }
+        }
+        return id
+    }
+
     static func composerDisplay(for snapshot: AgentQuotaSnapshot, model: String?) -> ComposerQuotaDisplay? {
         if let window = primaryWindow(in: snapshot, for: model) {
-            let pct = max(0, min(100, window.usedPercent))
-            let intPct = Int(NSDecimalNumber(decimal: pct).doubleValue.rounded())
-            let badgeText = "\(intPct)%"
+            let remaining = max(0, min(100, window.remainingPercent))
+            let used = max(0, min(100, window.usedPercent))
+            let ratio = NSDecimalNumber(decimal: remaining).doubleValue / 100.0
+            let badgeText = ratio.formatted(.percent.precision(.fractionLength(0)))
             let scopeName = shortComposerWindowName(window, provider: snapshot.provider)
-            let headline = String(localized: "\(scopeName) · \(percentText(pct)) used")
+            let headline = "\(scopeName) · \(String(localized: "\(percentText(remaining)) remaining"))"
 
             var detailParts: [String] = [
-                String(localized: "\(percentText(window.remainingPercent)) remaining"),
+                String(localized: "\(scopeName) · \(percentText(used)) used"),
             ]
             if let reset = window.resetsAt {
                 detailParts.append(resetText(for: reset))
             }
             let secondary = snapshot.windows.first { $0.id != window.id && ($0.id == "sevenDay" || $0.id == "secondary") }
             if let secondary {
-                detailParts.append("\(shortWindowLabel(secondary)) \(percentText(secondary.usedPercent))")
+                detailParts.append("\(shortWindowLabel(secondary)) \(percentText(secondary.remainingPercent))")
             }
             return ComposerQuotaDisplay(
                 badgeText: badgeText,
-                usedPercent: pct,
+                remainingPercent: remaining,
+                usedPercent: used,
                 headline: headline,
                 detail: detailParts.joined(separator: " · "),
-                isExhausted: snapshot.status == .exhausted || pct >= 100,
+                isExhausted: snapshot.status == .exhausted || remaining <= 0,
             )
         }
 
@@ -277,6 +314,7 @@ enum QuotaFormatting {
             if primary.isUnlimited {
                 return ComposerQuotaDisplay(
                     badgeText: "∞",
+                    remainingPercent: 100,
                     usedPercent: 0,
                     headline: String(localized: "\(snapshot.provider.displayName) · Unlimited"),
                     detail: String(localized: "Unlimited quota"),
@@ -284,17 +322,21 @@ enum QuotaFormatting {
                 )
             }
             if let total = primary.total, total > 0 {
-                let used = primary.used ?? primary.remaining.map { max(0, total - $0) }
-                if let used {
-                    let pct = max(0, min(100, (used / total) * Decimal(100)))
-                    let intPct = Int(NSDecimalNumber(decimal: pct).doubleValue.rounded())
-                    let remainText = balanceAmountText(primary, amount: primary.remaining ?? max(0, total - used))
+                let remain = primary.remaining ?? primary.used.map { max(0, total - $0) }
+                let used = primary.used ?? remain.map { max(0, total - $0) }
+                if let remain, let used {
+                    let remainPct = max(0, min(100, (remain / total) * Decimal(100)))
+                    let usedPct = max(0, min(100, (used / total) * Decimal(100)))
+                    let ratio = NSDecimalNumber(decimal: remainPct).doubleValue / 100.0
+                    let badgeText = ratio.formatted(.percent.precision(.fractionLength(0)))
+                    let remainText = balanceAmountText(primary, amount: remain)
                     return ComposerQuotaDisplay(
-                        badgeText: "\(intPct)%",
-                        usedPercent: pct,
-                        headline: String(localized: "\(snapshot.provider.displayName) · \(percentText(pct)) used"),
-                        detail: String(localized: "\(remainText) remaining of \(balanceAmountText(primary, amount: total))"),
-                        isExhausted: snapshot.status == .exhausted || !primary.isAvailable || pct >= 100,
+                        badgeText: badgeText,
+                        remainingPercent: remainPct,
+                        usedPercent: usedPct,
+                        headline: "\(snapshot.provider.displayName) · \(String(localized: "\(remainText) remaining of \(balanceAmountText(primary, amount: total))"))",
+                        detail: String(localized: "\(snapshot.provider.displayName) · \(percentText(usedPct)) used"),
+                        isExhausted: snapshot.status == .exhausted || !primary.isAvailable || remainPct <= 0,
                     )
                 }
             }
@@ -303,6 +345,7 @@ enum QuotaFormatting {
                 let shortBadge = compactBalanceBadge(primary, amount: remaining)
                 return ComposerQuotaDisplay(
                     badgeText: shortBadge,
+                    remainingPercent: nil,
                     usedPercent: nil,
                     headline: String(localized: "\(snapshot.provider.displayName) · \(remainText)"),
                     detail: primary.isAvailable ? String(localized: "Available balance") : String(localized: "Exhausted"),
@@ -314,6 +357,7 @@ enum QuotaFormatting {
         if snapshot.status == .cooldown || snapshot.status == .circuitBroken || snapshot.status == .error {
             return ComposerQuotaDisplay(
                 badgeText: "!",
+                remainingPercent: nil,
                 usedPercent: nil,
                 headline: "\(snapshot.provider.displayName) · \(statusText(for: snapshot.status))",
                 detail: snapshot.errorSummary ?? statusText(for: snapshot.status),

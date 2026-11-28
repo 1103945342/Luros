@@ -20,6 +20,9 @@ public struct AntigravityCachedModel: Codable, Sendable, Equatable {
     /// internal `model` enum string (`MODEL_PLACEHOLDER_...`) used in
     /// `request.labels.model_enum`.
     public var variantEnums: [String: String]?
+    /// Maps each served wire variant ID to Code Assist's `modelProvider` string
+    /// (`MODEL_PROVIDER_GOOGLE`, `MODEL_PROVIDER_ANTHROPIC`, ...).
+    public var variantProviders: [String: String]?
 
     public init(
         id: String,
@@ -31,6 +34,7 @@ public struct AntigravityCachedModel: Codable, Sendable, Equatable {
         efforts: [String],
         thinkingLevelMap: [String: String?]? = nil,
         variantEnums: [String: String]? = nil,
+        variantProviders: [String: String]? = nil,
     ) {
         self.id = id
         self.name = name
@@ -41,6 +45,7 @@ public struct AntigravityCachedModel: Codable, Sendable, Equatable {
         self.efforts = efforts
         self.thinkingLevelMap = thinkingLevelMap
         self.variantEnums = variantEnums
+        self.variantProviders = variantProviders
     }
 
     /// Applies this live entry onto `model` while keeping `model.api`,
@@ -200,6 +205,7 @@ public enum AntigravityModelParser {
             let isTiered: Bool
             let catalogFamily: Model?
             let modelEnum: String?
+            let modelProvider: String?
         }
 
         var enabledEntries: [RawEntry] = []
@@ -209,6 +215,8 @@ public enum AntigravityModelParser {
             }
             let modelEnum = (dict["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedEnum = (modelEnum?.isEmpty == false) ? modelEnum : nil
+            let rawProvider = (dict["modelProvider"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedProvider = (rawProvider?.isEmpty == false) ? rawProvider : nil
 
             if let grouped = groupedVariantOwner[id] {
                 let catalog = ModelsCatalog.model(provider: AntigravityModels.provider, id: grouped.familyID)
@@ -220,6 +228,7 @@ public enum AntigravityModelParser {
                     isTiered: false,
                     catalogFamily: catalog,
                     modelEnum: resolvedEnum,
+                    modelProvider: resolvedProvider,
                 ))
                 continue
             }
@@ -232,6 +241,7 @@ public enum AntigravityModelParser {
                     isTiered: false,
                     catalogFamily: mapped.family,
                     modelEnum: resolvedEnum,
+                    modelProvider: resolvedProvider,
                 ))
                 continue
             }
@@ -245,6 +255,7 @@ public enum AntigravityModelParser {
                     isTiered: false,
                     catalogFamily: catalog,
                     modelEnum: resolvedEnum,
+                    modelProvider: resolvedProvider,
                 ))
                 continue
             }
@@ -259,6 +270,7 @@ public enum AntigravityModelParser {
                     isTiered: true,
                     catalogFamily: catalog,
                     modelEnum: resolvedEnum,
+                    modelProvider: resolvedProvider,
                 ))
                 continue
             }
@@ -271,6 +283,7 @@ public enum AntigravityModelParser {
                 isTiered: false,
                 catalogFamily: catalog,
                 modelEnum: resolvedEnum,
+                modelProvider: resolvedProvider,
             ))
         }
 
@@ -291,12 +304,17 @@ public enum AntigravityModelParser {
             let tiered = variants.first { $0.isTiered }
 
             var variantEnums: [String: String] = [:]
+            var variantProviders: [String: String] = [:]
             for variant in variants {
                 if let modelEnum = variant.modelEnum {
                     variantEnums[variant.id] = modelEnum
                 }
+                if let modelProvider = variant.modelProvider {
+                    variantProviders[variant.id] = modelProvider
+                }
             }
             let storedEnums = variantEnums.isEmpty ? nil : variantEnums
+            let storedProviders = variantProviders.isEmpty ? nil : variantProviders
 
             if !leveled.isEmpty {
                 var map: [String: String?] = [
@@ -343,6 +361,7 @@ public enum AntigravityModelParser {
                     efforts: efforts,
                     thinkingLevelMap: map,
                     variantEnums: storedEnums,
+                    variantProviders: storedProviders,
                 ))
             } else if let tiered {
                 // When Code Assist serves only `<family>-tiered` (which takes
@@ -387,6 +406,7 @@ public enum AntigravityModelParser {
                     ],
                     thinkingLevelMap: map,
                     variantEnums: storedEnums,
+                    variantProviders: storedProviders,
                 ))
             } else {
                 let catalog = primary.catalogFamily
@@ -426,6 +446,7 @@ public enum AntigravityModelParser {
                     efforts: efforts,
                     thinkingLevelMap: nil,
                     variantEnums: storedEnums,
+                    variantProviders: storedProviders,
                 ))
             }
         }
@@ -525,6 +546,7 @@ public final class AntigravityModelCache: @unchecked Sendable {
     private var memory: [Key: StoredCatalog] = [:]
     private var projectToStore: [String: Key] = [:]
     private var enumsByProject: [String: [String: String]] = [:]
+    private var providersByProject: [String: [String: String]] = [:]
 
     public init() {}
 
@@ -554,6 +576,7 @@ public final class AntigravityModelCache: @unchecked Sendable {
                     efforts: family.efforts,
                     thinkingLevelMap: nil,
                     variantEnums: family.variantEnums,
+                    variantProviders: family.variantProviders,
                 )
             }
         }
@@ -602,6 +625,12 @@ public final class AntigravityModelCache: @unchecked Sendable {
         return lock.withLock { enumsByProject[trimmed]?[variantID] }
     }
 
+    public func modelProvider(projectID: String, variantID: String) -> String? {
+        let trimmed = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return lock.withLock { providersByProject[trimmed]?[variantID] }
+    }
+
     public func models(forProject projectID: String) -> [AntigravityCachedModel]? {
         let trimmed = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -619,6 +648,7 @@ public final class AntigravityModelCache: @unchecked Sendable {
                 if projectToStore[projectID] == key {
                     projectToStore.removeValue(forKey: projectID)
                     enumsByProject.removeValue(forKey: projectID)
+                    providersByProject.removeValue(forKey: projectID)
                 }
             }
             projectToStore = projectToStore.filter { $0.value != key }
@@ -644,13 +674,18 @@ public final class AntigravityModelCache: @unchecked Sendable {
     private func indexLocked(_ entry: StoredCatalog, for key: Key) {
         guard let projectID = entry.projectID, !projectID.isEmpty else { return }
         projectToStore[projectID] = key
-        var map: [String: String] = [:]
+        var enumMap: [String: String] = [:]
+        var providerMap: [String: String] = [:]
         for model in entry.models {
             for (variantID, modelEnum) in model.variantEnums ?? [:] {
-                map[variantID] = modelEnum
+                enumMap[variantID] = modelEnum
+            }
+            for (variantID, modelProvider) in model.variantProviders ?? [:] {
+                providerMap[variantID] = modelProvider
             }
         }
-        enumsByProject[projectID] = map
+        enumsByProject[projectID] = enumMap
+        providersByProject[projectID] = providerMap
     }
 
     private func readFromDisk(storeID: String, dataRoot: LurosDataRoot) -> StoredCatalog? {

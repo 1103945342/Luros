@@ -172,7 +172,11 @@ enum AgentModelTester {
         let reason: String
         switch failure.outcome {
         case .signInRequired: reason = "Authentication failed. Sign in again."
-        case .accessDenied: reason = "This account is not allowed to use the model."
+        case .accessDenied:
+            let detail = sanitizedSummary(failure.message)
+            reason = detail.isEmpty
+                ? "This account is not allowed to use the model."
+                : "This account is not allowed to use the model (\(detail))."
         case .quotaExhausted: reason = "The model account's quota is exhausted."
         case .rateLimited: reason = "The model provider rate-limited the request."
         case .contextTooLong: reason = "The model provider rejected the input as too large."
@@ -193,5 +197,29 @@ enum AgentModelTester {
         }
         let status = failure.httpStatus.map { " HTTP \($0)." } ?? ""
         return "\(reason)\(status) Stage: \(phase)."
+    }
+
+    private static func sanitizedSummary(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("antigravity:") {
+            text = String(text.dropFirst("antigravity:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for pattern in [
+            #"https?://\S+"#,
+            #"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"#,
+            #"\b(?:sk-|AIza|ya29\.)[A-Za-z0-9._~+/=-]+"#,
+        ] {
+            text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        text = text.components(separatedBy: .newlines).joined(separator: " ")
+        while text.contains("  ") {
+            text = text.replacingOccurrences(of: "  ", with: " ")
+        }
+        text = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,:;")))
+        guard !text.isEmpty else { return "" }
+        if text.count > 180 {
+            return String(text.prefix(180)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return text
     }
 }

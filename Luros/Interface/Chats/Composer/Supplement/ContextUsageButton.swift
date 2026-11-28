@@ -153,11 +153,14 @@ final class ContextUsageButton: UIControl {
     }
 }
 
-/// Compact rounded box beside `ContextUsageButton` displaying the active provider's
-/// used quota percentage (or remaining balance) right in the composer row.
+/// How much quota remains for the active model/account, matching
+/// `ContextUsageButton` beside it: a 24×24 progress ring with the remaining
+/// percentage inside it, or a compact capsule when only a monetary balance or
+/// alert marker is available.
 final class QuotaBadgeButton: UIControl {
-    static let height: CGFloat = ContextUsageButton.size
+    static let size: CGFloat = ContextUsageButton.size
 
+    private let ring = ProgressRing()
     private let label = UILabel()
     var tapAction: () -> Void = {}
     private var isTrackingTap = false
@@ -167,12 +170,15 @@ final class QuotaBadgeButton: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerRadius = 7
         layer.cornerCurve = .continuous
-        layer.borderWidth = 1
+
+        ring.isUserInteractionEnabled = false
+        addSubview(ring)
 
         label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
         label.textAlignment = .center
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.6
         label.isUserInteractionEnabled = false
         addSubview(label)
 
@@ -190,18 +196,31 @@ final class QuotaBadgeButton: UIControl {
         fatalError("Use init(frame:)")
     }
 
+    private var usesRing: Bool {
+        currentDisplay?.remainingPercent != nil
+    }
+
     override var intrinsicContentSize: CGSize {
         guard !isHidden else { return .zero }
-        let width = max(32, ceil(label.intrinsicContentSize.width) + 12)
-        return CGSize(width: width, height: Self.height)
+        if usesRing {
+            return CGSize(width: Self.size, height: Self.size)
+        }
+        let width = max(28, ceil(label.intrinsicContentSize.width) + 12)
+        return CGSize(width: width, height: Self.size)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        label.frame = bounds.insetBy(dx: 5, dy: 2)
+        ring.frame = bounds
+        if usesRing {
+            label.frame = bounds.insetBy(dx: 3, dy: 3)
+        } else {
+            label.frame = bounds.insetBy(dx: 5, dy: 2)
+        }
     }
 
     func set(_ display: QuotaFormatting.ComposerQuotaDisplay?) {
+        let hadFigure = currentDisplay != nil
         currentDisplay = display
         isHidden = display == nil
         guard let display else { return }
@@ -209,19 +228,36 @@ final class QuotaBadgeButton: UIControl {
 
         let color: UIColor = if display.isExhausted {
             .systemRed
-        } else if let pct = display.usedPercent {
-            switch NSDecimalNumber(decimal: pct).doubleValue {
-            case 95...: .systemRed
-            case 75...: .systemOrange
+        } else if let remaining = display.remainingPercent {
+            switch NSDecimalNumber(decimal: remaining).doubleValue {
+            case ...5: .systemRed
+            case ...25: .systemOrange
             default: .secondaryLabel
             }
         } else {
             .secondaryLabel
         }
+        tintColor = color
         label.textColor = color
-        layer.borderColor = color.withAlphaComponent(0.45).cgColor
-        backgroundColor = color.withAlphaComponent(0.1)
-        accessibilityValue = display.headline
+
+        if let remaining = display.remainingPercent {
+            ring.isHidden = false
+            layer.borderWidth = 0
+            layer.cornerRadius = 0
+            backgroundColor = .clear
+            let fraction = max(0, min(1, NSDecimalNumber(decimal: remaining).doubleValue / 100.0))
+            ring.set(.progress(fraction), animated: hadFigure)
+        } else {
+            ring.isHidden = true
+            layer.cornerRadius = Self.size / 2
+            layer.borderWidth = 1
+            layer.borderColor = color.withAlphaComponent(0.45).cgColor
+            backgroundColor = color.withAlphaComponent(0.1)
+        }
+        accessibilityValue = expanded ? String(localized: "Expanded") : display.headline
+        accessibilityHint = expanded
+            ? String(localized: "Folds the context details.")
+            : String(localized: "Opens the context details.")
         invalidateIntrinsicContentSize()
         setNeedsLayout()
     }
@@ -229,8 +265,11 @@ final class QuotaBadgeButton: UIControl {
     @objc(luros_setExpanded:) dynamic func setExpanded(_ expanded: Bool) {
         self.expanded = expanded
         accessibilityTraits = expanded ? [.button, .selected] : [.button]
+        accessibilityHint = expanded
+            ? String(localized: "Folds the context details.")
+            : String(localized: "Opens the context details.")
         if let display = currentDisplay {
-            accessibilityValue = display.headline
+            accessibilityValue = expanded ? String(localized: "Expanded") : display.headline
         }
     }
 

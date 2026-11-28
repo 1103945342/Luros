@@ -147,15 +147,21 @@ final class ComposerContextPanel: ComposerPanel {
         updateQuotaViews()
     }
 
+    private var showsContextSection: Bool {
+        limitTokens > 0 || usedTokens > 0 || quotaDisplay == nil
+    }
+
     override var preferredHeight: CGFloat {
         // Measured against the body's own width once it has one; the composer
         // hands the panel its width right after the height it asks for, and
         // `layoutSubviews` corrects the answer when the guess was wrong.
-        let base = ComposerMetrics.Spacing.sm
-            + Self.barHeight
-            + ComposerMetrics.Spacing.sm
-            + rowHeight(for: measuredWidth)
-            + ComposerMetrics.Spacing.sm
+        let base: CGFloat = showsContextSection
+            ? (ComposerMetrics.Spacing.sm
+                + Self.barHeight
+                + ComposerMetrics.Spacing.sm
+                + rowHeight(for: measuredWidth)
+                + ComposerMetrics.Spacing.sm)
+            : ComposerMetrics.Spacing.sm
         return base + quotaSectionHeight(for: measuredWidth)
     }
 
@@ -310,8 +316,13 @@ final class ComposerContextPanel: ComposerPanel {
     }
 
     @objc(luros_updateQuotaViews) private dynamic func updateQuotaViews() {
+        let showContext = showsContextSection
+        for view in [track, usedLabel, limitLabel, thresholdLabel, compactButton] {
+            view.isHidden = !showContext
+        }
         let shown = quotaDisplay != nil
-        for view in [quotaDivider, quotaTitleLabel, quotaDetailLabel, quotaRefreshButton] {
+        quotaDivider.isHidden = !(shown && showContext)
+        for view in [quotaTitleLabel, quotaDetailLabel, quotaRefreshButton] {
             view.isHidden = !shown
         }
         guard let quotaDisplay else {
@@ -320,12 +331,13 @@ final class ComposerContextPanel: ComposerPanel {
         }
         quotaTitleLabel.text = quotaDisplay.headline
         quotaDetailLabel.text = quotaDisplay.detail
-        if let pct = quotaDisplay.usedPercent {
+        let remaining = quotaDisplay.remainingPercent ?? quotaDisplay.usedPercent.map { max(0, min(100, 100 - $0)) }
+        if let remaining {
             quotaTrack.isHidden = false
-            let ratio = NSDecimalNumber(decimal: pct).doubleValue / 100.0
-            let color: UIColor = if quotaDisplay.isExhausted || ratio >= 0.95 {
+            let ratio = NSDecimalNumber(decimal: remaining).doubleValue / 100.0
+            let color: UIColor = if quotaDisplay.isExhausted || ratio <= 0.05 {
                 .systemRed
-            } else if ratio >= 0.75 {
+            } else if ratio <= 0.25 {
                 .systemOrange
             } else {
                 .systemGreen
@@ -342,53 +354,62 @@ final class ComposerContextPanel: ComposerPanel {
         let titleH = quotaTitleLabel.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
         let detailH = quotaDetailLabel.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
         let textH = max(Self.refreshButtonSize, titleH + detailH)
-        let barH: CGFloat = quotaDisplay.usedPercent != nil ? (Self.quotaBarHeight + ComposerMetrics.Spacing.xs) : 0
-        return 1 + ComposerMetrics.Spacing.sm + barH + textH + ComposerMetrics.Spacing.sm
+        let hasBar = (quotaDisplay.remainingPercent ?? quotaDisplay.usedPercent) != nil
+        let barH: CGFloat = hasBar ? (Self.quotaBarHeight + ComposerMetrics.Spacing.xs) : 0
+        let dividerH: CGFloat = showsContextSection ? (1 + ComposerMetrics.Spacing.sm) : 0
+        return dividerH + barH + textH + ComposerMetrics.Spacing.sm
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
 
         let width = body.bounds.width
-        let ratio = fraction ?? 0
-        let threshold = CGFloat(Self.compactionThresholdPercent) / 100
+        var totalBottom: CGFloat = ComposerMetrics.Spacing.sm
+        if showsContextSection {
+            let ratio = fraction ?? 0
+            let threshold = CGFloat(Self.compactionThresholdPercent) / 100
 
-        track.frame = CGRect(x: 0, y: 0, width: width, height: Self.barHeight)
-        fill.frame = CGRect(x: 0, y: 0, width: width * ratio, height: Self.barHeight)
-        thresholdTick.frame = directionalFrame(CGRect(
-            x: min(max(0, width - 2), width * threshold - 1),
-            y: 0,
-            width: 2,
-            height: Self.barHeight,
-        ))
+            track.frame = CGRect(x: 0, y: 0, width: width, height: Self.barHeight)
+            fill.frame = CGRect(x: 0, y: 0, width: width * ratio, height: Self.barHeight)
+            thresholdTick.frame = directionalFrame(CGRect(
+                x: min(max(0, width - 2), width * threshold - 1),
+                y: 0,
+                width: 2,
+                height: Self.barHeight,
+            ))
 
-        let buttonSize = compactButton.intrinsicContentSize
-        let row = max(buttonSize.height, textColumnHeight(for: width - buttonSize.width - ComposerMetrics.Spacing.sm))
-        let rowTop = track.frame.maxY + ComposerMetrics.Spacing.sm
+            let buttonSize = compactButton.intrinsicContentSize
+            let row = max(buttonSize.height, textColumnHeight(for: width - buttonSize.width - ComposerMetrics.Spacing.sm))
+            let rowTop = track.frame.maxY + ComposerMetrics.Spacing.sm
 
-        var y = rowTop
-        let textWidth = max(0, width - buttonSize.width - ComposerMetrics.Spacing.sm)
-        for label in [usedLabel, limitLabel, thresholdLabel] {
-            let height = label.sizeThatFits(
-                CGSize(width: textWidth, height: .greatestFiniteMagnitude),
-            ).height
-            label.frame = CGRect(x: 0, y: y, width: textWidth, height: height)
-            y = label.frame.maxY
+            var y = rowTop
+            let textWidth = max(0, width - buttonSize.width - ComposerMetrics.Spacing.sm)
+            for label in [usedLabel, limitLabel, thresholdLabel] {
+                let height = label.sizeThatFits(
+                    CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                ).height
+                label.frame = CGRect(x: 0, y: y, width: textWidth, height: height)
+                y = label.frame.maxY
+            }
+
+            compactButton.frame = directionalFrame(CGRect(
+                x: width - buttonSize.width,
+                y: rowTop + (row - buttonSize.height) / 2,
+                width: buttonSize.width,
+                height: buttonSize.height,
+            ))
+
+            totalBottom = rowTop + row + ComposerMetrics.Spacing.sm
         }
 
-        compactButton.frame = directionalFrame(CGRect(
-            x: width - buttonSize.width,
-            y: rowTop + (row - buttonSize.height) / 2,
-            width: buttonSize.width,
-            height: buttonSize.height,
-        ))
-
-        var totalBottom = rowTop + row + ComposerMetrics.Spacing.sm
         if let quotaDisplay {
-            quotaDivider.frame = CGRect(x: 0, y: totalBottom, width: width, height: 1)
-            var qy = quotaDivider.frame.maxY + ComposerMetrics.Spacing.sm
-            if let pct = quotaDisplay.usedPercent {
-                let qRatio = CGFloat(max(0, min(1, NSDecimalNumber(decimal: pct).doubleValue / 100.0)))
+            var qy = totalBottom
+            if showsContextSection {
+                quotaDivider.frame = CGRect(x: 0, y: totalBottom, width: width, height: 1)
+                qy = quotaDivider.frame.maxY + ComposerMetrics.Spacing.sm
+            }
+            if let remaining = quotaDisplay.remainingPercent ?? quotaDisplay.usedPercent.map({ max(0, min(100, 100 - $0)) }) {
+                let qRatio = CGFloat(max(0, min(1, NSDecimalNumber(decimal: remaining).doubleValue / 100.0)))
                 quotaTrack.frame = CGRect(x: 0, y: qy, width: width, height: Self.quotaBarHeight)
                 quotaFill.frame = CGRect(x: 0, y: 0, width: width * qRatio, height: Self.quotaBarHeight)
                 qy = quotaTrack.frame.maxY + ComposerMetrics.Spacing.xs
