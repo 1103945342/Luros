@@ -19,7 +19,12 @@ public extension ChannelHostBackend {
         // opened on its own figures: the effort, tier and limits here belong
         // to the model they were chosen for.
         let delegated = defaults?.derivedConversation
-        let inherits = delegated.map { $0.provider == choice.provider && $0.model == choice.model } ?? true
+        let inherits = delegated.map {
+            $0.provider == choice.provider
+                && $0.model == choice.model
+                && AccountIDs.resolved($0.accountID, for: $0.provider)
+                    == AccountIDs.resolved(choice.accountID, for: $0.provider)
+        } ?? true
         let target = request.target ?? project
         // The host opens it in that project, resolved again, under this
         // session's mode; the mode here is a placeholder.
@@ -31,6 +36,7 @@ public extension ChannelHostBackend {
                 model: inherits ? choice.model : delegated?.model,
                 modelDefaults: defaults ?? modelDefaults,
                 approvalMode: .confirm,
+                accountID: inherits ? choice.accountID : delegated?.accountID,
                 reasoningEffort: inherits ? choice.reasoningEffort : nil,
                 serviceTier: inherits ? choice.serviceTier : nil,
                 modelLimits: inherits ? choice.modelLimits : nil,

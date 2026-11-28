@@ -86,7 +86,7 @@ public enum AgentWorker {
                             model: prompt.model,
                             accountID: prompt.accountID,
                         ),
-                        wireProvider: provider, model: prompt.model,
+                        wireProvider: provider, accountID: prompt.accountID, model: prompt.model,
                         reasoningEffort: prompt.reasoningEffort, serviceTier: prompt.serviceTier,
                         parameters: prompt.modelParameters ?? .init(), defaults: prompt.modelDefaults)
                 }
@@ -162,10 +162,11 @@ public enum AgentWorker {
             await WorkerMain.serve(AgentConfigureRequest.self, request) { configure in
                 let session = try await state.session(configure.sessionID)
                 let applied = try await session.configure(
-                    provider: AgentWorker.provider(AgentOpenRequest(
+                    provider: AgentWorker.provider(
                         provider: configure.provider,
                         model: configure.model,
-                    )),
+                        accountID: configure.accountID,
+                    ),
                     thinking: .init(rawValue: configure.reasoningEffort?.rawValue ?? "off") ?? .off,
                     serviceTier: AgentWorker.serviceTier(configure.serviceTier),
                     modelParameters: configure.modelParameters ?? .init(),
@@ -174,6 +175,7 @@ public enum AgentWorker {
                 guard applied else { return AgentConfigureResponse(applied: false) }
                 await state.modelChoice.set(
                     provider: configure.provider,
+                    accountID: configure.accountID,
                     model: configure.model,
                     reasoningEffort: configure.reasoningEffort,
                     serviceTier: configure.serviceTier,
@@ -250,10 +252,12 @@ public enum AgentWorker {
                 // The probe can take a minute: the handle goes back at once and
                 // each stage is emitted as it starts and ends, then the report
                 // travels as the `result` of the final `state`.
+                let dataRoot = LurosDataRoot(home: URL(fileURLWithPath: context.assignment.home, isDirectory: true))
                 Task.detached(priority: .userInitiated) {
                     let response = await AgentModelTester.run(
                         query,
                         credentials: KeychainCredentialSource(accessGroup: keychainAccessGroup),
+                        dataRoot: dataRoot,
                     ) { stage in
                         context.emit(taskID, AgentModelTestProgress.eventKind, stage.payload)
                     }
@@ -285,7 +289,13 @@ public enum AgentWorker {
             }
         case .agentModelList:
             await WorkerMain.serve(AgentModelListRequest.self, request) { query in
-                try await accounts.models(for: query.provider, accountID: query.accountID, limitsFor: query.limitsFor ?? [])
+                let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
+                return try await accounts.models(
+                    for: query.provider,
+                    accountID: query.accountID,
+                    limitsFor: query.limitsFor ?? [],
+                    dataRoot: LurosDataRoot(home: home),
+                )
             }
         case .agentModelActivate:
             await WorkerMain.serve(AgentModelActivateRequest.self, request) { query in
@@ -300,7 +310,13 @@ public enum AgentWorker {
                 guard let taskID = request.taskID else {
                     throw LurosError(.badRequest, "agentSignIn comes with its task")
                 }
-                try await accounts.start(signIn, taskID: taskID, reporter: SignInReporter(context: context))
+                let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
+                try await accounts.start(
+                    signIn,
+                    taskID: taskID,
+                    dataRoot: LurosDataRoot(home: home),
+                    reporter: SignInReporter(context: context),
+                )
                 return TaskHandle(taskID: taskID, kind: .signIn)
             }
         case .agentSignInRespond:
@@ -516,6 +532,7 @@ actor WorkerState {
         closeWhenFinished = open.closeWhenFinished == true
         await modelChoice.set(
             provider: open.provider,
+            accountID: open.accountID,
             model: open.model,
             reasoningEffort: open.reasoningEffort,
             serviceTier: open.serviceTier,
@@ -525,7 +542,7 @@ actor WorkerState {
         await modelChoice.setDefaults(open.modelDefaults)
         let choiceStore = modelChoice
         await session.observePendingModel { choice in
-            await choiceStore.set(provider: choice.wireProvider, model: choice.model,
+            await choiceStore.set(provider: choice.wireProvider, accountID: choice.accountID, model: choice.model,
                                   reasoningEffort: choice.reasoningEffort, serviceTier: choice.serviceTier,
                                   modelParameters: choice.parameters)
             if let defaults = choice.defaults { await choiceStore.setDefaults(defaults) }

@@ -12,6 +12,8 @@ public enum ProviderRegistration {
         modelOverride: String? = nil,
         parameters: AgentModelParameters? = nil,
         quotaStore: QuotaCacheStore? = nil,
+        dataRoot: LurosDataRoot? = nil,
+        refreshAntigravityCatalog: Bool = false,
     ) async throws -> ResolvedAuth? {
         guard let credentials = try await manager.credentials(for: storeID) else { return nil }
         // A second account of one provider (`anthropic#2`) registers as the
@@ -56,61 +58,103 @@ public enum ProviderRegistration {
         guard let resolved = registered else { return nil }
         if let quotaStore {
             if baseStoreID == CredentialProviderID.anthropicOAuth,
-               let existing = await APIRegistry.shared.provider(scope: "anthropic", api: resolved.model.api) as? AnthropicProvider,
-               !(existing.client is QuotaHeaderObservingHTTPClient)
+               let existing = await APIRegistry.shared.provider(scope: "anthropic", api: resolved.model.api) as? AnthropicProvider
             {
-                let observingClient = QuotaHeaderObservingHTTPClient(
-                    inner: existing.client,
-                    storeID: storeID,
-                    store: quotaStore,
-                )
-                let wrapped = AnthropicProvider(
-                    api: existing.api,
-                    client: observingClient,
-                    defaultBaseURL: existing.defaultBaseURL,
-                    defaultAPIKey: existing.defaultAPIKey,
-                    apiVersion: existing.apiVersion,
-                    extraHeaders: existing.extraHeaders,
-                    authHeaderBuilder: existing.authHeaderBuilder,
-                    systemPromptPrefix: existing.systemPromptPrefix,
-                    maximumOutputTokens: existing.maximumOutputTokens,
-                )
-                await APIRegistry.shared.register(wrapped, scope: "anthropic")
+                let existingObserver = existing.client as? QuotaHeaderObservingHTTPClient
+                if existingObserver?.storeID != storeID {
+                    let observingClient = QuotaHeaderObservingHTTPClient(
+                        inner: existingObserver?.inner ?? existing.client,
+                        storeID: storeID,
+                        store: quotaStore,
+                    )
+                    let wrapped = AnthropicProvider(
+                        api: existing.api,
+                        client: observingClient,
+                        defaultBaseURL: existing.defaultBaseURL,
+                        defaultAPIKey: existing.defaultAPIKey,
+                        apiVersion: existing.apiVersion,
+                        extraHeaders: existing.extraHeaders,
+                        authHeaderBuilder: existing.authHeaderBuilder,
+                        systemPromptPrefix: existing.systemPromptPrefix,
+                        maximumOutputTokens: existing.maximumOutputTokens,
+                    )
+                    await APIRegistry.shared.register(wrapped, scope: "anthropic")
+                }
             } else if baseStoreID == "openai-codex",
-                      let existing = await APIRegistry.shared.provider(scope: "chatgpt-codex", api: resolved.model.api) as? OpenAIResponsesProvider,
-                      !(existing.client is QuotaHeaderObservingHTTPClient)
+                      let existing = await APIRegistry.shared.provider(scope: "chatgpt-codex", api: resolved.model.api) as? OpenAIResponsesProvider
             {
-                let observingClient = QuotaHeaderObservingHTTPClient(
-                    inner: existing.client,
-                    storeID: storeID,
-                    store: quotaStore,
-                )
-                let wrapped = OpenAIResponsesProvider(
-                    api: existing.api,
-                    client: observingClient,
-                    webSocketClient: existing.webSocketClient,
-                    defaultBaseURL: existing.defaultBaseURL,
-                    defaultAPIKey: existing.defaultAPIKey,
-                    extraHeaders: existing.extraHeaders,
-                    bodyOverrides: existing.bodyOverrides,
-                    urlBuilder: existing.urlBuilder,
-                    webSocketURLBuilder: existing.webSocketURLBuilder,
-                    maxWebSocketFailures: existing.maxWebSocketFailures,
-                    authHeaderBuilder: existing.authHeaderBuilder,
-                    webSocketEndpoints: existing.webSocketEndpoints,
-                )
-                await APIRegistry.shared.register(wrapped, scope: "chatgpt-codex")
+                let existingObserver = existing.client as? QuotaHeaderObservingHTTPClient
+                if existingObserver?.storeID != storeID {
+                    let observingClient = QuotaHeaderObservingHTTPClient(
+                        inner: existingObserver?.inner ?? existing.client,
+                        storeID: storeID,
+                        store: quotaStore,
+                    )
+                    let wrapped = OpenAIResponsesProvider(
+                        api: existing.api,
+                        client: observingClient,
+                        webSocketClient: existing.webSocketClient,
+                        defaultBaseURL: existing.defaultBaseURL,
+                        defaultAPIKey: existing.defaultAPIKey,
+                        extraHeaders: existing.extraHeaders,
+                        bodyOverrides: existing.bodyOverrides,
+                        urlBuilder: existing.urlBuilder,
+                        webSocketURLBuilder: existing.webSocketURLBuilder,
+                        maxWebSocketFailures: existing.maxWebSocketFailures,
+                        authHeaderBuilder: existing.authHeaderBuilder,
+                        webSocketEndpoints: existing.webSocketEndpoints,
+                    )
+                    await APIRegistry.shared.register(wrapped, scope: "chatgpt-codex")
+                }
             }
         }
         // A model the endpoint's own record does not describe is read against
         // the catalogs: a relay's `cn:deepseek-v4.1-flash` is DeepSeek's model,
         // with its window, its ceiling and its images. An endpoint whose
         // figures are already the catalog's changes nothing here.
-        let model = ModelResolver.resolving(
+        var model = ModelResolver.resolving(
             DeepSeekProvider.isOfficial(credentials) ? DeepSeekProvider.applyingCatalog(to: resolved.model) : resolved.model,
             catalogKey: catalogKey(storeID: baseStoreID),
             parameters: parameters,
         )
+        if baseStoreID == "antigravity" {
+            await APIRegistry.shared.register(
+                AntigravityProvider(
+                    client: AntigravityTransportClient.shared,
+                    hubVersion: AntigravityHubVersion(fixed: AntigravityHubVersionClient.fallbackVersion),
+                ),
+                scope: AntigravityModels.provider,
+            )
+            var discoveredProjectID: String?
+            if refreshAntigravityCatalog,
+               !AntigravityModelCache.shared.isFresh(for: storeID, maxAge: 600, dataRoot: dataRoot)
+            {
+                discoveredProjectID = await warmAntigravityCatalog(
+                    storeID: storeID,
+                    credentials: credentials,
+                    manager: manager,
+                    dataRoot: dataRoot,
+                )
+            }
+            if let projectID = discoveredProjectID ?? AntigravityOAuth.projectId(credentials) {
+                AntigravityModelCache.shared.bindProject(projectID, to: storeID, dataRoot: dataRoot)
+            }
+            if let live = AntigravityModelCache.shared.model(for: storeID, id: model.id, dataRoot: dataRoot) {
+                model = live.applying(to: model)
+            } else {
+                model = AntigravityCatalogSupplement.applying(to: model)
+            }
+            if let parameters {
+                model = ProviderResolver.applying(parameters, to: model)
+            }
+            return ResolvedAuth(
+                model: model,
+                modelLabel: resolved.modelLabel,
+                authResolver: antigravityAuthResolver(storeID: storeID, manager: manager, dataRoot: dataRoot),
+                providerSlots: resolved.providerSlots,
+                authResolvers: resolved.authResolvers,
+            )
+        }
         // Nobody promised a hand-entered endpoint takes OpenAI's `developer`
         // role, and a reasoning model sends its system prompt under it: the
         // prompt goes as `system` instead, which every endpoint takes.
@@ -159,6 +203,72 @@ public enum ProviderRegistration {
     static func namesStoredExtras(_ storeID: String) -> Bool {
         storeID == "antigravity" || storeID == "kiro"
             || storeID == QoderSite.global.id || storeID == QoderSite.cn.id
+    }
+
+    private static func antigravityAuthResolver(
+        storeID: String,
+        manager: OAuthManager,
+        dataRoot: LurosDataRoot?,
+    ) -> @Sendable (Model, String?) async throws -> ResolvedProviderAuth? {
+        { _, _ in
+            do {
+                let authorization = try await manager.authorization(for: storeID)
+                guard let credentials = try await manager.credentials(for: storeID) else { return nil }
+                var metadata = credentials.extras.filter { ["projectId", "email", "tier", "paidTier"].contains($0.key) }
+                if AntigravityOAuth.projectId(credentials) == nil,
+                   let cachedProjectID = AntigravityModelCache.shared.projectID(for: storeID, dataRoot: dataRoot),
+                   !cachedProjectID.isEmpty
+                {
+                    metadata["projectId"] = .string(cachedProjectID)
+                }
+                return ResolvedProviderAuth(
+                    token: authorization.apiKey,
+                    scheme: .bearer,
+                    metadata: metadata,
+                    onRejected: authorization.onRejected,
+                )
+            } catch OAuthError.missing, OAuthError.unknownProvider {
+                return nil
+            }
+        }
+    }
+
+    private static func warmAntigravityCatalog(
+        storeID: String,
+        credentials: OAuthCredentials,
+        manager: OAuthManager,
+        dataRoot: LurosDataRoot?,
+    ) async -> String? {
+        var liveCredentials = credentials
+        if let freshToken = try? await manager.apiKey(for: storeID), !freshToken.isEmpty {
+            liveCredentials = (try? await manager.credentials(for: storeID)) ?? credentials
+            liveCredentials.access = freshToken
+        }
+        if let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: liveCredentials.access) {
+            if let projectId = meta.projectId, !projectId.isEmpty {
+                liveCredentials.extras["projectId"] = .string(projectId)
+            }
+            if let tier = meta.tier, !tier.isEmpty {
+                liveCredentials.extras["tier"] = .string(tier)
+            }
+            if let paidTier = meta.paidTier, !paidTier.isEmpty {
+                liveCredentials.extras["paidTier"] = .string(paidTier)
+            }
+        }
+        let snapshot = liveCredentials
+        guard let projectID = AntigravityOAuth.projectId(snapshot) else { return nil }
+        if let parsed = try? await Deadline.within(.seconds(5), {
+            let payload = try await AntigravityLiveDiscovery.fetchAvailableModels(credentials: snapshot)
+            return AntigravityModelParser.parse(payload: payload)
+        }), !parsed.isEmpty {
+            AntigravityModelCache.shared.store(
+                parsed,
+                for: storeID,
+                projectID: projectID,
+                dataRoot: dataRoot,
+            )
+        }
+        return projectID
     }
 
     /// The catalog a store id's models are filed under, when the two names

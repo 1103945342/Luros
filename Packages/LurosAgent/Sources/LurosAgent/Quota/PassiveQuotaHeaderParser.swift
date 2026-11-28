@@ -50,11 +50,11 @@ public enum PassiveQuotaHeaderParser {
             headers.map { ($0.key.lowercased(), $0.value.trimmingCharacters(in: .whitespacesAndNewlines)) },
             uniquingKeysWith: { _, latest in latest },
         )
-        switch storeID {
+        switch AccountIDs.base(of: storeID) {
         case CredentialProviderID.anthropicOAuth:
-            return parseAnthropic(statusCode: statusCode, headers: normalized, now: now)
+            return parseAnthropic(storeID: storeID, statusCode: statusCode, headers: normalized, now: now)
         case "openai-codex":
-            return parseCodex(statusCode: statusCode, headers: normalized, now: now)
+            return parseCodex(storeID: storeID, statusCode: statusCode, headers: normalized, now: now)
         default:
             return nil
         }
@@ -63,6 +63,7 @@ public enum PassiveQuotaHeaderParser {
     // MARK: - Anthropic (`anthropic-ratelimit-unified-*`)
 
     private static func parseAnthropic(
+        storeID: String,
         statusCode: Int,
         headers: [String: String],
         now: Date,
@@ -145,7 +146,7 @@ public enum PassiveQuotaHeaderParser {
 
         return PassiveQuotaObservation(
             provider: .anthropicOAuth,
-            storeID: CredentialProviderID.anthropicOAuth,
+            storeID: storeID,
             windows: windows,
             isExhausted: exhausted,
         )
@@ -162,6 +163,7 @@ public enum PassiveQuotaHeaderParser {
     // MARK: - Codex (`x-codex-*`)
 
     private static func parseCodex(
+        storeID: String,
         statusCode: Int,
         headers: [String: String],
         now: Date,
@@ -218,7 +220,7 @@ public enum PassiveQuotaHeaderParser {
         let exhausted = ((statusCode == 429) || windows.contains { $0.usedPercent >= 100 }) && !hasAvailableCredits
         return PassiveQuotaObservation(
             provider: .openAICodex,
-            storeID: "openai-codex",
+            storeID: storeID,
             windows: windows,
             balances: balances,
             planName: planName,

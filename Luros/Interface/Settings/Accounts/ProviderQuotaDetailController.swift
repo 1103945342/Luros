@@ -1,3 +1,4 @@
+import AlertController
 import LurosProtocol
 import SnapKit
 import SPIndicator
@@ -27,6 +28,7 @@ final class ProviderQuotaDetailController: TableController {
         case refresh
         case openBilling
         case editAccount
+        case renameAccount
         case models
         case modelParameters
         case signOut
@@ -62,12 +64,19 @@ final class ProviderQuotaDetailController: TableController {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         loader?.cancel()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = account.provider.displayName
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(luros_accountNamesChanged),
+            name: .accountNamesChanged,
+            object: nil,
+        )
+        title = AccountNames.title(for: account)
         navigationItem.backButtonDisplayMode = .minimal
         navigationItem.largeTitleDisplayMode = .never
         tableView.rowHeight = UITableView.automaticDimension
@@ -238,8 +247,13 @@ final class ProviderQuotaDetailController: TableController {
             sections.append((.actions, actionRows))
         }
 
-        sections.append((.management, [.editAccount, .models, .modelParameters, .signOut]))
+        sections.append((.management, [.renameAccount, .editAccount, .models, .modelParameters, .signOut]))
         dataSource.update(sections, reconfigure: true)
+    }
+
+    @objc private dynamic func luros_accountNamesChanged() {
+        title = AccountNames.title(for: account)
+        rebuildSections()
     }
 
     private func cell(for row: Row) -> UITableViewCell {
@@ -292,6 +306,17 @@ final class ProviderQuotaDetailController: TableController {
             content.textProperties.color = .tintColor
             cell.contentConfiguration = content
             cell.accessibilityTraits.insert(.button)
+            return cell
+        case .renameAccount:
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            var content = cell.defaultContentConfiguration()
+            content.text = String(localized: "Account Name")
+            content.image = UIImage(systemName: "tag")
+            let custom = AccountNames.customName(for: account.provider, storeID: account.storeID)
+            content.secondaryText = custom ?? String(localized: "Not Set")
+            content.secondaryTextProperties.color = .secondaryLabel
+            cell.contentConfiguration = content
+            cell.accessoryType = .disclosureIndicator
             return cell
         case .editAccount:
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
@@ -379,7 +404,7 @@ final class ProviderQuotaDetailController: TableController {
     override func tableView(_: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
         guard let row = dataSource.value(at: indexPath) else { return false }
         switch row {
-        case .refresh, .openBilling, .editAccount, .models, .modelParameters, .signOut:
+        case .refresh, .openBilling, .renameAccount, .editAccount, .models, .modelParameters, .signOut:
             return true
         default:
             return false
@@ -396,6 +421,21 @@ final class ProviderQuotaDetailController: TableController {
             if let url = snapshot?.billingURL ?? QuotaBillingLinksHelper.url(for: account.provider) {
                 UIApplication.shared.open(url)
             }
+        case .renameAccount:
+            let alert = AlertInputViewController(
+                title: "Rename Account",
+                message: "Enter a custom name for this account, or leave it empty to use the default name.",
+                placeholder: "Account Name",
+                text: AccountNames.customName(for: account.provider, storeID: account.storeID) ?? "",
+                doneButtonText: "Rename",
+            ) { [weak self] name in
+                guard let self else { return }
+                AccountNames.save(name, for: account.provider, storeID: account.storeID)
+                title = AccountNames.title(for: account)
+                rebuildSections()
+                onAccountsChanged()
+            }
+            present(alert, animated: true)
         case .editAccount:
             let page = ProviderLoginController(account: account)
             page.onFinish = { [weak self] in
@@ -417,7 +457,8 @@ final class ProviderQuotaDetailController: TableController {
 
     @objc(luros_confirmSignOut) private dynamic func confirmSignOut() {
         let provider = account.provider
-        let name = provider.kind == .openAICompatible ? account.account ?? provider.displayName : provider.displayName
+        let name = AccountNames.customName(for: provider, storeID: account.storeID)
+            ?? (provider.kind == .openAICompatible ? account.account ?? provider.displayName : provider.displayName)
         presentConfirmation(
             title: "Sign Out of \(name)?",
             message: "Agent sessions that use it stop working until you sign in again.",
@@ -430,10 +471,12 @@ final class ProviderQuotaDetailController: TableController {
 
     @objc(luros_performSignOut) private dynamic func performSignOut() {
         let provider = account.provider
+        let accountID = account.storeID
         Task { [weak self] in
             do {
-                try await LurosService.app.agentSignOut(provider: provider)
-                EnabledModels.remove(for: provider)
+                try await LurosService.app.agentSignOut(provider: provider, accountID: accountID)
+                EnabledModels.remove(for: provider, storeID: accountID)
+                AccountNames.remove(for: provider, storeID: accountID)
                 guard let self else { return }
                 onAccountsChanged()
                 navigationController?.popViewController(animated: true)
