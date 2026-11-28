@@ -1,3 +1,4 @@
+import Foundation
 import LurosAgent
 @testable import LurosAgentWorker
 import LurosProtocol
@@ -156,5 +157,67 @@ struct ProviderModelsTests {
         // Nothing to read for an account with no model.
         let quiet = ProviderModels.catalogFacts(.antigravity, credentials: subscription, models: [])
         #expect(quiet.capabilities.isEmpty)
+    }
+
+    @Test
+    func `Antigravity live parser includes new models, folds variants, and drops disabled or retired ones`() async throws {
+        let payload: [String: Any] = [
+            "agentModelSorts": [
+                ["groups": [["modelIds": ["gemini-4-neon-low", "gemini-4-neon-high", "gemini-4-hydrogen-medium"]]]],
+            ],
+            "models": [
+                "gemini-4-neon-low": ["displayName": "Gemini 4 Neon (Low)"],
+                "gemini-4-neon-high": ["displayName": "Gemini 4 Neon (High)"],
+                "gemini-4-hydrogen-medium": ["displayName": "Gemini 4 Hydrogen (Medium)"],
+                "gemini-4-argon-disabled": ["displayName": "Gemini 4 Argon", "disabled": true],
+                "gemini-4-carbon-high": ["displayName": "Gemini 4 Carbon (High)", "tagTitle": "Unavailable"],
+                "claude-opus-5-5-high": ["displayName": "Claude Opus 5.5 (High)", "disabled": true],
+                "gemini-3.1-flash-image": ["displayName": "Gemini 3.1 Flash Image"],
+                "gemini-2.5-pro": ["displayName": "Gemini 2.5 Pro"],
+                "chat_20706": ["displayName": "Chat"],
+                "tab_flash_lite_preview": ["displayName": "Tab"],
+            ],
+        ]
+        let parsed = AntigravityModelParser.parse(payload: payload)
+        #expect(parsed.map(\.id) == ["gemini-4-neon", "gemini-4-hydrogen"])
+        #expect(parsed[0].name == "Gemini 4 Neon")
+        #expect(parsed[0].efforts == ["low", "high"])
+        #expect(parsed[0].thinkingLevelMap?["high"] == "gemini-4-neon-high")
+        #expect(parsed[0].thinkingLevelMap?["medium"] == .some(nil))
+        #expect(parsed[1].efforts == ["medium"])
+
+        let tempHome = FileManager.default.temporaryDirectory.appendingPathComponent("ag-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempHome) }
+        let root = LurosDataRoot(home: tempHome)
+        AntigravityModelCache.shared.store(parsed, for: "antigravity#2", dataRoot: root)
+        defer { AntigravityModelCache.shared.remove(storeID: "antigravity#2", dataRoot: root) }
+
+        let creds1 = OAuthCredentials(access: "t1", refresh: "r1", expires: .max)
+        let creds2 = OAuthCredentials(access: "t2", refresh: "r2", expires: .max, extras: ["projectId": .string("p2")])
+        // Account 1 sees bundled fallback; Account 2 sees its live cached roster.
+        #expect(ProviderModels.list(.antigravity, storeID: "antigravity", credentials: creds1, dataRoot: root).contains("gemini-4-carbon"))
+        #expect(ProviderModels.list(.antigravity, storeID: "antigravity#2", credentials: creds2, dataRoot: root) == ["gemini-4-neon", "gemini-4-hydrogen"])
+
+        let facts = ProviderModels.catalogFacts(
+            .antigravity,
+            storeID: "antigravity#2",
+            credentials: creds2,
+            models: ["gemini-4-neon"],
+            dataRoot: root,
+        )
+        #expect(facts.reasoningEfforts["gemini-4-neon"] == [.low, .high])
+        #expect(facts.capabilities["gemini-4-neon"]?.catalogTitle == "Gemini 4 Neon")
+
+        let manager = OAuthManager(source: DeliveredCredentialSource(["antigravity#2": creds2]))
+        let resolved = try #require(try await ProviderRegistration.resolve(
+            storeID: "antigravity#2",
+            manager: manager,
+            modelOverride: "gemini-4-neon",
+            dataRoot: root,
+        ))
+        #expect(resolved.model.name == "Gemini 4 Neon")
+        #expect(resolved.model.thinkingLevelMap?["high"] == "gemini-4-neon-high")
+        #expect(AntigravityModels.variantId(model: resolved.model, reasoning: .high) == "gemini-4-neon-high")
+        #expect(AntigravityModels.variantId(model: resolved.model, reasoning: .low) == "gemini-4-neon-low")
     }
 }

@@ -8,6 +8,7 @@ enum AgentModelTester {
     static func run(
         _ request: AgentModelTestRequest,
         credentials: any CredentialSource,
+        dataRoot: LurosDataRoot? = nil,
         progress: (@Sendable (AgentModelTestProgress) -> Void)? = nil,
     ) async -> AgentModelTestResponse {
         let cancellation = CancellationHandle()
@@ -22,7 +23,13 @@ enum AgentModelTester {
                 let operation = Task {
                     do {
                         try Task.checkCancellation()
-                        try await perform(request, credentials: credentials, cancellation: cancellation, report: report)
+                        try await perform(
+                            request,
+                            credentials: credentials,
+                            dataRoot: dataRoot,
+                            cancellation: cancellation,
+                            report: report,
+                        )
                     } catch {
                         report.finish(failure: safeFailure(error, phase: report.phaseName))
                     }
@@ -37,6 +44,7 @@ enum AgentModelTester {
     private static func perform(
         _ request: AgentModelTestRequest,
         credentials: any CredentialSource,
+        dataRoot: LurosDataRoot?,
         cancellation: CancellationHandle,
         report: ModelTestReport,
     ) async throws {
@@ -48,9 +56,17 @@ enum AgentModelTester {
             report.finish(failure: unsupported)
             return
         }
-        let configuration = try AgentWorker.provider(provider: request.provider, model: request.model)
+        let configuration = try AgentWorker.provider(
+            provider: request.provider,
+            model: request.model,
+            accountID: request.accountID,
+        )
         report.begin(.credentials)
-        let resolved = try await ProviderResolver.resolve(configuration, credentials: credentials) { diagnostic in
+        let resolved = try await ProviderResolver.resolve(
+            configuration,
+            credentials: credentials,
+            dataRoot: dataRoot,
+        ) { diagnostic in
             // The resolver emits this only after the saved credential read.
             // Do not keep the diagnostic or any credential in the report.
             if diagnostic.hasPrefix("provider credentials read in ") { report.begin(.preparation) }

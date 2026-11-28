@@ -75,7 +75,7 @@ final class DefaultModelsController: TableController {
                 for index in accounts.indices where accounts[index].models?.isEmpty != false {
                     do {
                         accounts[index].models = try await LurosService.app
-                            .agentModelList(provider: accounts[index].provider).models
+                            .agentModelList(provider: accounts[index].provider, accountID: accounts[index].storeID).models
                     } catch {
                         // Keep the account visible even if this provider's model catalog is unavailable.
                     }
@@ -124,16 +124,23 @@ final class DefaultModelsController: TableController {
             let models = account.models ?? []
             guard !models.isEmpty else { return nil }
             return ComposerChoiceSheet.Group(
-                title: account.account ?? account.provider.displayName,
+                title: AccountNames.groupTitle(for: account, among: accounts),
                 choices: models.map { model in
                     ComposerChoiceSheet.Choice(
                         title: account.displayName(for: model),
                         subtitle: account.catalogTitle(for: model) == nil ? nil : model,
-                        isSelected: current?.provider == account.provider && current?.model == model,
-                        modelTest: AgentModelTestRequest(provider: account.provider, model: model),
+                        isSelected: current.map {
+                            AccountNames.matching(account, provider: $0.provider, storeID: $0.accountID)
+                                && $0.model == model
+                        } ?? false,
+                        modelTest: AgentModelTestRequest(
+                            provider: account.provider,
+                            accountID: account.storeID,
+                            model: model,
+                        ),
                     ) { [weak self] in
                         Preferences.DefaultModels.save(
-                            .init(provider: account.provider, model: model),
+                            .init(provider: account.provider, accountID: account.storeID, model: model),
                             for: kind,
                         )
                         self?.updateRows()

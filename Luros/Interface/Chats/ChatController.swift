@@ -287,6 +287,12 @@ final class ChatController: UIViewController {
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(accountNamesChanged),
+            name: .accountNamesChanged,
+            object: nil,
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(withdrawNotifications),
             name: UIApplication.didBecomeActiveNotification,
             object: nil,
@@ -1262,7 +1268,11 @@ final class ChatController: UIViewController {
 
     @objc private func updateModelSelection() {
         let selection = chat.flatMap { ComposerModelSelection.selection(for: $0.id) }
-        composer.modelBar.setModel(selection?.provider, model: selection?.model)
+        composer.modelBar.setModel(
+            selection?.provider,
+            accountName: selection.flatMap { AccountNames.customName(for: $0.provider, storeID: $0.storeID) },
+            model: selection?.model,
+        )
         composer.modelBar.setEfforts(selection?.supportedEfforts ?? [], selected: selection?.effort)
         composer.modelBar.setTiers(selection?.supportedTiers ?? [], selected: selection?.tier)
     }
@@ -1275,7 +1285,7 @@ final class ChatController: UIViewController {
         guard let sheet = modelSheet, !sheet.isBeingDismissed else { return }
         let page = QuotaSheetController(
             provider: account.provider,
-            accountLabel: account.account,
+            accountLabel: AccountNames.customName(for: account.provider, storeID: account.storeID) ?? account.account,
             poolID: account.poolID,
         )
         let navigation = UINavigationController(rootViewController: page)
@@ -1285,6 +1295,14 @@ final class ChatController: UIViewController {
             presentation.prefersGrabberVisible = true
         }
         sheet.present(navigation, animated: true)
+    }
+
+    @objc private func accountNamesChanged() {
+        updateModelSelection()
+        if let id = chat?.id, let sheet = modelSheet,
+           presentedViewController === sheet, !sheet.isBeingDismissed {
+            refreshModelSheet(sheet, for: id)
+        }
     }
 
     /// A model disabled in Settings stops being the one the next message uses.
@@ -1351,14 +1369,26 @@ final class ChatController: UIViewController {
             return modelGroups(EnabledModels.accounts(from: cached.filter { $0.models != nil }), for: id)
         }
         let selection = ComposerModelSelection.selection(for: id)
-        return EnabledModels.providers.compactMap { provider in
-            guard let ids = models[provider.rawValue], !ids.isEmpty else { return nil }
+        return EnabledModels.configuredAccounts.compactMap { entry in
+            guard let ids = models[entry.key], !ids.isEmpty else { return nil }
+            let title: String
+            if let custom = AccountNames.customName(for: entry.provider, storeID: entry.storeID) {
+                title = "\(custom) · \(entry.provider.displayName)"
+            } else if let number = entry.storeID.flatMap(AgentAccountID.number(of:)) {
+                title = "\(entry.provider.displayName) #\(number)"
+            } else {
+                title = entry.provider.displayName
+            }
             return ComposerChoiceSheet.Group(
-                title: provider.displayName,
+                title: title,
                 choices: ids.map { model in
-                    ComposerChoiceSheet.Choice(
+                    let sameAccount = selection.map {
+                        AccountNames.storageKey(provider: entry.provider, storeID: entry.storeID)
+                            == AccountNames.storageKey(provider: $0.provider, storeID: $0.storeID)
+                    } ?? false
+                    return ComposerChoiceSheet.Choice(
                         title: model,
-                        isSelected: provider == selection?.provider && model == selection?.model,
+                        isSelected: sameAccount && model == selection?.model,
                         handler: {},
                     )
                 },
@@ -1444,7 +1474,7 @@ final class ChatController: UIViewController {
         let selected = ComposerModelSelection.selection(for: id)
         return accounts.map { account in
             ComposerChoiceSheet.Group(
-                title: account.account ?? account.provider.displayName,
+                title: AccountNames.groupTitle(for: account, among: accounts),
                 quota: { [weak self] in
                     self?.presentQuotaSheet(for: account)
                 },
@@ -1454,8 +1484,15 @@ final class ChatController: UIViewController {
                         // id under it: the id is what the conversation sends.
                         title: account.displayName(for: model),
                         subtitle: account.catalogTitle(for: model) == nil ? nil : model,
-                        isSelected: account.provider == selected?.provider && model == selected?.model,
-                        modelTest: AgentModelTestRequest(provider: account.provider, model: model),
+                        isSelected: selected.map {
+                            AccountNames.matching(account, provider: $0.provider, storeID: $0.storeID)
+                                && model == $0.model
+                        } ?? false,
+                        modelTest: AgentModelTestRequest(
+                            provider: account.provider,
+                            accountID: account.storeID,
+                            model: model,
+                        ),
                     ) { [weak self] in
                         guard let self, self.chat?.id == id else { return }
                         ChatActions.switchModel(
@@ -1527,6 +1564,7 @@ extension ChatController {
     private static func selection(of model: String, in account: AgentAccount) -> ComposerModelSelection {
         ComposerModelSelection(
             provider: account.provider,
+            storeID: account.storeID,
             model: model,
             // Every level the model's entry offers, in the enum's own order:
             // the pill, the sheet and the lightning's colours all know all of
@@ -1544,7 +1582,7 @@ extension ChatController {
     /// reader set for it, and the catalogs' where they set none — the pair the
     /// model's own settings page shows.
     private static func window(of model: String, in account: AgentAccount) -> Int? {
-        ModelParameters.values(for: account.provider, model: model).contextWindow
+        ModelParameters.values(for: account.provider, storeID: account.storeID, model: model).contextWindow
             ?? account.capabilities?[model]?.contextWindow
     }
 
@@ -1563,17 +1601,22 @@ extension ChatController {
             let accounts = EnabledModels.accounts(from: listed.filter { $0.models != nil })
             if let current = ComposerModelSelection.selection(for: id) {
                 if let account = accounts.first(where: { account in
-                    account.provider == current.provider && (account.models ?? []).contains(current.model)
+                    AccountNames.matching(account, provider: current.provider, storeID: current.storeID)
+                        && (account.models ?? []).contains(current.model)
                 }) {
                     let refreshed = Self.selection(of: current.model, in: account)
                     if refreshed.supportedEfforts != current.supportedEfforts
                         || refreshed.supportedTiers != current.supportedTiers
+                        || refreshed.storeID != current.storeID
                     {
                         ComposerModelSelection.choose(refreshed, for: id)
                     }
                     return
                 }
-                if listed.contains(where: { $0.provider == current.provider && $0.signedIn && $0.models == nil }) {
+                if listed.contains(where: {
+                    AccountNames.matching($0, provider: current.provider, storeID: current.storeID)
+                        && $0.signedIn && $0.models == nil
+                }) {
                     return
                 }
             }
@@ -1792,7 +1835,7 @@ extension ChatController: ComposerView.Delegate {
         // after a request the worker would refuse.
         let selection = Preferences.DefaultModels.selection(for: .promptRewrite)
             ?? chat.flatMap { ComposerModelSelection.selection(for: $0.id) }.map {
-                Preferences.DefaultModelSelection(provider: $0.provider, model: $0.model)
+                Preferences.DefaultModelSelection(provider: $0.provider, accountID: $0.storeID, model: $0.model)
             }
         guard let selection = selection else {
             presentNotice(
@@ -1808,6 +1851,7 @@ extension ChatController: ComposerView.Delegate {
                 let answer = try await LurosService.app.agentRewritePrompt(
                     text: draft,
                     provider: selection.provider,
+                    accountID: selection.accountID,
                     model: selection.model,
                 )
                 try Task.checkCancellation()

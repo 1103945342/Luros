@@ -10,7 +10,7 @@ public struct DefaultKWWKQuotaUsageProvider: KWWKQuotaUsageProvider {
     public init() {}
 
     public func usage(for storeID: String, credentials: OAuthCredentials) async throws -> [OAuthUsageWindow]? {
-        guard let reader = OAuthUsage.readers[storeID] else { return nil }
+        guard let reader = OAuthUsage.readers[AccountIDs.base(of: storeID)] else { return nil }
         return try await reader.usage(credentials, using: URLSessionHTTPClient.shared)
     }
 }

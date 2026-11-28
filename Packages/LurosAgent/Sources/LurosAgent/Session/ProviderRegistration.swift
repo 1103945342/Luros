@@ -12,6 +12,7 @@ public enum ProviderRegistration {
         modelOverride: String? = nil,
         parameters: AgentModelParameters? = nil,
         quotaStore: QuotaCacheStore? = nil,
+        dataRoot: LurosDataRoot? = nil,
     ) async throws -> ResolvedAuth? {
         guard let credentials = try await manager.credentials(for: storeID) else { return nil }
         // A second account of one provider (`anthropic#2`) registers as the
@@ -106,11 +107,19 @@ public enum ProviderRegistration {
         // the catalogs: a relay's `cn:deepseek-v4.1-flash` is DeepSeek's model,
         // with its window, its ceiling and its images. An endpoint whose
         // figures are already the catalog's changes nothing here.
-        let model = ModelResolver.resolving(
+        var model = ModelResolver.resolving(
             DeepSeekProvider.isOfficial(credentials) ? DeepSeekProvider.applyingCatalog(to: resolved.model) : resolved.model,
             catalogKey: catalogKey(storeID: baseStoreID),
             parameters: parameters,
         )
+        if baseStoreID == "antigravity",
+           let live = AntigravityModelCache.shared.model(for: storeID, id: model.id, dataRoot: dataRoot)
+        {
+            model = live.applying(to: model)
+            if let parameters {
+                model = ProviderResolver.applying(parameters, to: model)
+            }
+        }
         // Nobody promised a hand-entered endpoint takes OpenAI's `developer`
         // role, and a reasoning model sends its system prompt under it: the
         // prompt goes as `system` instead, which every endpoint takes.

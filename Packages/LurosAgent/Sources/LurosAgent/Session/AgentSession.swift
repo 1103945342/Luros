@@ -217,6 +217,7 @@ public actor AgentSession {
                 network: configuration.network,
                 modelParameters: configuration.modelParameters,
                 quotaStore: quotaStore,
+                dataRoot: configuration.dataRoot,
                 diagnostic: { journal.startup($0) },
             )
         } catch {
@@ -389,6 +390,7 @@ public actor AgentSession {
             network: configuration.network,
             modelParameters: modelParameters,
             quotaStore: QuotaCacheStore(dataRoot: configuration.dataRoot),
+            dataRoot: configuration.dataRoot,
         )
         guard runTask == nil, pendingDrain == nil, !historyMutation else { return false }
         recordModel = resolved.model
@@ -686,6 +688,7 @@ public actor AgentSession {
         let conversationAuthResolver = agent.authResolver
         let titleSelection = modelDefaults.title
         let credentialSource = self.credentials
+        let dataRoot = configuration.dataRoot
         let journal = journal
         let attempts = hasTitle ? 1 : Self.maximumTitleMisses - titleMisses
         titleTask = Task { [weak self] in
@@ -709,8 +712,9 @@ public actor AgentSession {
                             let authResolver: (@Sendable (Model, String?) async throws -> ResolvedProviderAuth?)?
                             if let titleSelection {
                                 let resolved = try await ProviderResolver.resolve(
-                                    .auxiliary(provider: titleSelection.provider, model: titleSelection.model),
+                                    .auxiliary(provider: titleSelection.provider, model: titleSelection.model, accountID: titleSelection.accountID),
                                     credentials: credentialSource,
+                                    dataRoot: dataRoot,
                                 )
                                 model = resolved.model
                                 authResolver = resolved.authResolver
@@ -1144,13 +1148,17 @@ public actor AgentSession {
                             credentials: credentials,
                             modelParameters: choice.parameters,
                             quotaStore: QuotaCacheStore(dataRoot: configuration.dataRoot),
+                            dataRoot: configuration.dataRoot,
                         )
                     }
                 }
                 if !images.isEmpty, let vision = (item.modelChoice?.defaults ?? modelDefaults).vision {
                     // Optional auxiliary choice; keep the main model if it is unavailable.
                     resolvedVision = try? await ProviderResolver.resolve(
-                        .auxiliary(provider: vision.provider, model: vision.model), credentials: credentials)
+                        .auxiliary(provider: vision.provider, model: vision.model, accountID: vision.accountID),
+                        credentials: credentials,
+                        dataRoot: configuration.dataRoot,
+                    )
                 }
             }
             var facts = await SystemState.facts(
@@ -1339,10 +1347,11 @@ public actor AgentSession {
         let authResolver: (@Sendable (Model, String?) async throws -> ResolvedProviderAuth?)?
         if let imageSelection = modelDefaults.imageGeneration {
             let resolved = try await ProviderResolver.resolve(
-                .auxiliary(provider: imageSelection.provider, model: imageSelection.model),
+                .auxiliary(provider: imageSelection.provider, model: imageSelection.model, accountID: imageSelection.accountID),
                 credentials: credentials,
+                dataRoot: configuration.dataRoot,
             )
-            provider = .auxiliary(provider: imageSelection.provider, model: imageSelection.model)
+            provider = .auxiliary(provider: imageSelection.provider, model: imageSelection.model, accountID: imageSelection.accountID)
             model = resolved.model
             authResolver = resolved.authResolver
         } else {
@@ -1457,8 +1466,9 @@ public actor AgentSession {
         do {
             if let compression = modelDefaults.compression {
                 let resolved = try await ProviderResolver.resolve(
-                    .auxiliary(provider: compression.provider, model: compression.model),
+                    .auxiliary(provider: compression.provider, model: compression.model, accountID: compression.accountID),
                     credentials: credentials,
+                    dataRoot: configuration.dataRoot,
                 )
                 agent.state.model = resolved.model
                 agent.authResolver = resolved.authResolver
