@@ -368,11 +368,6 @@ final class ComposerModelBar: ComposerSectionView {
                 quotaButton.accessibilityElementsHidden = true
                 quotaButton.frame = .zero
             }
-        } else {
-            quotaButton.alpha = 0
-            quotaButton.isUserInteractionEnabled = false
-            quotaButton.accessibilityElementsHidden = true
-            quotaButton.frame = .zero
         }
     }
 }

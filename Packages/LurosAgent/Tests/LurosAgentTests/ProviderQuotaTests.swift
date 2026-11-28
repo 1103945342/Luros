@@ -650,6 +650,25 @@ struct ProviderQuotaTests {
         #expect(codexObs?.windows.first?.id == "fiveHour")
         #expect(codexObs?.windows.first?.usedPercent == Decimal(string: "27.5"))
         #expect(codexObs?.balances.first?.remaining == Decimal(string: "14.20"))
+
+        // Secondary multi-account storeIDs (`#2..#9`) keep their own storeID
+        let secondAnthropic = PassiveQuotaHeaderParser.parse(
+            storeID: "anthropic#2",
+            statusCode: 200,
+            headers: ["anthropic-ratelimit-unified-5h-utilization": "0.15"],
+            now: now,
+        )
+        #expect(secondAnthropic?.storeID == "anthropic#2")
+        #expect(secondAnthropic?.windows.first?.usedPercent == Decimal(15))
+
+        let secondCodex = PassiveQuotaHeaderParser.parse(
+            storeID: "openai-codex#2",
+            statusCode: 200,
+            headers: ["x-codex-primary-used-percent": "12"],
+            now: now,
+        )
+        #expect(secondCodex?.storeID == "openai-codex#2")
+        #expect(secondCodex?.windows.first?.usedPercent == Decimal(12))
     }
 
     // MARK: - SingleFlight, Attention Gating, Debounce & 24h Circuit Breaker

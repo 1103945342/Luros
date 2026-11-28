@@ -559,6 +559,10 @@ public final class AntigravityModelCache: @unchecked Sendable {
         return Date().timeIntervalSince(entry.fetchedAt) < maxAge
     }
 
+    public func projectID(for storeID: String, dataRoot: LurosDataRoot? = nil) -> String? {
+        catalog(for: storeID, dataRoot: dataRoot)?.projectID
+    }
+
     public func model(for storeID: String, id: String, dataRoot: LurosDataRoot? = nil) -> AntigravityCachedModel? {
         guard let list = models(for: storeID, dataRoot: dataRoot) else { return nil }
         if let exact = list.first(where: { $0.id == id }) {

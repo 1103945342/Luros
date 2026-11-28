@@ -433,7 +433,10 @@ public final class AntigravityTransportClient: HTTPClient, @unchecked Sendable {
         }
 
         var upgradedHeaders = headers
-        upgradedHeaders["User-Agent"] = await versionClient.userAgent(client: inner)
+        let incomingUA = upgradedHeaders.first { $0.key.caseInsensitiveCompare("User-Agent") == .orderedSame }?.value
+        if incomingUA?.lowercased().hasPrefix("antigravity/cli/") != true {
+            upgradedHeaders["User-Agent"] = await versionClient.userAgent(client: inner)
+        }
         let rewrittenBody = body.map(enhanceEnvelope) ?? body
 
         let (response, stream) = try await inner.stream(
@@ -547,11 +550,21 @@ public final class AntigravityTransportClient: HTTPClient, @unchecked Sendable {
            let family = models.first(where: { $0.id == modelID }),
            let map = family.thinkingLevelMap
         {
-            for level in ["high", "max", "xhigh", "medium", "low", "minimal"] {
-                if let variant = map[level] ?? nil, !variant.isEmpty {
-                    modelID = variant
-                    envelope["model"] = variant
-                    break
+            let requestedLevel = ((request["generationConfig"] as? [String: Any])?["thinkingConfig"] as? [String: Any])?["thinkingLevel"] as? String
+            let normalizedLevel = requestedLevel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let normalizedLevel,
+               let matched = map[normalizedLevel] ?? nil,
+               !matched.isEmpty
+            {
+                modelID = matched
+                envelope["model"] = matched
+            } else {
+                for level in ["high", "max", "xhigh", "medium", "low", "minimal"] {
+                    if let variant = map[level] ?? nil, !variant.isEmpty {
+                        modelID = variant
+                        envelope["model"] = variant
+                        break
+                    }
                 }
             }
         }
