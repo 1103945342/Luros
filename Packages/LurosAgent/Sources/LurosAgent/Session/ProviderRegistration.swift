@@ -246,19 +246,18 @@ public enum ProviderRegistration {
                 }
             }
         }
-        guard AntigravityOAuth.projectId(liveCredentials) != nil else { return }
-        if let payload = try? await Deadline.within(.seconds(5), {
-            try await AntigravityLiveDiscovery.fetchAvailableModels(credentials: liveCredentials)
-        }) {
-            let parsed = AntigravityModelParser.parse(payload: payload)
-            if !parsed.isEmpty {
-                AntigravityModelCache.shared.store(
-                    parsed,
-                    for: storeID,
-                    projectID: AntigravityOAuth.projectId(liveCredentials),
-                    dataRoot: dataRoot,
-                )
-            }
+        let snapshot = liveCredentials
+        guard let projectID = AntigravityOAuth.projectId(snapshot) else { return }
+        if let parsed = try? await Deadline.within(.seconds(5), {
+            let payload = try await AntigravityLiveDiscovery.fetchAvailableModels(credentials: snapshot)
+            return AntigravityModelParser.parse(payload: payload)
+        }), !parsed.isEmpty {
+            AntigravityModelCache.shared.store(
+                parsed,
+                for: storeID,
+                projectID: projectID,
+                dataRoot: dataRoot,
+            )
         }
     }
 
