@@ -129,6 +129,22 @@ public enum AntigravityLiveDiscovery {
     public static let sandboxDailyHost = "https://daily-cloudcode-pa.sandbox.googleapis.com"
     public static let productionHost = AntigravityOAuth.productionHost
 
+    public struct DiscoveryError: Error, LocalizedError, Sendable, Equatable {
+        public let method: String
+        public let status: Int
+        public let message: String
+
+        public init(method: String, status: Int, message: String) {
+            self.method = method
+            self.status = status
+            self.message = message
+        }
+
+        public var errorDescription: String? {
+            "Antigravity: \(message) (\(method) \(status))"
+        }
+    }
+
     public struct AccountMetadata: Sendable, Equatable {
         public var projectId: String?
         public var tier: String?
@@ -239,7 +255,7 @@ public enum AntigravityLiveDiscovery {
                     continue
                 }
                 let message = apiErrorText(object, data: data)
-                let err = AntigravityOAuth.CodeAssistError(
+                let err = DiscoveryError(
                     method: "fetchAvailableModels",
                     status: response.statusCode,
                     message: message,

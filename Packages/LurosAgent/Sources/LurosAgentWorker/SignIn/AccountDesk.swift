@@ -614,6 +614,17 @@ public actor AccountDesk {
         let models: [String]
         do {
             models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: credentials, dataRoot: dataRoot)
+        } catch let error as AntigravityLiveDiscovery.DiscoveryError where error.status == 401 && !credentials.refresh.isEmpty {
+            let renewed = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials, force: true)
+            do {
+                models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: renewed, dataRoot: dataRoot)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as LurosError {
+                throw error
+            } catch {
+                throw LurosError(.unavailable, "Unable to fetch models. You can retry or add a model ID manually.")
+            }
         } catch let error as AntigravityOAuth.CodeAssistError where error.status == 401 && !credentials.refresh.isEmpty {
             let renewed = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials, force: true)
             do {
