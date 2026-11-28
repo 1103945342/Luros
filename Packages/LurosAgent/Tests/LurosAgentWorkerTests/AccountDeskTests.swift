@@ -1005,7 +1005,7 @@ struct AccountDeskTests {
 
         // With nothing stored, a new id in kwwk's format.
         let fresh = KimiIdentity.identity(recordedIn: nil).deviceId
-        #expect(fresh.count == 32 && fresh.allSatisfy(\.isHexDigit) && fresh == fresh.lowercased())
+        #expect(fresh.count == 32 && fresh.allSatisfy { $0.isHexDigit } && fresh == fresh.lowercased())
     }
 
     /// A page the flow polls the provider for (Cursor, Qoder, WorkBuddy,
