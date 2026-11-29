@@ -148,6 +148,8 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case gitBranchRename
     case gitMerge
     case gitMergeAbort
+    /// Settles the conflicts of a merge by keeping this branch's side.
+    case gitMergeKeepOurs
     case gitTagCreate
     case gitTagDelete
     case gitLog
@@ -228,7 +230,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
              .gitPush, .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove, .gitRepositoryCreate,
              .gitIssueCreate, .gitIssue, .gitPullRequest, .gitSquash, .gitRemoteList, .gitRemoteSet, .gitRemoteRemove, .gitResetPreview,
              .gitResetToRemote, .gitBranches, .gitBranchCreate, .gitBranchCheckout, .gitBranchDelete,
-             .gitBranchRename, .gitMerge, .gitMergeAbort, .gitTagCreate, .gitTagDelete, .gitLog,
+             .gitBranchRename, .gitMerge, .gitMergeAbort, .gitMergeKeepOurs, .gitTagCreate, .gitTagDelete, .gitLog,
              .gitCommitDetail, .gitCommitFileDiff, .gitFileVersions, .gitRestore, .gitDeletePaths,
              .gitIgnoreAppend, .gitReset, .gitStashList, .gitStashSave, .gitStashApply, .gitStashDrop,
              .gitStashClear, .gitCheckpointSave, .gitCheckpointRestore:
@@ -362,6 +364,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .gitBranchRename: GitBranchRenameRequest.self
         case .gitMerge: GitMergeRequest.self
         case .gitMergeAbort: GitMergeAbortRequest.self
+        case .gitMergeKeepOurs: GitMergeKeepOursRequest.self
         case .gitTagCreate: GitTagCreateRequest.self
         case .gitTagDelete: GitTagDeleteRequest.self
         case .gitLog: GitLogRequest.self

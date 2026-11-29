@@ -114,8 +114,14 @@ final class ChatTopBlurView: UIView {
         case .image:
             // The picture's own colour across its top, or the whole picture's
             // when its top cannot be read yet, so the bar is never left with
-            // nothing but the material's white.
-            color = ChatBackgroundView.topTint() ?? ChatBackgroundView.pictureTint()
+            // nothing but the material's white. At a low opacity the picture
+            // is only a hint of colour over the page, and the bar has to be
+            // as much of a hint: the colour is laid over the page's own at
+            // the very opacity the picture is drawn at.
+            let picture = ChatBackgroundView.topTint() ?? ChatBackgroundView.pictureTint()
+            let fade = CGFloat(ChatBackground.opacity)
+            color = picture.map { ChatBackgroundView.over($0, on: UIColor.pageBackground, opacity: fade) }
+                ?? UIColor.pageBackground.resolvedColor(with: traitCollection)
         }
         if blurView != nil {
             // The material is milk in light mode and thin in both, so the bar

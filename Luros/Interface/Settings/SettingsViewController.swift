@@ -11,9 +11,10 @@ final class SettingsViewController: TableController {
         case chat
         case agent
         case environment
-        case storage
-        case git
-        case plugins
+        /// Storage, Git and the channel, together under one word: the pages
+        /// that keep something — what Luros holds on the device, what it
+        /// commits as, and where a phone reaches it.
+        case other
         case about
     }
 
@@ -36,7 +37,7 @@ final class SettingsViewController: TableController {
         case templates
         /// Settings ▸ Storage: what Luros keeps on the device, and clearing it.
         case storage
-        /// Settings ▸ Plugins: the WeChat ClawBot channel.
+        /// Settings ▸ Other: the WeChat ClawBot channel.
         case weChat
         case git
         /// Settings ▸ About: the icon, the slogan and what names this build.
@@ -133,9 +134,7 @@ final class SettingsViewController: TableController {
         case .chat: [.preferences]
         case .agent: [.modelProviders, .defaultModels, .permissionMode, .promptInjection, .memories, .skills]
         case .environment: [.toolchain, .sdks, .developmentTools, .apps, .templates]
-        case .storage: [.storage]
-        case .git: [.git]
-        case .plugins: [.weChat]
+        case .other: [.storage, .git, .weChat]
         case .about: [.about]
         }
     }
@@ -158,32 +157,22 @@ final class SettingsViewController: TableController {
         case .chat: nil
         case .agent: String(localized: "Agent")
         case .environment: String(localized: "Environment")
-        // The row names itself.
-        case .storage: nil
-        case .git: nil
-        case .plugins: String(localized: "Plugins")
+        // Three pages that each name themselves, together under one word.
+        case .other: String(localized: "Other")
         // The row names itself; a heading over that one word is noise.
         case .about: nil
         }
     }
 
     private func footer(for section: Section) -> String? {
-        switch section {
-        case .chat: nil
-        case .agent: nil
-        case .environment: nil
-        case .storage: nil
-        case .plugins: nil
-        case .git:
-            String(localized: "The author of your commits, your GitHub account, and the package repository your releases are published to.")
-        case .about: nil
-        }
+        nil
     }
 
     private func cell(in tableView: UITableView, content value: RowContent) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "setting")
             ?? UITableViewCell(style: .value1, reuseIdentifier: "setting")
         var content = UIListContentConfiguration.valueCell()
+        content.directionalLayoutMargins = .init(top: 8, leading: 16, bottom: 8, trailing: 16)
         content.secondaryText = value.detail
         cell.accessoryType = .disclosureIndicator
         cell.selectionStyle = .default

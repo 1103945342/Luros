@@ -80,14 +80,16 @@ enum SettingsGlyph {
     case live
 
     /// The box every row's glyph is laid out in, so a title starts at the same
-    /// place on every page whether its row carries a glyph or not.
-    static let slot = CGSize(width: 28, height: 28)
+    /// place on every page whether its row carries a glyph or not. It is a
+    /// hint beside the title, not an illustration: the slot is kept small, so
+    /// a row is only a little taller than its words.
+    static let slot = CGSize(width: 22, height: 22)
 
     /// The largest the glyph itself draws, inside `slot`.
-    static let size = CGSize(width: 26, height: 26)
+    static let size = CGSize(width: 19, height: 19)
 
     /// Scales with the text style beside it, as the reader's text size does.
-    private static let configuration = UIImage.SymbolConfiguration(textStyle: .body)
+    private static let configuration = UIImage.SymbolConfiguration(textStyle: .subheadline)
 
     var image: UIImage? {
         switch self {

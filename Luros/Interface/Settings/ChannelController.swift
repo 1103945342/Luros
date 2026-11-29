@@ -3,7 +3,7 @@ import LurosProtocol
 import CoreImage.CIFilterBuiltins
 import UIKit
 
-/// Settings ▸ Plugins ▸ WeChat: the ClawBot channel's sign-in, the code to
+/// Settings ▸ Other ▸ WeChat: the ClawBot channel's sign-in, the code to
 /// scan, where its conversations run, and the switch that turns it off.
 ///
 /// The page reads the channel from the session host every second while it is
