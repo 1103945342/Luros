@@ -441,7 +441,9 @@ final class GitStatusPage: UIViewController, GitPage {
             title: String(localized: "Pull Stopped on Conflicts"),
             message: paths.isEmpty
                 ? String(localized: "The merge is in progress. Resolve the conflicts and commit, or abort it.")
-                : String(localized: "The merge is in progress. These paths conflict:\n\(listed)\(more)\n\nKeep your side, or abort the merge and leave the branch as it was."),
+                // One interpolation: two beside each other read as "%@%@",
+                // which is a key no reader can recognise in the catalogue.
+                : String(localized: "The merge is in progress. These paths conflict:\n\(listed + more)\n\nKeep your side, or abort the merge and leave the branch as it was."),
             actions: [
                 .init(title: String(localized: "Abort Merge")) { [weak self] in self?.abortPullMerge() },
                 .init(title: String(localized: "Keep My Version")) { [weak self] in self?.keepMyVersion() },
