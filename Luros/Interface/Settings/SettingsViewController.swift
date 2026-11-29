@@ -187,40 +187,26 @@ final class SettingsViewController: TableController {
         content.secondaryText = value.detail
         cell.accessoryType = .disclosureIndicator
         cell.selectionStyle = .default
-        switch value.row {
-        case .preferences:
-            content.text = String(localized: "Preferences")
-        case .modelProviders:
-            content.text = String(localized: "Model Providers")
-        case .defaultModels:
-            content.text = String(localized: "Default Models")
-        case .permissionMode:
-            content.text = String(localized: "Permission Mode")
-        case .promptInjection:
-            content.text = String(localized: "Prompt Injection")
-        case .memories:
-            content.text = String(localized: "Memories")
-        case .skills:
-            content.text = String(localized: "Skills")
-        case .toolchain:
-            content.text = String(localized: "Toolchains")
-        case .sdks:
-            content.text = String(localized: "SDKs")
-        case .developmentTools:
-            content.text = String(localized: "Third-Party Tools")
-        case .apps:
-            content.text = String(localized: "Apps")
-        case .templates:
-            content.text = String(localized: "Templates")
-        case .storage:
-            content.text = String(localized: "Storage")
-        case .weChat:
-            content.text = String(localized: "WeChat ClawBot")
-        case .git:
-            content.text = String(localized: "Git")
-        case .about:
-            content.text = String(localized: "About")
+        let (glyph, title): (SettingsGlyph, String) = switch value.row {
+        case .preferences: (.preferences, String(localized: "Preferences"))
+        case .modelProviders: (.modelProviders, String(localized: "Model Providers"))
+        case .defaultModels: (.defaultModels, String(localized: "Default Models"))
+        case .permissionMode: (.permissionMode, String(localized: "Permission Mode"))
+        case .promptInjection: (.promptInjection, String(localized: "Prompt Injection"))
+        case .memories: (.memories, String(localized: "Memories"))
+        case .skills: (.skills, String(localized: "Skills"))
+        case .toolchain: (.toolchains, String(localized: "Toolchains"))
+        case .sdks: (.sdks, String(localized: "SDKs"))
+        case .developmentTools: (.developmentTools, String(localized: "Third-Party Tools"))
+        case .apps: (.apps, String(localized: "Apps"))
+        case .templates: (.templates, String(localized: "Templates"))
+        case .storage: (.storage, String(localized: "Storage"))
+        case .weChat: (.channel, String(localized: "WeChat ClawBot"))
+        case .git: (.git, String(localized: "Git"))
+        case .about: (.about, String(localized: "About"))
         }
+        content.text = title
+        content.leadingGlyph(glyph)
         cell.contentConfiguration = content
         return cell
     }
@@ -360,13 +346,15 @@ final class ChatPreferencesController: TableController {
             ?? UITableViewCell(style: .value1, reuseIdentifier: "chat-preference")
         var content = UIListContentConfiguration.valueCell()
         content.secondaryText = value.detail
-        switch value.row {
-        case .language: content.text = String(localized: "Language")
-        case .launch: content.text = String(localized: "On Launch")
-        case .returnKey: content.text = String(localized: "Return Key")
-        case .compression: content.text = String(localized: "Compression Threshold")
-        case .background: content.text = String(localized: "Theme")
+        let (glyph, title): (SettingsGlyph, String) = switch value.row {
+        case .language: (.language, String(localized: "Language"))
+        case .launch: (.launch, String(localized: "On Launch"))
+        case .returnKey: (.returnKey, String(localized: "Return Key"))
+        case .compression: (.compression, String(localized: "Compression Threshold"))
+        case .background: (.theme, String(localized: "Theme"))
         }
+        content.text = title
+        content.leadingGlyph(glyph)
         cell.contentConfiguration = content
         cell.accessoryType = .disclosureIndicator
         cell.selectionStyle = .default

@@ -223,6 +223,7 @@ final class GitHubSkillsController: TableController, UITextFieldDelegate {
             var content = cell.defaultContentConfiguration()
             content.text = String(localized: "Find Skills")
             content.textProperties.color = enabled ? .tintColor : .tertiaryLabel
+            content.leadingGlyph(.search)
             cell.contentConfiguration = content
             cell.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
         case let .skill(candidate, ticked):
