@@ -72,13 +72,12 @@ enum NativeBuild {
         store: ProjectStore,
         catalog: ExtensionCatalog,
         registry: StaticEnvironmentRegistry,
-        home: URL,
-        configuration: ConfigurationName = .debug
+        home: URL
     ) throws -> BuildInputs {
         try BuildInputs.resolve(
             buildID: "\(label)-\(bootstrap.rawValue)",
             projectID: project.projectID,
-            configuration: configuration,
+            configuration: .debug,
             store: store,
             catalog: catalog,
             registry: registry,
@@ -86,15 +85,6 @@ enum NativeBuild {
             home: home.path,
             bootstrap: bootstrap
         )
-    }
-
-    /// The Swift objects a build left for one product and architecture: a
-    /// Debug product writes one per source file (the driver's batch mode),
-    /// a Release product one for the whole product.
-    static func swiftObjects(product id: String, arch: Architecture, in work: URL) -> [String] {
-        let directory = work.appendingPathComponent("obj/\(id)/\(arch.rawValue)/swift")
-        guard let paths = try? FileManager.default.subpathsOfDirectory(atPath: directory.path) else { return [] }
-        return paths.filter { $0.hasSuffix(".o") }.sorted().map { directory.appendingPathComponent($0).path }
     }
 
     /// The tool invocations the build logged (`$ <tool> <arguments…>`), the
