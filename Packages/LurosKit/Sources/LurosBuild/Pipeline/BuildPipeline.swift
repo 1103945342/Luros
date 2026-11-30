@@ -24,6 +24,10 @@ public final class BuildPipeline: @unchecked Sendable {
     /// The cache key each module of an architecture was built with, so a
     /// product that imports it is invalidated with it.
     private var moduleKeys: [Architecture: [String: String]] = [:]
+    /// A build now compiles several things at once (owner, 2026-12-01), so the
+    /// modules and the log they share are taken under these.
+    private let moduleLock = NSLock()
+    private let logLock = NSLock()
     /// Compiled code kept for the next build of this project (`BuildCache`):
     /// a unit is compiled again only when what it was given changed.
     private lazy var cache = BuildCache(
@@ -165,6 +169,8 @@ public final class BuildPipeline: @unchecked Sendable {
     }
 
     @objc private dynamic func log(_ line: String) {
+        logLock.lock()
+        defer { logLock.unlock() }
         reporter.log(line)
         logHandle?.write(Data((line + "\n").utf8))
     }
@@ -373,74 +379,119 @@ public final class BuildPipeline: @unchecked Sendable {
     /// Builds each declared module for `arch`, once per build. Plain Swift
     /// modules keep their own configuration. A C++ interop module also imports
     /// the project's native defines so macro-selected C++ layouts agree.
+    /// Builds every declared module for `arch`, once per build, and the
+    /// modules of one dependency level beside each other: a module that
+    /// imports nothing another module of its level is building sees only what
+    /// the levels below it made.
     private func buildModules(for arch: Architecture) throws -> [String: BuiltModule] {
-        if let built = moduleCache[arch] {
-            return built
+        moduleLock.lock()
+        let cached = moduleCache[arch]
+        moduleLock.unlock()
+        if let cached {
+            return cached
         }
         var built: [String: BuiltModule] = [:]
         var keys: [String: String] = [:]
+        var levels: [[ProjectDocument.SwiftModule]] = []
+        var levelOf: [String: Int] = [:]
         for module in try orderedModules() {
-            let directory = work.appendingPathComponent("modules/\(arch.rawValue)/\(module.name)").path
-            try makeDirectory(directory)
-            let sources = try ProjectGlob.expand(module.sources, in: inputs.projectRoot)
-            guard !sources.isEmpty else {
-                throw BuildFailure("swift module \(module.name): the sources match no file")
+            let level = ((module.dependencies ?? []).map { levelOf[$0] ?? 0 }.max() ?? -1) + 1
+            levelOf[module.name] = level
+            while levels.count <= level {
+                levels.append([])
             }
-            let object = directory + "/\(module.name).o"
-            let moduleFile = directory + "/\(module.name).swiftmodule"
-            var argv = [
-                "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo", "-c", "-parse-as-library",
-                "-module-name", module.name,
-            ] + swiftToolFlags
-            argv.append(configuration.optimization == "0" ? "-Onone" : "-O")
-            argv += ["-debug-prefix-map", "\(root)=."]
-            if configuration.debugInfo {
-                argv.append("-g")
-            }
-            for dependency in module.dependencies ?? [] {
-                guard let found = built[dependency] else {
-                    throw BuildFailure("swift module \(module.name) is built before \(dependency)")
-                }
-                argv += ["-I", found.include]
-            }
-            let interop = try project.cxxInteropSettings(for: module)
-            argv += try cxxImportFlags(interop)
-            if interop.enabled {
-                // A C++ declaration must have the same macro-selected layout
-                // when imported here and when compiled in a native product.
-                argv += importerDefines.flatMap { ["-Xcc", "-D\($0.0)=\($0.1)"] }
-            }
-            argv += ["-emit-module", "-emit-module-path", moduleFile]
-            argv += sources.map(\.relative)
-            argv += ["-o", object]
-
-            let unit = BuildCache.Unit(kind: .swiftModule, name: module.name, arch: arch.rawValue)
-            let outputs = [
-                BuildCache.Output(name: "\(module.name).o", destination: object),
-                BuildCache.Output(name: "\(module.name).swiftmodule", destination: moduleFile),
-            ]
-            let members = try keyMembers(
-                module,
-                arch: arch,
-                sources: sources,
-                interop: interop,
-                dependencies: keys
-            )
-            let key = cache.key(unit, members)
-            if cache.restore(unit, key: key, outputs: outputs) {
-                log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) — reused")
-            } else {
-                let started = Date()
-                try execute(tool("swiftc"), argv, label: "swiftc")
-                log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) in \(seconds(started))")
-                cache.store(unit, key: key, outputs: outputs, members: members)
-            }
-            keys[module.name] = key
-            built[module.name] = BuiltModule(include: directory, object: object)
+            levels[level].append(module)
         }
+        let cancellation = self.cancellation
+        for level in levels {
+            let knownBuilt = built
+            let knownKeys = keys
+            let results = try ParallelTools.run(
+                level.map { module in
+                    { [self] in
+                        try buildModule(module, arch: arch, built: knownBuilt, keys: knownKeys)
+                    }
+                },
+                limit: ParallelTools.swiftJobs,
+                isCancelled: { cancellation.isCancelled },
+                cancel: { cancellation.cancel() },
+            )
+            for (module, result) in zip(level, results) {
+                built[module.name] = result.built
+                keys[module.name] = result.key
+            }
+        }
+        moduleLock.lock()
         moduleKeys[arch] = keys
         moduleCache[arch] = built
+        moduleLock.unlock()
         return built
+    }
+
+    /// One declared module: one `.swiftmodule` and one object, as a module
+    /// has always been built.
+    private func buildModule(
+        _ module: ProjectDocument.SwiftModule,
+        arch: Architecture,
+        built: [String: BuiltModule],
+        keys: [String: String],
+    ) throws -> (built: BuiltModule, key: String) {
+        let directory = work.appendingPathComponent("modules/\(arch.rawValue)/\(module.name)").path
+        try makeDirectory(directory)
+        let sources = try ProjectGlob.expand(module.sources, in: inputs.projectRoot)
+        guard !sources.isEmpty else {
+            throw BuildFailure("swift module \(module.name): the sources match no file")
+        }
+        let object = directory + "/\(module.name).o"
+        let moduleFile = directory + "/\(module.name).swiftmodule"
+        var argv = [
+            "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo", "-c", "-parse-as-library",
+            "-module-name", module.name,
+        ] + swiftToolFlags
+        argv.append(configuration.optimization == "0" ? "-Onone" : "-O")
+        argv += ["-debug-prefix-map", "\(root)=."]
+        if configuration.debugInfo {
+            argv.append("-g")
+        }
+        for dependency in module.dependencies ?? [] {
+            guard let found = built[dependency] else {
+                throw BuildFailure("swift module \(module.name) is built before \(dependency)")
+            }
+            argv += ["-I", found.include]
+        }
+        let interop = try project.cxxInteropSettings(for: module)
+        argv += try cxxImportFlags(interop)
+        if interop.enabled {
+            // A C++ declaration must have the same macro-selected layout
+            // when imported here and when compiled in a native product.
+            argv += importerDefines.flatMap { ["-Xcc", "-D\($0.0)=\($0.1)"] }
+        }
+        argv += ["-emit-module", "-emit-module-path", moduleFile]
+        argv += sources.map(\.relative)
+        argv += ["-o", object]
+
+        let unit = BuildCache.Unit(kind: .swiftModule, name: module.name, arch: arch.rawValue)
+        let outputs = [
+            BuildCache.Output(name: "\(module.name).o", destination: object),
+            BuildCache.Output(name: "\(module.name).swiftmodule", destination: moduleFile),
+        ]
+        let members = try keyMembers(
+            module,
+            arch: arch,
+            sources: sources,
+            interop: interop,
+            dependencies: keys
+        )
+        let key = cache.key(unit, members)
+        if cache.restore(unit, key: key, outputs: outputs) {
+            log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) — reused")
+        } else {
+            let started = Date()
+            try execute(tool("swiftc"), argv, label: "swiftc")
+            log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) in \(seconds(started))")
+            cache.store(unit, key: key, outputs: outputs, members: members)
+        }
+        return (BuiltModule(include: directory, object: object), key)
     }
 
     // MARK: What a compile is a function of
@@ -602,7 +653,9 @@ public final class BuildPipeline: @unchecked Sendable {
     /// The key of each module a product imports, in the order they are built:
     /// what makes a product that links them miss when one of them changed.
     private func moduleClosureKeys(of product: ProjectDocument.Product, arch: Architecture) throws -> [String] {
+        moduleLock.lock()
         let keys = moduleKeys[arch] ?? [:]
+        moduleLock.unlock()
         return try moduleClosure(of: product).map { keys[$0] ?? "" }
     }
 
@@ -618,6 +671,13 @@ public final class BuildPipeline: @unchecked Sendable {
         return found
     }
 
+    /// One product's sources, one architecture beside another when a project
+    /// builds both, and inside an architecture every independent file at
+    /// once: Swift first (a `.m` may import `<Name>-Swift.h`), then the C
+    /// family. Each compile keeps its own cache entry, the objects come back
+    /// in the source order a link has always used, and a failure stops the
+    /// batch (owner, 2026-12-01: one compiler at a time left every other core
+    /// idle).
     private func compile(_ product: ProjectDocument.Product, flags: [String]) throws {
         let plan = try ProductSourcePlan(paths: sources(of: product).map(\.relative))
         let interop = try project.cxxInteropSettings(for: product)
@@ -649,216 +709,431 @@ public final class BuildPipeline: @unchecked Sendable {
         } else {
             bridge = nil
         }
+        let cancellation = self.cancellation
+        let lists = try ParallelTools.run(
+            architectures.map { arch in
+                { [self] in
+                    try compile(
+                        product,
+                        plan: plan,
+                        arch: arch,
+                        interop: interop,
+                        includes: includes,
+                        frameworks: frameworks,
+                        bridge: bridge,
+                        flags: flags,
+                    )
+                }
+            },
+            limit: ParallelTools.archJobs,
+            isCancelled: { cancellation.isCancelled },
+            cancel: { cancellation.cancel() },
+        )
         var produced: [Architecture: [String]] = [:]
-        for arch in architectures {
-            let directory = work.appendingPathComponent("obj/\(product.id)/\(arch.rawValue)").path
-            let swiftDirectory = directory + "/swift"
-            try makeDirectory(directory)
-            var list: [String] = []
-            // Swift emits its Objective-C interface before native compilation,
-            // so .m/.mm may import <ProductName-Swift.h> without a script step.
-            if plan.usesSwift {
-                try makeDirectory(swiftDirectory)
-                let object = swiftDirectory + "/\(product.name).o"
-                let swiftHeader = swiftDirectory + "/\(product.name)-Swift.h"
-                var argv = [
-                    "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo", "-c", "-module-name", product.name,
-                ] + swiftToolFlags
-                if plan.parsesSwiftAsLibrary(type: product.type) {
-                    argv.append("-parse-as-library")
-                }
-                argv.append(configuration.optimization == "0" ? "-Onone" : "-O")
-                argv += ["-debug-prefix-map", "\(root)=."]
-                if configuration.debugInfo {
-                    argv.append("-g")
-                }
-                argv += ["-D", bootstrapDefine, "-D", configurationDefine]
-                argv += includes.flatMap { ["-I", $0, "-Xcc", "-I" + $0] }
-                argv += frameworks.flatMap { ["-F", $0] }
-                argv += try cxxImportFlags(interop)
-                if let bridge {
-                    argv += ["-import-objc-header", bridge]
-                }
-                if bridge != nil || interop.enabled {
-                    let seen = interop.enabled ? importerDefines : defines
-                    argv += seen.flatMap { ["-Xcc", "-D\($0.0)=\($0.1)"] }
-                    argv += ["-Xcc", "-DLUROS_PRODUCT_NAME=\"\(product.name)\""]
-                }
-                if plan.usesObjC {
-                    argv += ["-emit-objc-header", "-emit-objc-header-path", swiftHeader]
-                }
-                argv += try builtModules(of: product, for: arch).flatMap { ["-I", $0.include] }
-                argv += configuration.swiftFlags ?? []
-                argv += flags
-                argv += plan.swift.map(\.path)
-                argv += ["-o", object]
-
-                let unit = BuildCache.Unit(kind: .swiftProduct, name: product.id, arch: arch.rawValue)
-                var outputs = [BuildCache.Output(name: "\(product.name).o", destination: object)]
-                if plan.usesObjC {
-                    outputs.append(BuildCache.Output(name: "\(product.name)-Swift.h", destination: swiftHeader))
-                }
-                let members = try productKeyMembers(
-                    product,
-                    arch: arch,
-                    plan: plan,
-                    includes: includes,
-                    frameworks: frameworks,
-                    interop: interop,
-                    bridge: bridge,
-                    flags: flags
-                )
-                let key = cache.key(unit, members)
-                if cache.restore(unit, key: key, outputs: outputs) {
-                    log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) — reused")
-                } else {
-                    let started = Date()
-                    try execute(tool("swiftc"), argv, label: "swiftc")
-                    log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) in \(seconds(started))")
-                    cache.store(unit, key: key, outputs: outputs, members: members)
-                }
-                list.append(object)
-            }
-            for source in plan.clang {
-                // Preserve the relative directory: a/b.c and a__b.c must not
-                // overwrite each other, nor collide with the Swift object.
-                let object = directory + "/clang/" + source.path + ".o"
-                try makeDirectory(URL(fileURLWithPath: object).deletingLastPathComponent().path)
-                var argv = targetFlags(arch)
-                argv += [
-                    "-O\(configuration.optimization)", "-Wall", "-Wextra", "-Werror=unguarded-availability-new",
-                    "-fvisibility=hidden", "-ffile-prefix-map=\(root)=.", "-fno-color-diagnostics",
-                ]
-                if configuration.debugInfo {
-                    argv.append("-g")
-                }
-                if product.objcARC == true, source.language.isObjC {
-                    argv.append("-fobjc-arc")
-                }
-                argv += defines.map { "-D\($0.0)=\($0.1)" }
-                argv.append("-DLUROS_PRODUCT_NAME=\"\(product.name)\"")
-                argv += includes.map { "-I" + $0 }
-                argv += frameworks.map { "-F" + $0 }
-                if plan.usesSwift, source.language.isObjC {
-                    argv += ["-I" + swiftDirectory]
-                }
-                argv += configuration.cFlags ?? []
-                if source.language.isCXX {
-                    if let standard = interop.enabled ? interop.standard : product.cxxStandard {
-                        argv.append("-std=" + standard)
-                    }
-                    if interop.enabled {
-                        argv += try interop.headerSearchPaths.map {
-                            "-I" + (try ProjectFiles.resolve($0, in: inputs.projectRoot))
-                        }
-                    }
-                    argv += configuration.cxxFlags ?? []
-                }
-                argv += flags
-                argv += ["-x", ProductSourcePlan.clangLanguage(source.language), "-c", source.path, "-o", object]
-
-                let unit = BuildCache.Unit(
-                    kind: .clangObject,
-                    name: "\(product.id):\(source.path)",
-                    arch: arch.rawValue
-                )
-                let outputs = [BuildCache.Output(name: "object.o", destination: object)]
-                let swiftHeader: String?
-                if plan.usesSwift, source.language.isObjC {
-                    swiftHeader = swiftDirectory + "/\(product.name)-Swift.h"
-                } else {
-                    swiftHeader = nil
-                }
-                let members = try clangKeyMembers(
-                    product,
-                    source: source,
-                    arch: arch,
-                    interop: interop,
-                    includes: includes,
-                    frameworks: frameworks,
-                    swiftHeader: swiftHeader,
-                    flags: flags
-                )
-                let key = cache.key(unit, members)
-                if cache.restore(unit, key: key, outputs: outputs) {
-                    log("clang \(source.path): \(arch.rawValue) — reused")
-                } else {
-                    let started = Date()
-                    try execute(tool("clang"), argv, label: "clang")
-                    log("clang \(source.path): \(arch.rawValue) in \(seconds(started))")
-                    cache.store(unit, key: key, outputs: outputs, members: members)
-                }
-                list.append(object)
-            }
+        for (arch, list) in zip(architectures, lists) {
             produced[arch] = list
         }
         sourcePlans[product.id] = plan
         objects[product.id] = produced
     }
 
+    /// One architecture of one product.
+    private func compile(
+        _ product: ProjectDocument.Product,
+        plan: ProductSourcePlan,
+        arch: Architecture,
+        interop: CXXInteropSettings,
+        includes: [String],
+        frameworks: [String],
+        bridge: String?,
+        flags: [String],
+    ) throws -> [String] {
+        let directory = work.appendingPathComponent("obj/\(product.id)/\(arch.rawValue)").path
+        let swiftDirectory = directory + "/swift"
+        try makeDirectory(directory)
+        var list: [String] = []
+        // Swift emits its Objective-C interface before native compilation, so
+        // .m/.mm may import <ProductName-Swift.h> without a script step.
+        if plan.usesSwift {
+            try makeDirectory(swiftDirectory)
+            list += try compileSwift(
+                product,
+                plan: plan,
+                arch: arch,
+                interop: interop,
+                includes: includes,
+                frameworks: frameworks,
+                bridge: bridge,
+                flags: flags,
+                swiftDirectory: swiftDirectory,
+            )
+        }
+        if !plan.clang.isEmpty {
+            list += try compileClang(
+                product,
+                plan: plan,
+                arch: arch,
+                interop: interop,
+                includes: includes,
+                frameworks: frameworks,
+                flags: flags,
+                directory: directory,
+                swiftDirectory: swiftDirectory,
+            )
+        }
+        return list
+    }
+
+    /// A product's Swift files.
+    ///
+    /// They used to go to one `swiftc -wmo`, a single frontend that compiled
+    /// a whole product on one thread. A Debug build — `-Onone`, where
+    /// optimisation is off anyway — now goes through the driver's batch mode:
+    /// `-enable-batch-mode -j` splits the files into batches, each frontend
+    /// emits its own object, and `-output-file-map` says where each goes. A
+    /// Release build keeps whole-module optimisation, which is the one thing
+    /// that would change the code a product ships.
+    private func compileSwift(
+        _ product: ProjectDocument.Product,
+        plan: ProductSourcePlan,
+        arch: Architecture,
+        interop: CXXInteropSettings,
+        includes: [String],
+        frameworks: [String],
+        bridge: String?,
+        flags: [String],
+        swiftDirectory: String,
+    ) throws -> [String] {
+        let batch = configuration.optimization == "0"
+        let header = swiftDirectory + "/\(product.name)-Swift.h"
+        var objects: [String] = []
+        if batch {
+            for source in plan.swift {
+                let object = swiftDirectory + "/" + source.path + ".o"
+                try makeDirectory((object as NSString).deletingLastPathComponent)
+                objects.append(object)
+            }
+        } else {
+            try makeDirectory(swiftDirectory)
+            objects.append(swiftDirectory + "/\(product.name).o")
+        }
+        var argv = ["-sdk", inputs.sdk.path, "-target", swiftTarget(arch)]
+        if !batch {
+            argv.append("-wmo")
+        }
+        argv += ["-c", "-module-name", product.name] + swiftToolFlags
+        if plan.parsesSwiftAsLibrary(type: product.type) {
+            argv.append("-parse-as-library")
+        }
+        argv.append(configuration.optimization == "0" ? "-Onone" : "-O")
+        argv += ["-debug-prefix-map", "\(root)=."]
+        if configuration.debugInfo {
+            argv.append("-g")
+        }
+        argv += ["-D", bootstrapDefine, "-D", configurationDefine]
+        argv += includes.flatMap { ["-I", $0, "-Xcc", "-I" + $0] }
+        argv += frameworks.flatMap { ["-F", $0] }
+        argv += try cxxImportFlags(interop)
+        if let bridge {
+            argv += ["-import-objc-header", bridge]
+        }
+        if bridge != nil || interop.enabled {
+            let seen = interop.enabled ? importerDefines : defines
+            argv += seen.flatMap { ["-Xcc", "-D\($0.0)=\($0.1)"] }
+            argv += ["-Xcc", "-DLUROS_PRODUCT_NAME=\"\(product.name)\""]
+        }
+        if plan.usesObjC {
+            argv += ["-emit-objc-header", "-emit-objc-header-path", header]
+        }
+        argv += try builtModules(of: product, for: arch).flatMap { ["-I", $0.include] }
+        argv += configuration.swiftFlags ?? []
+        argv += flags
+        argv += plan.swift.map(\.path)
+        if batch {
+            let map = swiftDirectory + "/output-file-map.json"
+            try writeOutputFileMap(zip(plan.swift, objects), to: map)
+            argv += [
+                "-enable-batch-mode", "-j", String(ParallelTools.swiftJobs),
+                "-output-file-map", map,
+            ]
+        } else {
+            argv += ["-o", objects[0]]
+        }
+
+        let unit = BuildCache.Unit(kind: .swiftProduct, name: product.id, arch: arch.rawValue)
+        var outputs = objects.enumerated().map { index, object in
+            BuildCache.Output(name: "object-\(index).o", destination: object)
+        }
+        if plan.usesObjC {
+            outputs.append(BuildCache.Output(name: "\(product.name)-Swift.h", destination: header))
+        }
+        let members = try productKeyMembers(
+            product,
+            arch: arch,
+            plan: plan,
+            includes: includes,
+            frameworks: frameworks,
+            interop: interop,
+            bridge: bridge,
+            flags: flags,
+        )
+        let key = cache.key(unit, members)
+        if cache.restore(unit, key: key, outputs: outputs) {
+            log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) — reused")
+        } else {
+            let started = Date()
+            try execute(tool("swiftc"), argv, label: "swiftc")
+            log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) in \(seconds(started)), \(jobs(batch ? ParallelTools.swiftJobs : 1))")
+            cache.store(unit, key: key, outputs: outputs, members: members)
+        }
+        return objects
+    }
+
+    /// One product's C family files, all of a product and architecture at
+    /// once. The objects come back in source order, so a link's argv — and
+    /// therefore the binary — is the same on every build.
+    private func compileClang(
+        _ product: ProjectDocument.Product,
+        plan: ProductSourcePlan,
+        arch: Architecture,
+        interop: CXXInteropSettings,
+        includes: [String],
+        frameworks: [String],
+        flags: [String],
+        directory: String,
+        swiftDirectory: String,
+    ) throws -> [String] {
+        let cancellation = self.cancellation
+        let started = Date()
+        let objects = try ParallelTools.run(
+            plan.clang.map { source in
+                { [self] in
+                    try compileClangObject(
+                        product,
+                        source: source,
+                        plan: plan,
+                        arch: arch,
+                        interop: interop,
+                        includes: includes,
+                        frameworks: frameworks,
+                        flags: flags,
+                        directory: directory,
+                        swiftDirectory: swiftDirectory,
+                    )
+                }
+            },
+            limit: ParallelTools.clangJobs,
+            isCancelled: { cancellation.isCancelled },
+            cancel: { cancellation.cancel() },
+        )
+        log("clang: \(plan.clang.count) source(s), \(arch.rawValue) in \(seconds(started)), \(jobs(ParallelTools.clangJobs))")
+        return objects
+    }
+
+    /// One C family file: its own cache entry, its own object, its folder
+    /// kept (a/b.c and a__b.c must not overwrite each other, nor collide with
+    /// the Swift object).
+    private func compileClangObject(
+        _ product: ProjectDocument.Product,
+        source: ProductSourcePlan.Source,
+        plan: ProductSourcePlan,
+        arch: Architecture,
+        interop: CXXInteropSettings,
+        includes: [String],
+        frameworks: [String],
+        flags: [String],
+        directory: String,
+        swiftDirectory: String,
+    ) throws -> String {
+        let object = directory + "/clang/" + source.path + ".o"
+        try makeDirectory((object as NSString).deletingLastPathComponent)
+        var argv = targetFlags(arch)
+        argv += [
+            "-O\(configuration.optimization)", "-Wall", "-Wextra", "-Werror=unguarded-availability-new",
+            "-fvisibility=hidden", "-ffile-prefix-map=\(root)=.", "-fno-color-diagnostics",
+        ]
+        if configuration.debugInfo {
+            argv.append("-g")
+        }
+        if product.objcARC == true, source.language.isObjC {
+            argv.append("-fobjc-arc")
+        }
+        argv += defines.map { "-D\($0.0)=\($0.1)" }
+        argv.append("-DLUROS_PRODUCT_NAME=\"\(product.name)\"")
+        argv += includes.map { "-I" + $0 }
+        argv += frameworks.map { "-F" + $0 }
+        if plan.usesSwift, source.language.isObjC {
+            argv += ["-I" + swiftDirectory]
+        }
+        argv += configuration.cFlags ?? []
+        if source.language.isCXX {
+            if let standard = interop.enabled ? interop.standard : product.cxxStandard {
+                argv.append("-std=" + standard)
+            }
+            if interop.enabled {
+                argv += try interop.headerSearchPaths.map {
+                    "-I" + (try ProjectFiles.resolve($0, in: inputs.projectRoot))
+                }
+            }
+            argv += configuration.cxxFlags ?? []
+        }
+        argv += flags
+        argv += ["-x", ProductSourcePlan.clangLanguage(source.language), "-c", source.path, "-o", object]
+
+        let unit = BuildCache.Unit(
+            kind: .clangObject,
+            name: "\(product.id):\(source.path)",
+            arch: arch.rawValue
+        )
+        let outputs = [BuildCache.Output(name: "object.o", destination: object)]
+        let swiftHeader: String?
+        if plan.usesSwift, source.language.isObjC {
+            swiftHeader = swiftDirectory + "/\(product.name)-Swift.h"
+        } else {
+            swiftHeader = nil
+        }
+        let members = try clangKeyMembers(
+            product,
+            source: source,
+            arch: arch,
+            interop: interop,
+            includes: includes,
+            frameworks: frameworks,
+            swiftHeader: swiftHeader,
+            flags: flags
+        )
+        let key = cache.key(unit, members)
+        if cache.restore(unit, key: key, outputs: outputs) {
+            log("clang \(source.path): \(arch.rawValue) — reused")
+        } else {
+            let started = Date()
+            try execute(tool("clang"), argv, label: "clang")
+            log("clang \(source.path): \(arch.rawValue) in \(seconds(started))")
+            cache.store(unit, key: key, outputs: outputs, members: members)
+        }
+        return object
+    }
+
+    /// How a compile line says how many jobs it used.
+    private func jobs(_ count: Int) -> String {
+        count <= 1 ? "one job" : "\(count) job(s)"
+    }
+
+    /// The driver's map of source to object: batch mode writes each file's
+    /// object where this says, and every path in it is one the link knows.
+    private func writeOutputFileMap(
+        _ pairs: Zip2Sequence<[ProductSourcePlan.Source], [String]>,
+        to path: String,
+    ) throws {
+        var map: [String: [String: String]] = [:]
+        for (source, object) in pairs {
+            map[source.path] = ["object": object]
+        }
+        let data = try JSONSerialization.data(withJSONObject: map, options: [.sortedKeys])
+        try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+
+    /// One product's link, an architecture beside another when a project
+    /// builds both: a link does not write into another one's folder.
     private func link(_ product: ProjectDocument.Product, flags: [String]) throws {
         guard let produced = objects[product.id], let plan = sourcePlans[product.id] else {
             throw BuildFailure("\(product.id): link before compile")
         }
         let support = try support(for: product)
         let interop = try project.cxxInteropSettings(for: product)
-        let usesSwift = plan.usesSwift || !(product.swiftModules ?? []).isEmpty
         let libraries = try (product.librarySearchPaths ?? [])
             .map { try ProjectFiles.resolve($0, in: inputs.projectRoot) } + support.libraryDirectories
         let frameworks = try (product.frameworkSearchPaths ?? [])
             .map { try ProjectFiles.resolve($0, in: inputs.projectRoot) } + support.libraryDirectories
+        let cancellation = self.cancellation
+        let binaries = try ParallelTools.run(
+            architectures.map { arch in
+                { [self] in
+                    try link(
+                        product,
+                        plan: plan,
+                        arch: arch,
+                        interop: interop,
+                        support: support,
+                        libraries: libraries,
+                        frameworks: frameworks,
+                        flags: flags,
+                        objects: produced[arch] ?? [],
+                    )
+                }
+            },
+            limit: ParallelTools.archJobs,
+            isCancelled: { cancellation.isCancelled },
+            cancel: { cancellation.cancel() },
+        )
         var out: [Architecture: String] = [:]
-        for arch in architectures {
-            let directory = work.appendingPathComponent("link/\(product.id)/\(arch.rawValue)").path
-            try makeDirectory(directory)
-            let binary = directory + "/" + fileName(of: product)
-            var argv: [String]
-            let executable: String
-            if usesSwift {
-                executable = try tool("swiftc")
-                argv = ["-sdk", inputs.sdk.path, "-target", swiftTarget(arch)] + swiftToolFlags
-                switch product.type {
-                case .dylib:
-                    argv += ["-emit-library", "-Xlinker", "-install_name", "-Xlinker", product.effectiveInstallName]
-                case .bundle: argv += ["-Xlinker", "-bundle"]
-                case .appex: argv += extensionEntryPoint
-                case .app, .executable: break
-                }
-            } else {
-                executable = try tool("clang")
-                argv = targetFlags(arch)
-                switch product.type {
-                case .dylib: argv += ["-dynamiclib", "-install_name", product.effectiveInstallName]
-                case .bundle: argv += ["-bundle"]
-                case .appex: argv += extensionEntryPoint
-                case .app, .executable: break
-                }
-                if product.objcARC == true, plan.usesObjC {
-                    argv.append("-fobjc-arc")
-                }
-            }
-            // Both drivers receive the same search paths and link inputs.
-            argv += libraries.flatMap { ["-L", $0] }
-            argv += frameworks.flatMap { ["-F", $0] }
-            argv += support.rpaths.flatMap { ["-Xlinker", "-rpath", "-Xlinker", $0] }
-            argv += (product.frameworks ?? []).flatMap { ["-framework", $0] }
-            argv += (product.weakFrameworks ?? []).flatMap { ["-Xlinker", "-weak_framework", "-Xlinker", $0] }
-            argv += (product.libraries ?? []).map { "-l" + $0 }
-            if plan.usesCXX || interop.enabled, !(product.libraries ?? []).contains("c++") {
-                argv.append("-lc++")
-            }
-            argv += configuration.linkFlags ?? []
-            argv += flags
-            argv += produced[arch] ?? []
-            argv += try builtModules(of: product, for: arch).map(\.object)
-            argv += ["-o", binary]
-            try execute(executable, argv, label: "ld")
-            if arch == .arm64e {
-                try requirePointerSignatures(binary, product: product)
-            }
+        for (arch, binary) in zip(architectures, binaries) {
             out[arch] = binary
         }
         slices[product.id] = out
+    }
+
+    /// One architecture's link.
+    private func link(
+        _ product: ProjectDocument.Product,
+        plan: ProductSourcePlan,
+        arch: Architecture,
+        interop: CXXInteropSettings,
+        support: Support,
+        libraries: [String],
+        frameworks: [String],
+        flags: [String],
+        objects: [String],
+    ) throws -> String {
+        let directory = work.appendingPathComponent("link/\(product.id)/\(arch.rawValue)").path
+        try makeDirectory(directory)
+        let binary = directory + "/" + fileName(of: product)
+        let usesSwift = plan.usesSwift || !(product.swiftModules ?? []).isEmpty
+        var argv: [String]
+        let executable: String
+        if usesSwift {
+            executable = try tool("swiftc")
+            argv = ["-sdk", inputs.sdk.path, "-target", swiftTarget(arch)] + swiftToolFlags
+            switch product.type {
+            case .dylib:
+                argv += ["-emit-library", "-Xlinker", "-install_name", "-Xlinker", product.effectiveInstallName]
+            case .bundle: argv += ["-Xlinker", "-bundle"]
+            case .appex: argv += extensionEntryPoint
+            case .app, .executable: break
+            }
+        } else {
+            executable = try tool("clang")
+            argv = targetFlags(arch)
+            switch product.type {
+            case .dylib: argv += ["-dynamiclib", "-install_name", product.effectiveInstallName]
+            case .bundle: argv += ["-bundle"]
+            case .appex: argv += extensionEntryPoint
+            case .app, .executable: break
+            }
+            if product.objcARC == true, plan.usesObjC {
+                argv.append("-fobjc-arc")
+            }
+        }
+        // Both drivers receive the same search paths and link inputs.
+        argv += libraries.flatMap { ["-L", $0] }
+        argv += frameworks.flatMap { ["-F", $0] }
+        argv += support.rpaths.flatMap { ["-Xlinker", "-rpath", "-Xlinker", $0] }
+        argv += (product.frameworks ?? []).flatMap { ["-framework", $0] }
+        argv += (product.weakFrameworks ?? []).flatMap { ["-Xlinker", "-weak_framework", "-Xlinker", $0] }
+        argv += (product.libraries ?? []).map { "-l" + $0 }
+        if plan.usesCXX || interop.enabled, !(product.libraries ?? []).contains("c++") {
+            argv.append("-lc++")
+        }
+        argv += configuration.linkFlags ?? []
+        argv += flags
+        argv += objects
+        argv += try builtModules(of: product, for: arch).map(\.object)
+        argv += ["-o", binary]
+        try execute(executable, argv, label: "ld")
+        if arch == .arm64e {
+            try requirePointerSignatures(binary, product: product)
+        }
+        return binary
     }
 
     /// An arm64e slice linked with plain dyld opcodes — CLT 15.0's linker

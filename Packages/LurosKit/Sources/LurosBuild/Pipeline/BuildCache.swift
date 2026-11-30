@@ -54,7 +54,7 @@ final class BuildCache {
     /// is read, and `prune` reaps it. Version 2 added a Swift product's source
     /// digests to its key; version 1 entries would answer for sources they were
     /// never compiled from.
-    static let version = 2
+    static let version = 3
     /// What the cache may take on disk before its least recently used entries go.
     static let budget = 1 << 30
     /// Entries kept per unit, the most recently used ones.
@@ -69,6 +69,10 @@ final class BuildCache {
     /// fills says why instead of only being slow.
     var log: ((String) -> Void)?
     private var reportedFailure = false
+    /// A build now compiles several files at once, so every entry this cache
+    /// reads, writes or prunes is taken under this lock. A batch that holds
+    /// it waits for the one entry in flight, never for a compile.
+    private let lock = NSLock()
 
     init(root: URL, projectRoot: String, installRoot: String) {
         self.root = root
@@ -147,6 +151,8 @@ final class BuildCache {
     /// Puts a stored entry's files where this build expects them, or answers
     /// false and leaves the work directory alone.
     func restore(_ unit: Unit, key: String, outputs: [Output]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         let directory = entryDirectory(unit, key: key)
         let manifestURL = directory.appendingPathComponent("manifest.json")
         guard let data = try? Data(contentsOf: manifestURL),
@@ -192,6 +198,8 @@ final class BuildCache {
     /// place, so a build killed mid-write never leaves a half entry that
     /// reads; two builds racing for one key keep whichever landed first.
     func store(_ unit: Unit, key: String, outputs: [Output], members: [(String, JSONDocument)]) {
+        lock.lock()
+        defer { lock.unlock() }
         let unitDirectory = root.appendingPathComponent(unit.identifier, isDirectory: true)
         let temporary = unitDirectory.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: true)
         var total = 0
@@ -248,6 +256,8 @@ final class BuildCache {
     /// recently used entries of each unit, then the least recently used until
     /// the cache fits its budget. Entries of an older format go first.
     func prune() {
+        lock.lock()
+        defer { lock.unlock() }
         var kept: [(url: URL, lastUsed: Int, bytes: Int)] = []
         for unit in contents(of: root) where Self.isDirectory(unit) {
             var survivors: [(url: URL, lastUsed: Int, bytes: Int)] = []

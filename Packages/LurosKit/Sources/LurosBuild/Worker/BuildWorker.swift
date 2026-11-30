@@ -409,6 +409,9 @@ public final class BuildWorker: @unchecked Sendable {
         }
         thread.name = "luros-build \(taskID.rawValue)"
         thread.stackSize = 8 << 20
+        // A build is the work the reader is waiting for: it and the compilers
+        // it starts should be scheduled as such, not as background work.
+        thread.qualityOfService = .userInitiated
         thread.start()
     }
 }

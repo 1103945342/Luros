@@ -165,7 +165,9 @@ final class CXXInteropBuildTests: XCTestCase {
 
         // And the object really asks the C++ runtime for storage, so the
         // assertion above is about a dependency, not a flag passed along.
-        let object = inputs.workDirectory.appendingPathComponent("obj/tool/arm64e/swift/OnlyHeader.o").path
+        let objects = NativeBuild.swiftObjects(product: "tool", arch: .arm64e, in: inputs.workDirectory)
+        XCTAssertEqual(objects.count, 1, "one Swift source, one object: \(objects)")
+        let object = try XCTUnwrap(objects.first)
         let symbols = try runTool("/usr/bin/nm", ["-u", object])
         XCTAssertEqual(symbols.status, 0, symbols.output)
         XCTAssertTrue(symbols.output.contains("__Znw"), "the Swift object calls operator new: \(symbols.output)")

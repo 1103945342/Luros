@@ -102,6 +102,20 @@ the same executable in session mode; the workers are its children.
   network call. A module's dependencies are built before it, a cycle is
   refused, and its declaration is in the build digest while its files are
   sources like any other.
+- **A build uses every core it has** (owner, 2026-12-01). The in-app build
+  ran one compiler at a time whatever the device had. Now a product's C
+  family files compile side by side; a Debug product's Swift files go to the
+  driver's batch mode (`-enable-batch-mode -j`, `-output-file-map`, one object
+  per file), because `-Onone` is where batching costs nothing; a Release
+  product keeps whole-module optimisation, whose frontend is one thread,
+  because its artifact must not change; modules of one dependency level, and
+  one architecture's work beside another's, run at once. Jobs are one per
+  core (at most eight) for clang, at most four for Swift frontends and one
+  under 1 GB of free memory, and `LUROS_BUILD_JOBS` overrides them for a
+  device that slows down or a test that wants the serial order. A link still
+  receives its objects in source order, so a build's bytes never depend on
+  which core finished first, and each compile keeps its own cache entry, so
+  the cache still answers per file.
 - **A delegated conversation is an ordinary conversation** (owner,
   2026-11-30). It runs in the project that opened it, with the opener's
   approval mode, every tool the opener has and every permission that mode
