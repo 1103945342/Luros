@@ -1,0 +1,290 @@
+# Automatically syncs upstream 1103945342/Luros:main into this fork's main branch.
+#
+# - Clean merges are pushed straight to `main` (without pushing upstream release tags,
+#   so fork CI/Release workflows are never triggered by upstream tags).
+# - Merge conflicts never overwrite local changes: the workflow aborts the merge and
+#   opens/updates a Pull Request from `sync/upstream-main` listing every conflicting file.
+# - Supports an optional `UPSTREAM_SYNC_TOKEN` repository secret (a PAT with `repo` +
+#   `workflow` scope) so upstream changes under `.github/workflows/` also sync unattended.
+#   Without that secret, normal code updates still sync automatically via `GITHUB_TOKEN`,
+#   and workflow-only updates open a deduplicated reminder issue instead of failing silently.
+name: Sync Upstream
+
+on:
+  schedule:
+    # Twice daily: 01:15 UTC (09:15 Asia/Shanghai) and 13:15 UTC (21:15 Asia/Shanghai,
+    # shortly after upstream's daily 12:00 UTC Model Catalog refresh).
+    - cron: "15 1,13 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Sync mode (auto-merge pushes clean merges to main; pr-only always opens a PR)
+        type: choice
+        options:
+          - auto-merge
+          - pr-only
+        default: auto-merge
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync from 1103945342/Luros
+    if: github.repository != '1103945342/Luros'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out fork repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - name: Sync upstream main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          HAS_CUSTOM_PAT: ${{ secrets.UPSTREAM_SYNC_TOKEN != '' }}
+          SYNC_MODE: ${{ github.event.inputs.mode || 'auto-merge' }}
+          UPSTREAM_REPO: 1103945342/Luros
+          UPSTREAM_BRANCH: main
+          SYNC_BRANCH: sync/upstream-main
+          ALERT_ISSUE_TITLE: "[Upstream Sync] 需要手动处理上游同步"
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream "https://github.com/${UPSTREAM_REPO}.git"
+          else
+            git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          fi
+
+          # Never fetch/push upstream tags so fork tag-triggered CI/Release stays untouched.
+          git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
+
+          AHEAD_COUNT="$(git rev-list --count "HEAD..upstream/${UPSTREAM_BRANCH}")"
+          UPSTREAM_SHORT="$(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+
+          upsert_alert_issue() {
+            local body_file="$1"
+            local existing_issue
+            existing_issue="$(gh issue list \
+              --repo "$GITHUB_REPOSITORY" \
+              --state open \
+              --search "in:title \"${ALERT_ISSUE_TITLE}\"" \
+              --json number,title \
+              --jq ".[] | select(.title == \"${ALERT_ISSUE_TITLE}\") | .number" | head -n 1 || true)"
+
+            if [[ -n "$existing_issue" ]]; then
+              gh issue edit "$existing_issue" --repo "$GITHUB_REPOSITORY" --body-file "$body_file" >/dev/null
+              echo "Updated alert issue #${existing_issue}."
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$ALERT_ISSUE_TITLE" --body-file "$body_file" >/dev/null
+              echo "Created alert issue."
+            fi
+          }
+
+          close_alert_issues() {
+            local numbers
+            numbers="$(gh issue list \
+              --repo "$GITHUB_REPOSITORY" \
+              --state open \
+              --search "in:title \"${ALERT_ISSUE_TITLE}\"" \
+              --json number,title \
+              --jq ".[] | select(.title == \"${ALERT_ISSUE_TITLE}\") | .number" || true)"
+            for num in $numbers; do
+              gh issue close "$num" \
+                --repo "$GITHUB_REPOSITORY" \
+                --comment "已同步上游 \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\`，自动关闭此提醒。" >/dev/null || true
+            done
+          }
+
+          if [[ "$AHEAD_COUNT" -eq 0 ]]; then
+            echo "Already up to date with ${UPSTREAM_REPO}@${UPSTREAM_SHORT}."
+            close_alert_issues
+            if git ls-remote --exit-code --heads origin "${SYNC_BRANCH}" >/dev/null 2>&1; then
+              git push origin --delete "${SYNC_BRANCH}" >/dev/null 2>&1 || true
+            fi
+            {
+              echo "### Sync Upstream"
+              echo "Already up to date with \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          COMMIT_LIST_FILE="${RUNNER_TEMP}/upstream-commits.txt"
+          git log --oneline -n 30 "HEAD..upstream/${UPSTREAM_BRANCH}" > "$COMMIT_LIST_FILE"
+
+          # Three-dot diff shows only workflow files modified by upstream since the merge-base,
+          # ignoring fork-only workflow files such as this sync workflow.
+          WORKFLOW_CHANGES="$(git diff --name-only "HEAD...upstream/${UPSTREAM_BRANCH}" -- .github/workflows/ || true)"
+
+          if [[ -n "$WORKFLOW_CHANGES" && "$HAS_CUSTOM_PAT" != "true" ]]; then
+            BODY_FILE="${RUNNER_TEMP}/workflow-alert.md"
+            {
+              echo "上游 \`${UPSTREAM_REPO}\` 新增了 **${AHEAD_COUNT}** 个提交（最新 \`${UPSTREAM_SHORT}\`），其中修改了 GitHub Actions 工作流文件："
+              echo ""
+              echo '```text'
+              printf '%s\n' "$WORKFLOW_CHANGES"
+              echo '```'
+              echo ""
+              echo "由于默认的 \`GITHUB_TOKEN\` 无权推送 \`.github/workflows/\` 变更，本次自动同步已安全跳过，未修改你的分支。"
+              echo ""
+              echo "### 解决方式（任选其一）"
+              echo "1. **单次同步**：在仓库主页点击 **Sync fork**，或在本地执行："
+              echo '   ```bash'
+              echo "   git fetch upstream && git merge upstream/${UPSTREAM_BRANCH} && git push origin main"
+              echo '   ```'
+              echo "2. **一劳永逸（推荐）**：在仓库 **Settings → Secrets and variables → Actions** 中新增名为 \`UPSTREAM_SYNC_TOKEN\` 的 Secret："
+              echo "   - Classic PAT：勾选 \`repo\` 与 \`workflow\`；或"
+              echo "   - Fine-grained PAT（仅授权本仓库）：\`Contents\`、\`Workflows\`、\`Pull requests\`、\`Issues\` 均设为 **Read and write**。"
+              echo ""
+              echo "### 待同步提交（最多显示前 30 条）"
+              echo '```text'
+              cat "$COMMIT_LIST_FILE"
+              echo '```'
+            } > "$BODY_FILE"
+
+            upsert_alert_issue "$BODY_FILE"
+            echo "::warning::Upstream updated .github/workflows/ and UPSTREAM_SYNC_TOKEN is not configured; opened/updated reminder issue."
+            cat "$BODY_FILE" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          CONFLICT_FILES=""
+          NEED_PR=false
+
+          if [[ "$SYNC_MODE" == "pr-only" ]]; then
+            NEED_PR=true
+          else
+            set +e
+            git merge --no-edit -m "chore: sync upstream ${UPSTREAM_REPO}@${UPSTREAM_SHORT}" "upstream/${UPSTREAM_BRANCH}"
+            MERGE_STATUS=$?
+            set -e
+
+            if [[ "$MERGE_STATUS" -eq 0 ]]; then
+              PUSH_LOG="${RUNNER_TEMP}/push.log"
+              set +e
+              git push origin HEAD:main >"$PUSH_LOG" 2>&1
+              PUSH_STATUS=$?
+              set -e
+
+              if [[ "$PUSH_STATUS" -eq 0 ]]; then
+                echo "Synced ${AHEAD_COUNT} commit(s) from ${UPSTREAM_REPO}@${UPSTREAM_SHORT} into main."
+                close_alert_issues
+                # Remove stale conflict staging branch if it was previously created and now merged.
+                if git ls-remote --exit-code --heads origin "${SYNC_BRANCH}" >/dev/null 2>&1; then
+                  git push origin --delete "${SYNC_BRANCH}" >/dev/null 2>&1 || true
+                fi
+                {
+                  echo "### Sync Upstream — Success"
+                  echo "Merged **${AHEAD_COUNT}** commit(s) from \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\` into \`main\`."
+                  echo ""
+                  echo '```text'
+                  cat "$COMMIT_LIST_FILE"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+
+              cat "$PUSH_LOG"
+              BODY_FILE="${RUNNER_TEMP}/push-error.md"
+              {
+                echo "尝试将上游 \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\`（${AHEAD_COUNT} 个新提交）自动合并后推送到 \`main\` 时失败："
+                echo ""
+                echo '```text'
+                tail -n 40 "$PUSH_LOG"
+                echo '```'
+                echo ""
+                echo "请检查 \`UPSTREAM_SYNC_TOKEN\` 权限（需包含 \`workflow\` 权限）或分支保护规则，也可在本地手动同步："
+                echo '```bash'
+                echo "git fetch upstream && git merge upstream/${UPSTREAM_BRANCH} && git push origin main"
+                echo '```'
+              } > "$BODY_FILE"
+              upsert_alert_issue "$BODY_FILE"
+              exit 1
+            else
+              CONFLICT_FILES="$(git diff --name-only --diff-filter=U || true)"
+              git merge --abort
+              NEED_PR=true
+            fi
+          fi
+
+          if [[ "$NEED_PR" == "true" ]]; then
+            git push --force origin "upstream/${UPSTREAM_BRANCH}:refs/heads/${SYNC_BRANCH}"
+
+            PR_TITLE="chore: sync upstream ${UPSTREAM_REPO}"
+            PR_BODY_FILE="${RUNNER_TEMP}/sync-pr.md"
+            {
+              if [[ -n "$CONFLICT_FILES" ]]; then
+                echo "自动合并上游 \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\`（新增 **${AHEAD_COUNT}** 个提交）时检测到以下文件存在冲突，已自动中止合并以保护你的修改："
+                echo ""
+                echo '```text'
+                printf '%s\n' "$CONFLICT_FILES"
+                echo '```'
+                echo ""
+                echo "### 本地解决冲突步骤"
+                echo '```bash'
+                echo "git checkout main"
+                echo "git pull origin main"
+                echo "git fetch upstream"
+                echo "git merge upstream/${UPSTREAM_BRANCH}"
+                echo "# 解决冲突后："
+                echo "git add ."
+                echo "git commit"
+                echo "git push origin main"
+                echo '```'
+              else
+                echo "按 \`pr-only\` 模式创建的同步 PR，包含上游 \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\` 新增的 **${AHEAD_COUNT}** 个提交。"
+              fi
+              echo ""
+              echo "### 待同步提交（最多显示前 30 条）"
+              echo '```text'
+              cat "$COMMIT_LIST_FILE"
+              echo '```'
+            } > "$PR_BODY_FILE"
+
+            EXISTING_PR="$(gh pr list \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$SYNC_BRANCH" \
+              --state open \
+              --json number \
+              --jq '.[0].number // empty' || true)"
+
+            if [[ -n "$EXISTING_PR" ]]; then
+              gh pr edit "$EXISTING_PR" --repo "$GITHUB_REPOSITORY" --title "$PR_TITLE" --body-file "$PR_BODY_FILE" >/dev/null
+              echo "::warning::Merge conflicts (or pr-only mode); updated PR #${EXISTING_PR}."
+            else
+              set +e
+              PR_URL="$(gh pr create \
+                --repo "$GITHUB_REPOSITORY" \
+                --base main \
+                --head "$SYNC_BRANCH" \
+                --title "$PR_TITLE" \
+                --body-file "$PR_BODY_FILE" 2>&1)"
+              PR_STATUS=$?
+              set -e
+
+              if [[ "$PR_STATUS" -eq 0 ]]; then
+                echo "::warning::Merge conflicts (or pr-only mode); opened PR: ${PR_URL}"
+              else
+                echo "Failed to create PR (${PR_URL}); falling back to issue notification."
+                upsert_alert_issue "$PR_BODY_FILE"
+              fi
+            fi
+
+            cat "$PR_BODY_FILE" >> "$GITHUB_STEP_SUMMARY"
+          fi
