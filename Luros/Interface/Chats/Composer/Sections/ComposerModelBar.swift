@@ -142,12 +142,24 @@ final class ComposerModelBar: ComposerSectionView {
     func setEfforts(_ efforts: [AgentReasoningEffort], selected: AgentReasoningEffort?) {
         updateControls { [self] in
             let shown = !efforts.isEmpty
+            let level = selected ?? .high
             effortButton.alpha = shown ? 1 : 0
             effortButton.isUserInteractionEnabled = shown
             effortButton.accessibilityElementsHidden = !shown
-            // The colour is the level; the spoken value is the word for it.
-            effortButton.iconView.tintColor = ComposerPalette.effort(selected ?? .high)
-            effortButton.accessibilityValue = Self.title(for: selected ?? .high)
+            // Pair distinct SF Symbols with the colour sweep so levels remain
+            // distinguishable without relying on colour alone.
+            effortButton.iconView.image = Self.effortImage(for: level)?.withRenderingMode(.alwaysTemplate)
+            effortButton.iconView.tintColor = ComposerPalette.effort(level)
+            effortButton.accessibilityValue = Self.title(for: level)
+        }
+    }
+
+    private static func effortImage(for effort: AgentReasoningEffort) -> UIImage? {
+        switch effort {
+        case .off: UIImage(systemName: "bolt.slash")
+        case .minimal, .low: UIImage(systemName: "bolt")
+        case .medium, .high: UIImage(systemName: "sparkles")
+        case .xhigh, .max: UIImage(systemName: "flame.fill")
         }
     }
 
@@ -277,7 +289,8 @@ final class ComposerModelBar: ComposerSectionView {
         super.layoutSubviews()
         let height = preferredHeight
         let mid = (bounds.height - height) / 2
-        let spacing = ComposerMetrics.Spacing.xs
+        let spacing: CGFloat = 6
+        let actionSpacing = ComposerMetrics.Spacing.sm
 
         // The right pair keeps the row's end: the plus, then the send, in the
         // order they are pressed — a draft is finished before it leaves.
@@ -290,7 +303,7 @@ final class ComposerModelBar: ComposerSectionView {
         )
         sendButton.frame = directionalFrame(sendFrame)
         let addLogicalFrame = CGRect(
-            x: sendFrame.minX - spacing - sendSize,
+            x: sendFrame.minX - actionSpacing - sendSize,
             y: sendFrame.minY,
             width: sendSize,
             height: sendSize,

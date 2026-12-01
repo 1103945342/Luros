@@ -65,6 +65,13 @@ class ComposerIconButton: UIButton {
         accessibilityLabel = label
     }
 
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+        let dx = min(0, (bounds.width - 44) / 2)
+        let dy = min(0, (bounds.height - 44) / 2)
+        return bounds.insetBy(dx: dx, dy: dy).contains(point)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         fillView.frame = bounds
@@ -88,14 +95,24 @@ class ComposerIconButton: UIButton {
     }
 
     @objc dynamic func change(iconName: String) {
+        let image = UIImage(named: iconName)?.withRenderingMode(.alwaysTemplate)
+        guard window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            iconView.image = image
+            return
+        }
         UIView.transition(with: iconView, duration: 0.3, options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]) {
-            self.iconView.image = UIImage(named: iconName)?.withRenderingMode(.alwaysTemplate)
+            self.iconView.image = image
         }
     }
 
     func change(symbolName: String) {
+        let image = UIImage(systemName: symbolName)?.withRenderingMode(.alwaysTemplate)
+        guard window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            iconView.image = image
+            return
+        }
         UIView.transition(with: iconView, duration: 0.3, options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]) {
-            self.iconView.image = UIImage(systemName: symbolName)?.withRenderingMode(.alwaysTemplate)
+            self.iconView.image = image
         }
     }
 }

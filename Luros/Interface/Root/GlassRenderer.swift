@@ -29,6 +29,10 @@ final class GlassRenderer {
     private var pipeline: MTLRenderPipelineState?
     private let lock = NSLock()
     private var readyWork: [() -> Void] = []
+    private var cachedWidth = 0
+    private var cachedHeight = 0
+    private var cachedPixels: [UInt8] = []
+    private var cachedTexture: MTLTexture?
 
     private init() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -91,14 +95,31 @@ final class GlassRenderer {
         else { return }
 
         // Capture the backdrop layer into a texture Metal can read: render the
-        // backdrop into a context, then upload.
+        // backdrop into a context, then upload. Reuse the CPU buffer and
+        // texture while dimensions stay unchanged to avoid 60Hz heap churn.
         let scale = request.scale
         let size = CGSize(width: request.bounds.width * scale, height: request.bounds.height * scale)
         let width = Int(size.width), height = Int(size.height)
         guard width > 0, height > 0 else { return }
 
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        pixels.withUnsafeMutableBytes { raw in
+        if cachedWidth != width || cachedHeight != height || cachedTexture == nil {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: width,
+                height: height,
+                mipmapped: false
+            )
+            descriptor.usage = [.shaderRead]
+            descriptor.storageMode = .shared
+            guard let texture = device.makeTexture(descriptor: descriptor) else { return }
+            cachedWidth = width
+            cachedHeight = height
+            cachedPixels = [UInt8](repeating: 0, count: width * height * 4)
+            cachedTexture = texture
+        }
+
+        guard let texture = cachedTexture else { return }
+        cachedPixels.withUnsafeMutableBytes { raw in
             guard let ctx = CGContext(
                 data: raw.baseAddress,
                 width: width,
@@ -108,25 +129,17 @@ final class GlassRenderer {
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
             ) else { return }
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
             ctx.scaleBy(x: scale, y: scale)
             ctx.translateBy(x: 0, y: request.bounds.height)
             ctx.scaleBy(x: 1, y: -1)
             request.backdrop.render(in: ctx)
         }
 
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        descriptor.usage = [.shaderRead]
-        descriptor.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: descriptor) else { return }
         texture.replace(
             region: MTLRegionMake2D(0, 0, width, height),
             mipmapLevel: 0,
-            withBytes: pixels,
+            withBytes: cachedPixels,
             bytesPerRow: width * 4
         )
 

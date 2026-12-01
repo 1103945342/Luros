@@ -76,7 +76,8 @@ private final class AttachmentCell: UICollectionViewCell {
     private let imageView = UIImageView()
     private let nameLabel = UILabel()
     private let textLabel = UILabel()
-    private let deleteButton = UIButton(type: .system)
+    private let deleteButton = HitExpandedButton(type: .system)
+    private var observer: NSObjectProtocol?
     @objc dynamic var remove: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -86,8 +87,10 @@ private final class AttachmentCell: UICollectionViewCell {
         contentView.layer.cornerCurve = .continuous
         contentView.clipsToBounds = true
         imageView.contentMode = .scaleAspectFill
-        nameLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        textLabel.font = .systemFont(ofSize: 12)
+        nameLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12, weight: .semibold))
+        nameLabel.adjustsFontForContentSizeCategory = true
+        textLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12))
+        textLabel.adjustsFontForContentSizeCategory = true
         textLabel.textColor = .secondaryLabel
         nameLabel.lineBreakMode = .byTruncatingTail
         textLabel.numberOfLines = 0
@@ -95,13 +98,31 @@ private final class AttachmentCell: UICollectionViewCell {
         for view in [imageView, nameLabel, textLabel, deleteButton] {
             contentView.addSubview(view)
         }
-        // A glass disc, as the system draws one on iOS 26: the mark sits on a
-        // photograph the app did not choose, so it needs a ground of its own
-        // that the photograph can be read through. Before 26 the same shape is
-        // a thin blur under a white glyph, which is what that photograph
-        // needed there.
+        applyDeleteButtonAppearance()
+        deleteButton.accessibilityLabel = String(localized: "Remove Attachment")
+        deleteButton.addAction(UIAction { [weak self] _ in self?.remove?() }, for: .touchUpInside)
+        observer = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            self?.applyDeleteButtonAppearance()
+        }
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    @objc private dynamic func applyDeleteButtonAppearance() {
         var configuration: UIButton.Configuration
-        if #available(iOS 26, *) {
+        if UIAccessibility.isReduceTransparencyEnabled {
+            configuration = .filled()
+            configuration.baseBackgroundColor = .secondarySystemGroupedBackground
+            configuration.baseForegroundColor = .label
+        } else if #available(iOS 26, *) {
             configuration = .glass()
             configuration.baseForegroundColor = .label
         } else {
@@ -118,10 +139,6 @@ private final class AttachmentCell: UICollectionViewCell {
         configuration.cornerStyle = .capsule
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
         deleteButton.configuration = configuration
-        deleteButton.accessibilityLabel = String(localized: "Remove Attachment")
-        deleteButton.addAction(UIAction { [weak self] _ in self?.remove?() }, for: .touchUpInside)
-        isAccessibilityElement = true
-        accessibilityTraits = .button
     }
 
     @available(*, unavailable)

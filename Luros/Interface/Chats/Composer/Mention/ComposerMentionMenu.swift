@@ -17,7 +17,6 @@ final class ComposerMentionMenu: UIView {
         backgroundColor = .secondarySystemGroupedBackground
         layer.cornerRadius = ComposerMetrics.Radius.lg
         layer.cornerCurve = .continuous
-        layer.borderWidth = 1 / UIScreen.main.scale
         layer.borderColor = UIColor.separator.cgColor
         clipsToBounds = true
 
@@ -81,6 +80,7 @@ final class ComposerMentionMenu: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         tableView.frame = bounds.insetBy(dx: 0, dy: ComposerMetrics.Spacing.xs)
+        layer.borderWidth = Hairline.length(for: self)
     }
 }
 

@@ -36,10 +36,14 @@ final class ContextUsageButton: UIControl {
         ring.isUserInteractionEnabled = false
         addSubview(ring)
 
-        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        label.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
+            for: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+            maximumPointSize: 13,
+        )
+        label.adjustsFontForContentSizeCategory = true
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.6
+        label.minimumScaleFactor = 0.75
         label.isUserInteractionEnabled = false
         addSubview(label)
 
@@ -65,6 +69,13 @@ final class ContextUsageButton: UIControl {
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("Use init(frame:)")
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+        let dx = min(0, (bounds.width - 44) / 2)
+        let dy = min(0, (bounds.height - 44) / 2)
+        return bounds.insetBy(dx: dx, dy: dy).contains(point)
     }
 
     override var intrinsicContentSize: CGSize {
@@ -182,7 +193,11 @@ final class QuotaBadgeButton: UIControl {
         bar.isHidden = true
         addSubview(bar)
 
-        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        label.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
+            for: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+            maximumPointSize: 14,
+        )
+        label.adjustsFontForContentSizeCategory = true
         label.textAlignment = .center
         label.isUserInteractionEnabled = false
         addSubview(label)
@@ -201,10 +216,18 @@ final class QuotaBadgeButton: UIControl {
         fatalError("Use init(frame:)")
     }
 
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+        let dx = min(0, (bounds.width - 44) / 2)
+        let dy = min(0, (bounds.height - 44) / 2)
+        return bounds.insetBy(dx: dx, dy: dy).contains(point)
+    }
+
     override var intrinsicContentSize: CGSize {
         guard !isHidden else { return .zero }
         let width = max(32, ceil(label.intrinsicContentSize.width) + 12)
-        return CGSize(width: width, height: Self.height)
+        let height = max(Self.height, ceil(label.font.lineHeight) + 6)
+        return CGSize(width: width, height: height)
     }
 
     override func layoutSubviews() {

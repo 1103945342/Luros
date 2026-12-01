@@ -24,7 +24,11 @@ final class ComposerModePill: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
 
-        label.font = .systemFont(ofSize: 12, weight: .bold)
+        label.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+            for: .systemFont(ofSize: 12, weight: .bold),
+            maximumPointSize: 17,
+        )
+        label.adjustsFontForContentSizeCategory = true
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.7
@@ -62,7 +66,14 @@ final class ComposerModePill: UIControl {
     /// The widest the pill grows, whatever the language calls the mode: three
     /// short words at most, so the marks after it keep their place in the row
     /// from one mode to the next, and a long one shrinks inside the badge.
-    private static let maxWidth: CGFloat = 96
+    private static let maxWidth: CGFloat = 128
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+        let dx = min(0, (bounds.width - 44) / 2)
+        let dy = min(0, (bounds.height - 44) / 2)
+        return bounds.insetBy(dx: dx, dy: dy).contains(point)
+    }
 
     override var intrinsicContentSize: CGSize {
         let height = max(label.font.lineHeight + ComposerMetrics.Spacing.sm, 24)

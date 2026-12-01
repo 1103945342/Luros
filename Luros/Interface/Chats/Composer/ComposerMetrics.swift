@@ -79,36 +79,60 @@ enum ComposerMetrics {
 enum ComposerPalette {
     /// Idle, with something to send.
     static let send = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.29, green: 0.82, blue: 0.49, alpha: 1)
-            : UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1)
+        let high = traits.accessibilityContrast == .high
+        if traits.userInterfaceStyle == .dark {
+            return high
+                ? UIColor(red: 0.36, green: 0.88, blue: 0.55, alpha: 1)
+                : UIColor(red: 0.29, green: 0.82, blue: 0.49, alpha: 1)
+        }
+        return high
+            ? UIColor(red: 0.07, green: 0.41, blue: 0.20, alpha: 1)
+            : UIColor(red: 0.08, green: 0.50, blue: 0.24, alpha: 1)
     }
 
     /// What the send button shows while a run is going and nothing is typed:
     /// a stop, in the colour of stopping.
     static let stop = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.97, green: 0.44, blue: 0.44, alpha: 1)
+        let high = traits.accessibilityContrast == .high
+        if traits.userInterfaceStyle == .dark {
+            return high
+                ? UIColor(red: 1.00, green: 0.52, blue: 0.52, alpha: 1)
+                : UIColor(red: 0.97, green: 0.44, blue: 0.44, alpha: 1)
+        }
+        return high
+            ? UIColor(red: 0.72, green: 0.11, blue: 0.11, alpha: 1)
             : UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1)
     }
 
     /// Sent during a run: shown at once, its turn taken later.
     static let queued = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1)
-            : UIColor(red: 0.96, green: 0.49, blue: 0, alpha: 1)
+        let high = traits.accessibilityContrast == .high
+        if traits.userInterfaceStyle == .dark {
+            return high
+                ? UIColor(red: 0.99, green: 0.71, blue: 0.14, alpha: 1)
+                : UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1)
+        }
+        return high
+            ? UIColor(red: 0.57, green: 0.25, blue: 0.05, alpha: 1)
+            : UIColor(red: 0.71, green: 0.33, blue: 0.04, alpha: 1)
     }
 
     /// Nothing to send, or a send that cannot be taken right now.
     static let inert = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(white: 1, alpha: 0.12)
-            : UIColor(white: 0, alpha: 0.06)
+        let high = traits.accessibilityContrast == .high
+        return traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: high ? 0.22 : 0.12)
+            : UIColor(white: 0, alpha: high ? 0.14 : 0.06)
     }
 
-    /// A label on a filled control: dark on the light fills, white on the rest.
+    /// A label on a filled control: resolves per trait collection against WCAG
+    /// relative luminance so light and dark fills alike clear 4.5:1.
     static func label(on fill: UIColor) -> UIColor {
-        fill.luminance() > 0.6 ? UIColor(white: 0.11, alpha: 1) : .white
+        UIColor { traits in
+            fill.resolvedColor(with: traits).luminance() > 0.179
+                ? UIColor(white: 0.11, alpha: 1)
+                : .white
+        }
     }
 
     /// The context ring's arc: quiet until the room runs short.
@@ -126,7 +150,7 @@ enum ComposerPalette {
     static func effort(_ effort: AgentReasoningEffort) -> UIColor {
         let place: CGFloat
         switch effort {
-        case .off: return .tertiaryLabel
+        case .off: return .secondaryLabel
         case .minimal: place = 0
         case .low: place = 0.2
         case .medium: place = 0.4
@@ -134,26 +158,36 @@ enum ComposerPalette {
         case .xhigh: place = 0.8
         case .max: place = 1
         }
-        // Green is a third of the way round the wheel; red is none of it.
-        return UIColor(hue: (1 - place) / 3, saturation: 0.85, brightness: 0.9, alpha: 1)
+        // Darken brightness in light mode so yellow/amber tones stay legible.
+        return UIColor { traits in
+            let brightness: CGFloat = traits.userInterfaceStyle == .dark ? 0.92 : 0.68
+            return UIColor(hue: (1 - place) / 3, saturation: 0.85, brightness: brightness, alpha: 1)
+        }
     }
 
     /// The mode pill, by what the run is allowed to do.
     static func mode(for mode: ComposerMode) -> (fill: UIColor, label: UIColor) {
-        switch mode {
-        case .plan: (UIColor.systemBlue.withAlphaComponent(0.18), .systemBlue)
-        case .build: (UIColor.systemGreen.withAlphaComponent(0.18), .systemGreen)
-        case .auto: (UIColor.systemRed.withAlphaComponent(0.18), .systemRed)
+        let base: UIColor = switch mode {
+        case .plan: .systemBlue
+        case .build: .systemGreen
+        case .auto: .systemRed
         }
+        let fill = UIColor { traits in
+            let alpha: CGFloat = traits.accessibilityContrast == .high ? 0.12 : 0.16
+            return base.resolvedColor(with: traits).withAlphaComponent(alpha)
+        }
+        return (fill, base)
     }
 }
 
 extension UIColor {
-    /// The fill's own brightness, as the eye reads it: what decides which way a
-    /// label on it has to go.
+    /// WCAG relative luminance of the resolved color in sRGB.
     func luminance() -> CGFloat {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         guard getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return 0 }
-        return 0.299 * red + 0.587 * green + 0.114 * blue
+        func linear(_ c: CGFloat) -> CGFloat {
+            c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
     }
 }
