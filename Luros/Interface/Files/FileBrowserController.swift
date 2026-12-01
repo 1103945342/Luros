@@ -959,9 +959,9 @@ extension FileBrowserController: UITableViewDataSource {
             return "icloud.and.arrow.down"
         }
         switch entry.kind {
-        case .directory: "folder"
-        case .file: "doc.text"
-        case .link(_): "link"
+        case .directory: return "folder"
+        case .file: return "doc.text"
+        case .link(_): return "link"
         }
     }
 
