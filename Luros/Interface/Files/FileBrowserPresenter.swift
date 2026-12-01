@@ -13,14 +13,4 @@ enum FileBrowserPresenter {
         let page = FileBrowserController(directory: directory, projectRoot: projectRoot)
         presenter.presentPageFullScreen(page)
     }
-
-    static func pickFile(
-        directory: URL,
-        projectRoot: URL? = nil,
-        from presenter: UIViewController,
-        onPick: @escaping (URL) -> Void,
-    ) {
-        let page = FileBrowserController(directory: directory, projectRoot: projectRoot, onPickFile: onPick)
-        presenter.presentPageFullScreen(page)
-    }
 }

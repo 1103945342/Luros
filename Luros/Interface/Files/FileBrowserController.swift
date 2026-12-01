@@ -29,7 +29,6 @@ final class FileBrowserController: UIViewController {
     private let projectRoot: URL?
     private let policy: FileBrowserPolicy
     private let places: [FileBrowserPlace]
-    private let onPickFile: ((URL) -> Void)?
 
     // MARK: - State
 
@@ -135,7 +134,7 @@ final class FileBrowserController: UIViewController {
 
     // MARK: - Opening
 
-    init(directory: URL, projectRoot: URL? = nil, onPickFile: ((URL) -> Void)? = nil) {
+    init(directory: URL, projectRoot: URL? = nil) {
         let dataFolder = DataFolder.app.root
         policy = FileBrowserPolicy(
             dataFolder: dataFolder,
@@ -145,7 +144,6 @@ final class FileBrowserController: UIViewController {
             URL(fileURLWithPath: CanonicalPath.resolve($0.path) ?? $0.path, isDirectory: true)
         }
         self.projectRoot = project
-        self.onPickFile = onPickFile
         places = FileBrowserLocations.all(
             projectRoot: project,
             dataFolder: dataFolder,
@@ -698,23 +696,6 @@ final class FileBrowserController: UIViewController {
                 title: "Unable to Open File",
                 message: FileBrowserListing.openReason(for: entry.url).errorDescription ?? ""
             )
-            return
-        }
-        if onPickFile != nil {
-            let url = entry.url
-            if entry.isCloudPlaceholder {
-                Task { [weak self] in
-                    do {
-                        let resolved = try await SecurityScopedFileReader.materializeIfCloudPlaceholder(at: url)
-                        guard let self else { return }
-                        dismiss(animated: true) { self.onPickFile?(resolved) }
-                    } catch {
-                        self?.presentNotice(title: "Unable to Open File", message: error.readableMessage)
-                    }
-                }
-            } else {
-                dismiss(animated: true) { self.onPickFile?(url) }
-            }
             return
         }
         let url = entry.url

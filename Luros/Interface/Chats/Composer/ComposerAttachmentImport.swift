@@ -54,42 +54,6 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
     }
 
     @objc dynamic func files() {
-        guard let presenter else { return }
-        let iCloudURL = FileBrowserLocations.iCloudDriveDirectory()
-        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        if let iCloudURL {
-            sheet.addAction(UIAlertAction(title: String(localized: "iCloud Drive"), style: .default) { [weak self, weak presenter] _ in
-                guard let self, let presenter else { return }
-                FileBrowserPresenter.pickFile(directory: iCloudURL, from: presenter) { [weak self] url in
-                    self?.importFiles([url])
-                }
-            })
-        }
-        sheet.addAction(UIAlertAction(title: String(localized: "Files App"), style: .default) { [weak self] _ in
-            self?.openSystemDocumentPicker()
-        })
-        let homeURL = URL(fileURLWithPath: RoothideRoot.mobileHome(for: Bundle.main.bundlePath), isDirectory: true)
-        sheet.addAction(UIAlertAction(title: String(localized: "Browse Device Files"), style: .default) { [weak self, weak presenter] _ in
-            guard let self, let presenter else { return }
-            FileBrowserPresenter.pickFile(directory: homeURL, from: presenter) { [weak self] url in
-                self?.importFiles([url])
-            }
-        })
-        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-        if let popover = sheet.popoverPresentationController {
-            popover.sourceView = presenter.view
-            popover.sourceRect = CGRect(
-                x: presenter.view.bounds.midX,
-                y: presenter.view.bounds.maxY - 64,
-                width: 0,
-                height: 0,
-            )
-            popover.permittedArrowDirections = []
-        }
-        presenter.present(sheet, animated: true)
-    }
-
-    @objc dynamic private func openSystemDocumentPicker() {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = self
