@@ -26,7 +26,7 @@ final class ProjectDistributionController: TableController {
     }
 
     private enum Row: Hashable {
-        case project, package(BuildBootstrap), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), issue(Int), prepare, unavailable
+        case project, obfuscation(BuildConfiguration), package(BuildBootstrap), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), issue(Int), prepare, unavailable
     }
 
     private struct RowContent: Equatable {
@@ -49,6 +49,11 @@ final class ProjectDistributionController: TableController {
     /// The configuration an `.ipa` project builds: it has no bootstrap to
     /// choose between, only Debug or Release.
     private var selectedConfiguration: BuildConfiguration = .release
+    /// Whether each configuration asks for obfuscation, by configuration name,
+    /// read from the manifest with the rest of the project.
+    @objc private dynamic var obfuscationEnabled: [String: Bool] = [:]
+    /// While the switch is being written to the manifest.
+    @objc private dynamic var settingObfuscation = false
     /// Whether the description builds one app as an `.ipa`; read with the
     /// manifest, so the page offers no target for one.
     private var isIPA = false
@@ -164,6 +169,8 @@ final class ProjectDistributionController: TableController {
         case let .configuration(configuration) where configuration != selectedConfiguration:
             selectedConfiguration = configuration
             updateRows()
+        case let .obfuscation(configuration):
+            toggleObfuscation(configuration)
         case .prepare:
             prepare()
         default:
@@ -213,6 +220,11 @@ final class ProjectDistributionController: TableController {
             cell.accessoryType = value.selected ? .checkmark : .none
             cell.selectionStyle = .default
             cell.accessibilityTraits = value.selected ? [.button, .selected] : .button
+        case .obfuscation:
+            content.image = UIImage(systemName: value.selected ? "lock.shield.fill" : "lock.shield")
+            content.imageProperties.tintColor = value.selected ? .tintColor : .tertiaryLabel
+            cell.selectionStyle = value.enabled ? .default : .none
+            cell.accessibilityTraits = value.enabled ? .button : [.button, .notEnabled]
         case .checking:
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
@@ -290,9 +302,23 @@ final class ProjectDistributionController: TableController {
                 readiness.append(RowContent(row: .prepare, text: String(localized: "Ask Agent to Prepare")))
             }
         }
-        var sections: [(Section, [RowContent])] = [
-            (.project, [RowContent(row: .project, text: String(localized: "Project"), secondaryText: displayName ?? projectName)]),
+        var projectRows: [RowContent] = [
+            RowContent(row: .project, text: String(localized: "Project"), secondaryText: displayName ?? projectName),
         ]
+        // The switch writes the configuration the page will build: an .ipa
+        // project builds the configuration chosen below it, a package Release.
+        let obfuscationConfiguration: BuildConfiguration = isIPA ? selectedConfiguration : .release
+        let obfuscationOn = obfuscationEnabled[obfuscationConfiguration.rawValue] ?? false
+        let obfuscationState = obfuscationOn ? String(localized: "On") : String(localized: "Off")
+        projectRows.append(RowContent(
+            row: .obfuscation(obfuscationConfiguration),
+            text: String(localized: "Obfuscation"),
+            secondaryText: obfuscationState,
+            spokenValue: obfuscationState,
+            selected: obfuscationOn,
+            enabled: !settingObfuscation,
+        ))
+        var sections: [(Section, [RowContent])] = [(.project, projectRows)]
         let listed = BuildBootstrap.allCases.compactMap { packages[$0] }
         if !listed.isEmpty {
             let rows = listed.map { package in
@@ -365,6 +391,7 @@ final class ProjectDistributionController: TableController {
                 guard !Task.isCancelled else { return }
                 method = project.method
                 isIPA = project.isIPA
+                obfuscationEnabled = project.obfuscation
                 guard project.method.canBuild else {
                     blockers = []
                     issues = []
@@ -487,6 +514,40 @@ final class ProjectDistributionController: TableController {
         )
     }
 
+    /// Writes the obfuscation switch for the configuration this page builds,
+    /// then checks the project again: the build description's digest moved
+    /// with it, which the page shows as it shows any other change.
+    private func toggleObfuscation(_ configuration: BuildConfiguration) {
+        guard !settingObfuscation else { return }
+        let wanted = !(obfuscationEnabled[configuration.rawValue] ?? false)
+        settingObfuscation = true
+        updateRows()
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                settingObfuscation = false
+                updateRows()
+            }
+            do {
+                let projectID = try await DistributionProject.id(named: projectName)
+                let response = try await LurosService.app.projectConfigureObfuscation(.init(
+                    projectID: projectID,
+                    configuration: configuration,
+                    enabled: wanted,
+                ))
+                obfuscationEnabled[configuration.rawValue] = response.enabled
+                refreshCheck()
+            } catch is CancellationError {
+                return
+            } catch {
+                presentNotice(
+                    title: String(localized: "Unable to Change Obfuscation"),
+                    message: error.readableMessage,
+                )
+            }
+        }
+    }
+
     @objc private dynamic func prepare() {
         guard !checking, let onPrepare else { return }
         let prompt = if method == .script {
@@ -525,6 +586,8 @@ enum DistributionProject {
         /// Whether the description packages one app as an `.ipa`, which is
         /// built for a configuration rather than for a bootstrap.
         var isIPA: Bool
+        /// Per configuration, whether its `obfuscation` asks for anything.
+        var obfuscation: [String: Bool]
     }
 
     static func resolve(named name: String) async throws -> Manifest {
@@ -548,12 +611,19 @@ enum DistributionProject {
             {
                 package = (packageID, version)
             }
+            var obfuscation: [String: Bool] = [:]
+            for name in ["Debug", "Release"] {
+                if case let .object(members)? = value["configurations"]?[name]?["obfuscation"] {
+                    obfuscation[name] = !members.isEmpty
+                }
+            }
             return Manifest(
                 id: id,
                 method: method,
                 package: package,
                 // the description's own format; absent means a .deb
                 isIPA: value["package"]?["format"]?.stringValue == BuildArtifact.ipaFormat,
+                obfuscation: obfuscation,
             )
         }.value
     }

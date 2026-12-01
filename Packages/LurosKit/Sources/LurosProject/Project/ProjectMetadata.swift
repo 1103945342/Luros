@@ -59,4 +59,65 @@ public enum ProjectMetadata {
         }
         return ProjectRenameResponse(projectID: projectID, displayName: request.displayName, changed: true)
     }
+
+    /// The Distribute page's obfuscation quick switch. Only the preset members
+    /// of `configurations.<configuration>.obfuscation` are touched, so a
+    /// hand-written symbol map, exclusions or pass plugins survive it. The
+    /// build description's digest moves with the result, which Confirm mode
+    /// then asks about at the next build, as with any other description edit.
+    private static let obfuscationPresetMembers = [
+        "deadStrip", "hideInlines", "swiftReflection", "cxxObfusheader", "stringEncryption",
+    ]
+
+    public static func obfuscation(
+        _ request: ProjectConfigureObfuscationRequest,
+        in folder: DataFolder,
+    ) throws -> ProjectConfigureObfuscationResponse {
+        ProjectManifestFile.lock.lock()
+        defer { ProjectManifestFile.lock.unlock() }
+        let located = try? ProjectStore(dataFolder: folder).root(of: request.projectID)
+        guard let candidate = located?.root ?? folder.project(named: request.projectID),
+              let projects = CanonicalPath.resolve(folder.projects.path),
+              let root = CanonicalPath.resolve(candidate.path),
+              CanonicalPath.isCanonical(root, inside: projects),
+              CanonicalPath.components(root).count == CanonicalPath.components(projects).count + 1
+        else {
+            throw LurosError(.notFound, "The project folder is no longer available.")
+        }
+        let file = try ProjectManifestFile(root: root)
+        guard case var .object(document) = try StrictJSON.parse(file.original),
+              let projectID = document["projectID"]?.stringValue,
+              var configurations = document["configurations"]?.objectValue,
+              case var .object(configuration)? = configurations[request.configuration.rawValue]
+        else {
+            throw LurosError(.badRequest, "The project manifest has no \(request.configuration.rawValue) configuration.")
+        }
+        var obfuscation = configuration["obfuscation"]?.objectValue ?? JSONObject()
+        if request.enabled {
+            obfuscation["deadStrip"] = .bool(true)
+            obfuscation["hideInlines"] = .bool(true)
+            obfuscation["swiftReflection"] = .string("none")
+            obfuscation["cxxObfusheader"] = .bool(true)
+            obfuscation["stringEncryption"] = .bool(true)
+        } else {
+            for member in obfuscationPresetMembers {
+                obfuscation[member] = nil
+            }
+        }
+        configuration["obfuscation"] = obfuscation.isEmpty ? nil : .object(obfuscation)
+        configurations[request.configuration.rawValue] = .object(configuration)
+        document["configurations"] = .object(configurations)
+        guard try file.replace(with: ProjectManifestFormat.data(.object(document)), ownerRequired: false) else {
+            throw LurosError(.conflict, "The project changed while its obfuscation was being set. Try again.")
+        }
+        let digests = try? ApprovalDigests.compute(projectAt: URL(fileURLWithPath: root))
+        return ProjectConfigureObfuscationResponse(
+            projectID: projectID,
+            configuration: request.configuration,
+            enabled: !obfuscation.isEmpty,
+            descriptionDigests: digests.map {
+                DescriptionDigests(build: $0.build.digest, packaging: $0.packaging.digest)
+            },
+        )
+    }
 }

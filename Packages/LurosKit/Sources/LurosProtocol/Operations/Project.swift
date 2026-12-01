@@ -409,6 +409,44 @@ public enum BuildSystemKind: String, Codable, Sendable {
     case external
 }
 
+public struct ProjectConfigureObfuscationRequest: OperationRequest {
+    public typealias Response = ProjectConfigureObfuscationResponse
+    public static let operation = AppOperation.projectConfigureObfuscation
+    public var projectID: String
+    public var configuration: BuildConfiguration
+    /// The quick switch the Distribute page shows: the preset members of
+    /// `configurations.<configuration>.obfuscation` are written when it is
+    /// on and removed when it is off. The advanced members — a symbol map,
+    /// exclusions, pass plugins — are left as they are.
+    public var enabled: Bool
+
+    public init(projectID: String, configuration: BuildConfiguration, enabled: Bool) {
+        self.projectID = projectID
+        self.configuration = configuration
+        self.enabled = enabled
+    }
+}
+
+public struct ProjectConfigureObfuscationResponse: Codable, Sendable, Equatable {
+    public var projectID: String
+    public var configuration: BuildConfiguration
+    /// What the configuration asks for now, preset or advanced member alike.
+    public var enabled: Bool
+    public var descriptionDigests: DescriptionDigests?
+
+    public init(
+        projectID: String,
+        configuration: BuildConfiguration,
+        enabled: Bool,
+        descriptionDigests: DescriptionDigests? = nil,
+    ) {
+        self.projectID = projectID
+        self.configuration = configuration
+        self.enabled = enabled
+        self.descriptionDigests = descriptionDigests
+    }
+}
+
 public extension LurosService {
     func extensionList() async throws -> ExtensionListResponse {
         try await send(ExtensionListRequest())
@@ -433,6 +471,12 @@ public extension LurosService {
     }
 
     func projectRename(_ request: ProjectRenameRequest) async throws -> ProjectRenameResponse {
+        try await send(request)
+    }
+
+    func projectConfigureObfuscation(
+        _ request: ProjectConfigureObfuscationRequest,
+    ) async throws -> ProjectConfigureObfuscationResponse {
         try await send(request)
     }
 

@@ -62,6 +62,59 @@ extension BuiltInSkills {
           argument starting with `-`, never shell text: `-framework X` is two
           items. The member is `linkFlags`, not `linkerFlags`.
 
+        ## Obfuscation (optional)
+
+        `configurations.<Debug|Release>.obfuscation` turns on code protection
+        for that configuration only; leaving it out changes nothing. Turning
+        any member on moves the build description's digest, so a Confirm-mode
+        build asks once about it, as with any other description edit.
+
+        - `deadStrip`: `-dead_strip` at link.
+        - `hideInlines`: `-fvisibility-inlines-hidden` for C++ and
+          Objective-C++ (and Swift's C++ importer).
+        - `swiftReflection`: `"full"` (default), `"without-names"`
+          (`-disable-reflection-names`) or `"none"` (`-disable-reflection-metadata`).
+          `"none"` removes property and enum-case names from `__swift5_*`
+          sections; anything that needs them at run time (`Mirror`) stops
+          seeing them.
+        - `stripAll`: plain `strip` on `app` and `executable` products only —
+          a dylib, bundle or appex keeps `-x`, since another process resolves
+          its symbols.
+        - `cxxObfusheader`: exposes Luros's bundled `obfusheader.h`
+          (Apache-2.0, adapted for iOS) to `.cpp`, `.cc`, `.cxx`, `.C` and
+          `.mm` files as `#include "obfusheader.h"`: `OBF("…")` /
+          `MAKEOBF("…")` encrypt string and integer literals at compile time,
+          `CALL()` hides call targets. Include it **last** in a file, because
+          it redefines `if`/`else`/`for`/`while`/`switch`/`return`. A pointer
+          to an `OBF()` result must be used inside the same expression;
+          `MAKEOBF()` keeps the encrypted object alive:
+          `printf("%s", OBF("x"))`, or `auto s = MAKEOBF("x")` then `(char*)s`.
+        - `stringEncryption`: encrypts `LUROS_OBF_STR("…")` in C, Objective-C,
+          C++, Objective-C++ and Swift sources, and `LUROS_OBF_NSSTR("…")` in
+          Objective-C, at build time. The literal must be constant — no
+          concatenation, no \\(…) interpolation. The sources are rewritten in
+          the build's own folder; the project's files are never changed. With
+          the member off, `LUROS_OBF_STR("x")` compiles to `"x"`, so a project
+          can use the macros before turning protection on. The build cannot
+          reuse compiled objects when this is on: each build encrypts again.
+        - `objcHeaderMap`: a project header injected with `-include` into every
+          Objective-C and Objective-C++ file, to rename internal classes and
+          selectors with `#define`s. Keep system classes, delegates,
+          `tweakFilter.classes` and string literals used with KVC out of it.
+        - `autoObjCRename`: scans the product's Objective-C headers and sources
+          and writes a randomized `#define` map (classes, protocols and
+          distinctive selectors of eight characters or more), injected the same
+          way. `objcExclude` lists names it must keep. The mapping is written to
+          the build folder as `<product>-objc-map.json`; keep it with the dSYM
+          so a crash report can be read. Like `stringEncryption` it disables
+          compile reuse.
+        - `clangPassPlugins` / `swiftPassPlugins`: project-relative LLVM pass
+          plugin files, given to `clang` as `-fpass-plugin=` and to Swift as
+          `-load-pass-plugin=`. They are compiler plugins, never shipped inside
+          the package, and their bytes are part of the build description. Swift
+          only accepts one from Swift 6.0 (Command Line Tools 27) on; the check
+          refuses it on an older toolchain.
+
         ## products (one to eight)
         `{id, type, name, sources, …}`:
         - `id`: lowercase, such as `tweak`. `type`: `dylib`, `app`, `bundle`,
