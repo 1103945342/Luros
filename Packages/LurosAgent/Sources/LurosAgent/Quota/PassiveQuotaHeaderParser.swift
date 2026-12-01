@@ -201,19 +201,26 @@ public enum PassiveQuotaHeaderParser {
         var balances: [AgentQuotaBalance] = []
         let hasCredits = codex["x-codex-credits-has-credits"]?.lowercased() == "true"
         let unlimited = codex["x-codex-credits-unlimited"]?.lowercased() == "true"
+        let overageLimitReached = codex["x-codex-credits-overage-limit-reached"]?.lowercased() == "true"
         let creditBalance = codex["x-codex-credits-balance"].flatMap(QuotaDecimalCoding.parse)
+        let planName = codex["x-codex-plan-type"].flatMap { $0.isEmpty ? nil : $0 }
+        let isWorkspacePlan = planName.map { lower in
+            let p = lower.lowercased()
+            return p.contains("team") || p.contains("business") || p.contains("enterprise") || p.contains("edu") || p.contains("workspace")
+        } ?? false
         if hasCredits || unlimited || creditBalance != nil {
+            let isAvailable = unlimited || (creditBalance.map { $0 > 0 } ?? (hasCredits && !overageLimitReached))
             balances.append(AgentQuotaBalance(
                 id: "codex-credits",
-                currency: "USD",
-                isAvailable: unlimited || ((creditBalance ?? 0) > 0),
+                currency: isWorkspacePlan ? nil : "USD",
+                unitLabel: isWorkspacePlan ? "credits" : nil,
+                isAvailable: isAvailable,
                 total: creditBalance,
                 remaining: creditBalance,
                 isUnlimited: unlimited,
             ))
         }
 
-        let planName = codex["x-codex-plan-type"].flatMap { $0.isEmpty ? nil : $0 }
         guard !windows.isEmpty || !balances.isEmpty || planName != nil else { return nil }
 
         let hasAvailableCredits = balances.contains { $0.isAvailable || $0.isUnlimited }

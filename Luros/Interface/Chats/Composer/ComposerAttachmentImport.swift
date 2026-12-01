@@ -54,6 +54,42 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
     }
 
     @objc dynamic func files() {
+        guard let presenter else { return }
+        let iCloudURL = FileBrowserLocations.iCloudDriveDirectory()
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        if let iCloudURL {
+            sheet.addAction(UIAlertAction(title: String(localized: "iCloud Drive"), style: .default) { [weak self, weak presenter] _ in
+                guard let self, let presenter else { return }
+                FileBrowserPresenter.pickFile(directory: iCloudURL, from: presenter) { [weak self] url in
+                    self?.importFiles([url])
+                }
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Files App"), style: .default) { [weak self] _ in
+            self?.openSystemDocumentPicker()
+        })
+        let homeURL = URL(fileURLWithPath: RoothideRoot.mobileHome(for: Bundle.main.bundlePath), isDirectory: true)
+        sheet.addAction(UIAlertAction(title: String(localized: "Browse Device Files"), style: .default) { [weak self, weak presenter] _ in
+            guard let self, let presenter else { return }
+            FileBrowserPresenter.pickFile(directory: homeURL, from: presenter) { [weak self] url in
+                self?.importFiles([url])
+            }
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+                x: presenter.view.bounds.midX,
+                y: presenter.view.bounds.maxY - 64,
+                width: 0,
+                height: 0,
+            )
+            popover.permittedArrowDirections = []
+        }
+        presenter.present(sheet, animated: true)
+    }
+
+    @objc dynamic private func openSystemDocumentPicker() {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = self
@@ -128,22 +164,11 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
         Task { @MainActor [self] in
             for url in urls {
                 do {
-                    let attachment = try await Task.detached(priority: .userInitiated) {
-                        let scoped = url.startAccessingSecurityScopedResource()
-                        defer {
-                            if scoped {
-                                url.stopAccessingSecurityScopedResource()
-                            }
-                        }
-                        var coordinationError: NSError?
-                        var result: Result<ComposerAttachment, Error>?
-                        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { local in
-                            result = Result { try Self.readAttachment(at: local, name: url.lastPathComponent) }
-                        }
-                        if let coordinationError { throw coordinationError }
-                        guard let result else { throw CocoaError(.fileReadUnknown) }
-                        return try result.get()
-                    }.value
+                    let attachment = try await SecurityScopedFileReader.coordinateRead(at: url) { local in
+                        let name = FileBrowserListing.iCloudPlaceholderTargetName(for: url.lastPathComponent)
+                            ?? local.lastPathComponent
+                        return try Self.readAttachment(at: local, name: name)
+                    }
                     receive(attachment)
                 } catch {
                     presenter?.presentNotice(title: "Unable to Import File", message: error.readableMessage)
@@ -329,5 +354,80 @@ extension ComposerAttachment {
         } else {
             try data.write(to: url, options: .atomic)
         }
+    }
+}
+
+/// Coordinates reading security-scoped and iCloud Drive files off the main thread,
+/// requesting on-demand download when an item is still an undownloaded `.icloud`
+/// placeholder or ubiquitous stub.
+enum SecurityScopedFileReader {
+    /// Returns the real target URL for an iCloud `.icloud` placeholder, or `url` unchanged.
+    static func resolvedURL(for url: URL) -> URL {
+        guard let targetName = FileBrowserListing.iCloudPlaceholderTargetName(for: url.lastPathComponent) else {
+            return url
+        }
+        return url.deletingLastPathComponent().appendingPathComponent(targetName)
+    }
+
+    /// Triggers download of an iCloud Drive placeholder or ubiquitous file and waits
+    /// briefly for it to materialize on disk.
+    static func materializeIfCloudPlaceholder(at url: URL, timeoutSeconds: TimeInterval = 15) async throws -> URL {
+        let isPlaceholder = FileBrowserListing.iCloudPlaceholderTargetName(for: url.lastPathComponent) != nil
+        let target = resolvedURL(for: url)
+        if isPlaceholder {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            try? FileManager.default.startDownloadingUbiquitousItem(at: target)
+            let deadline = Date().addingTimeInterval(timeoutSeconds)
+            while !FileManager.default.fileExists(atPath: target.path) {
+                try Task.checkCancellation()
+                if Date() >= deadline {
+                    throw LurosError(
+                        .unavailable,
+                        String(localized: "This iCloud file has not finished downloading yet. Open it once in the Files app or check your network, then try again."),
+                    )
+                }
+                try await Task.sleep(nanoseconds: 150_000_000)
+            }
+            return target
+        }
+
+        let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+        if values?.isUbiquitousItem == true,
+           values?.ubiquitousItemDownloadingStatus != .current
+        {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+        }
+        return url
+    }
+
+    /// Acquires security scope, requests iCloud download when needed, and coordinates
+    /// reading on a background task.
+    static func coordinateRead<T: Sendable>(
+        at url: URL,
+        _ body: @escaping @Sendable (URL) throws -> T,
+    ) async throws -> T {
+        try await Task.detached(priority: .userInitiated) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer {
+                if scoped {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            let target = try await materializeIfCloudPlaceholder(at: url)
+            let targetScoped = target != url ? target.startAccessingSecurityScopedResource() : false
+            defer {
+                if targetScoped {
+                    target.stopAccessingSecurityScopedResource()
+                }
+            }
+            var coordinationError: NSError?
+            var result: Result<T, Error>?
+            NSFileCoordinator().coordinate(readingItemAt: target, options: [], error: &coordinationError) { local in
+                result = Result { try body(local) }
+            }
+            if let coordinationError { throw coordinationError }
+            guard let result else { throw CocoaError(.fileReadUnknown) }
+            return try result.get()
+        }.value
     }
 }

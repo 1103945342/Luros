@@ -85,6 +85,7 @@ public actor QuotaCoordinator {
         mode: AgentQuotaFetchMode,
         foreground: Bool,
         force: Bool,
+        bypassDebounce: Bool = false,
     ) async -> AgentQuotaSnapshot {
         let now = clock()
         let poolID = QuotaPoolIdentity.poolID(
@@ -132,7 +133,7 @@ public actor QuotaCoordinator {
         // Gating checks (only when endpoint didn't change)
         if !endpointChanged, let existing {
             if mode == .manualRefresh {
-                if let lastManual = existing.lastManualRefreshAt {
+                if !bypassDebounce, let lastManual = existing.lastManualRefreshAt {
                     let debounceUntil = lastManual.addingTimeInterval(Self.manualDebounceInterval)
                     if now < debounceUntil {
                         return projectedSnapshot(
@@ -179,26 +180,34 @@ public actor QuotaCoordinator {
                         now: now,
                     )
                 }
-                let isSubscription = QuotaPoolIdentity.isOAuthSubscription(account.provider) && !account.usesAPIKey
-                let stalenessInterval: TimeInterval = if !foreground {
-                    Self.backgroundInterval
-                } else if isSubscription {
-                    Self.foregroundSubscriptionInterval
-                } else {
-                    Self.foregroundOrdinaryInterval
-                }
-                let lastFetch = foreground
-                    ? (existing.lastForegroundFetchAt ?? existing.snapshot.updatedAt)
-                    : (existing.lastBackgroundFetchAt ?? existing.lastForegroundFetchAt ?? existing.snapshot.updatedAt)
-                if let lastFetch, now.timeIntervalSince(lastFetch) < stalenessInterval {
-                    // Staleness gate hit: never set nextAllowedAt (reserved for cooldown/circuit breaker).
-                    return projectedSnapshot(
-                        existing: existing,
-                        account: account,
-                        poolID: poolID,
-                        baseURL: baseURL,
-                        now: now,
-                    )
+                let hasQuotaFigures = !existing.snapshot.windows.isEmpty || !existing.snapshot.balances.isEmpty
+                // A passive header observation that only captured `plan_type`
+                // (no windows and no balances) must not block an active query.
+                let canUseStalenessGate = hasQuotaFigures
+                    || existing.lastForegroundFetchAt != nil
+                    || existing.snapshot.source != .passiveHeaders
+                if canUseStalenessGate {
+                    let isSubscription = QuotaPoolIdentity.isOAuthSubscription(account.provider) && !account.usesAPIKey
+                    let stalenessInterval: TimeInterval = if !foreground {
+                        Self.backgroundInterval
+                    } else if isSubscription {
+                        Self.foregroundSubscriptionInterval
+                    } else {
+                        Self.foregroundOrdinaryInterval
+                    }
+                    let lastFetch = foreground
+                        ? (existing.lastForegroundFetchAt ?? existing.snapshot.updatedAt)
+                        : (existing.lastBackgroundFetchAt ?? existing.lastForegroundFetchAt ?? existing.snapshot.updatedAt)
+                    if let lastFetch, now.timeIntervalSince(lastFetch) < stalenessInterval {
+                        // Staleness gate hit: never set nextAllowedAt (reserved for cooldown/circuit breaker).
+                        return projectedSnapshot(
+                            existing: existing,
+                            account: account,
+                            poolID: poolID,
+                            baseURL: baseURL,
+                            now: now,
+                        )
+                    }
                 }
             }
         }
