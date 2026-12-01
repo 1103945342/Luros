@@ -159,15 +159,6 @@ public enum ProviderRegistration {
         // role, and a reasoning model sends its system prompt under it: the
         // prompt goes as `system` instead, which every endpoint takes.
         let spoken = CredentialProviderID.isOpenAICompatible(baseStoreID) ? model.keepingSystemRole : model
-        guard !CredentialProviderID.isOpenAICompatible(baseStoreID) else {
-            return ResolvedAuth(
-                model: spoken,
-                modelLabel: resolved.modelLabel,
-                authResolver: resolved.authResolver,
-                providerSlots: resolved.providerSlots,
-                authResolvers: resolved.authResolvers,
-            )
-        }
         // A request that names more than its key — Antigravity's Google Cloud
         // project, Qoder's account fields, Kiro's profile and region — finds
         // them only in kwwk's own resolver, which reads the extras the sign-in
