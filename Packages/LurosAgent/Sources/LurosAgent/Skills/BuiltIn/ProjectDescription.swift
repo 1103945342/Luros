@@ -86,9 +86,11 @@ extension BuiltInSkills {
           `MAKEOBF("…")` encrypt string and integer literals at compile time,
           `CALL()` hides call targets. Include it **last** in a file, because
           it redefines `if`/`else`/`for`/`while`/`switch`/`return`. A pointer
-          to an `OBF()` result must be used inside the same expression;
-          `MAKEOBF()` keeps the encrypted object alive:
-          `printf("%s", OBF("x"))`, or `auto s = MAKEOBF("x")` then `(char*)s`.
+          to an `OBF()` result must not outlive that full expression (never
+          return `(const char*)OBF("x")` from a function); use
+          `std::string(OBF("x"))` or keep `static auto s = MAKEOBF("x")` alive
+          for `(const char*)s`. Include it **last** in a file, because it
+          redefines `if`/`else`/`for`/`while`/`switch`/`return`.
         - `stringEncryption`: encrypts `LUROS_OBF_STR("…")` in C, Objective-C,
           C++, Objective-C++ and Swift sources, and `LUROS_OBF_NSSTR("…")` in
           Objective-C, at build time. The literal must be constant — no

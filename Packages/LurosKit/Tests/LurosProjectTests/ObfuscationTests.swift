@@ -1,5 +1,6 @@
 import LurosCore
 @testable import LurosProject
+import LurosProtocol
 import Foundation
 import XCTest
 
@@ -165,8 +166,6 @@ final class ObfuscationTests: XCTestCase {
             """.utf8)
         }
 
-        try Data("int main(void) { return 0; }\n".utf8)
-            .write(to: root.appendingPathComponent("main.c"))
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("Sources"),
             withIntermediateDirectories: true,
@@ -183,5 +182,60 @@ final class ObfuscationTests: XCTestCase {
 
         XCTAssertNotEqual(protected.build.digest, plain.build.digest, "the build description carries the settings")
         XCTAssertEqual(protected.packaging.digest, plain.packaging.digest, "the package is unchanged")
+    }
+
+    func testQuickSwitchWritesPresetAndPreservesAdvancedMembers() throws {
+        let home = try scratchDirectory("luros-obf-metadata")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = DataFolder(home: home.path)
+        try FileManager.default.createDirectory(at: folder.root, withIntermediateDirectories: true)
+        let store = ProjectStore(dataFolder: folder)
+        let catalog = ExtensionCatalog(directory: Repository.extensions)
+        let created = try store.create(
+            templateID: "com.fluoxetine.luros.dev.cli/c",
+            name: "Protected",
+            values: [:],
+            catalog: catalog,
+            registry: sampleRegistry(),
+        )
+        let manifestURL = created.root.appendingPathComponent(ProjectStore.projectFileName)
+        guard case var .object(raw) = try StrictJSON.parse(contentsOf: manifestURL),
+              var configs = raw["configurations"]?.objectValue,
+              var release = configs["Release"]?.objectValue
+        else {
+            return XCTFail("missing Release configuration")
+        }
+        release["obfuscation"] = .object(JSONObject([
+            ("autoObjCRename", .bool(true)),
+            ("objcExclude", .array([.string("KeepMe")])),
+        ]))
+        configs["Release"] = .object(release)
+        raw["configurations"] = .object(configs)
+        try ProjectManifestFormat.data(.object(raw)).write(to: manifestURL)
+
+        let enabled = try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release, enabled: true),
+            in: folder,
+        )
+        XCTAssertTrue(enabled.enabled)
+        XCTAssertNotNil(enabled.descriptionDigests?.build)
+
+        let afterOn = try StrictJSON.parse(contentsOf: manifestURL)
+        let obfOn = try XCTUnwrap(afterOn["configurations"]?["Release"]?["obfuscation"])
+        XCTAssertEqual(obfOn["deadStrip"]?.boolValue, true)
+        XCTAssertEqual(obfOn["swiftReflection"]?.stringValue, "none")
+        XCTAssertEqual(obfOn["autoObjCRename"]?.boolValue, true)
+
+        let disabled = try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release, enabled: false),
+            in: folder,
+        )
+        XCTAssertTrue(disabled.enabled, "advanced members keep obfuscation active")
+        let afterOff = try StrictJSON.parse(contentsOf: manifestURL)
+        let obfOff = try XCTUnwrap(afterOff["configurations"]?["Release"]?["obfuscation"])
+        XCTAssertNil(obfOff["deadStrip"])
+        XCTAssertNil(obfOff["stringEncryption"])
+        XCTAssertEqual(obfOff["autoObjCRename"]?.boolValue, true)
+        XCTAssertEqual(obfOff["objcExclude"]?.arrayValue?.first?.stringValue, "KeepMe")
     }
 }

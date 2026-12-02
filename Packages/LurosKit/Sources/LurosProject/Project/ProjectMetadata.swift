@@ -85,12 +85,16 @@ public enum ProjectMetadata {
             throw LurosError(.notFound, "The project folder is no longer available.")
         }
         let file = try ProjectManifestFile(root: root)
+        let configurationName: ConfigurationName = switch request.configuration {
+        case .debug: .debug
+        case .release: .release
+        }
         guard case var .object(document) = try StrictJSON.parse(file.original),
               let projectID = document["projectID"]?.stringValue,
               var configurations = document["configurations"]?.objectValue,
-              case var .object(configuration)? = configurations[request.configuration.rawValue]
+              case var .object(configuration)? = configurations[configurationName.rawValue]
         else {
-            throw LurosError(.badRequest, "The project manifest has no \(request.configuration.rawValue) configuration.")
+            throw LurosError(.badRequest, "The project manifest has no \(configurationName.rawValue) configuration.")
         }
         var obfuscation = configuration["obfuscation"]?.objectValue ?? JSONObject()
         if request.enabled {
@@ -105,7 +109,7 @@ public enum ProjectMetadata {
             }
         }
         configuration["obfuscation"] = obfuscation.isEmpty ? nil : .object(obfuscation)
-        configurations[request.configuration.rawValue] = .object(configuration)
+        configurations[configurationName.rawValue] = .object(configuration)
         document["configurations"] = .object(configurations)
         guard try file.replace(with: ProjectManifestFormat.data(.object(document)), ownerRequired: false) else {
             throw LurosError(.conflict, "The project changed while its obfuscation was being set. Try again.")

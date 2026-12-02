@@ -1,4 +1,5 @@
 @testable import LurosBuild
+import LurosCore
 import LurosProject
 import Foundation
 import XCTest
@@ -125,5 +126,80 @@ final class ObfuscationSupportTests: XCTestCase {
         XCTAssertTrue(ObfuscationSupport.containsMarker(in: [used.path]))
         XCTAssertFalse(ObfuscationSupport.containsMarker(in: [plain.path]))
         XCTAssertTrue(ObfuscationSupport.swiftPassthroughStub.contains("func LUROS_OBF_STR"))
+    }
+
+    func testRawSwiftStringsAreUntouched() throws {
+        let source = """
+        let raw = #"contains "quote" and LUROS_OBF_STR("fake")"#
+        let real = LUROS_OBF_STR("real-secret")
+        """
+        let (rewritten, count) = try ObfuscationSupport.rewriteStrings(
+            in: source,
+            language: .swift,
+            objcARC: false,
+            filePath: "Sources/a.swift",
+            randomBytes: key,
+        )
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(rewritten.contains(#"LUROS_OBF_STR("fake")"#), rewritten)
+        XCTAssertFalse(rewritten.contains(#""real-secret""#), rewritten)
+    }
+
+    func testGenerateObjCMapScansSourceHeadersAndKeepsProtectedSymbols() throws {
+        let scratch = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("luros-objcmap-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: scratch.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let root = URL(fileURLWithPath: CanonicalPath.resolve(scratch.path)!)
+
+        let header = """
+        @protocol ForwardOnly;
+        @protocol SecretProtocol <NSObject>
+        - (void)performSecretOperation;
+        @end
+        @interface SecretManager : NSObject <SecretProtocol>
+        @property (nonatomic, copy) NSString *keptProp;
+        - (void)handleInternalCommand:(id)cmd;
+        @end
+        @interface HookedTarget : NSObject
+        @end
+        """
+        let impl = """
+        #import "SecretManager.h"
+        @implementation SecretManager
+        - (void)performSecretOperation {}
+        - (void)handleInternalCommand:(id)cmd {}
+        @end
+        """
+        let headerURL = root.appendingPathComponent("Sources/SecretManager.h")
+        let implURL = root.appendingPathComponent("Sources/SecretManager.m")
+        try Data(header.utf8).write(to: headerURL)
+        try Data(impl.utf8).write(to: implURL)
+
+        let product = ProjectDocument.Product(
+            id: "tweak",
+            type: .dylib,
+            name: "Tweak",
+            sources: ["Sources/*.m"],
+        )
+        let outDir = root.appendingPathComponent("work/obfuscation")
+        let generated = try ObfuscationSupport.generateObjCMap(
+            product: product,
+            objcFiles: [(full: implURL.path, relative: "Sources/SecretManager.m")],
+            projectRoot: root,
+            tweakFilter: ProjectDocument.TweakFilter(dylib: "tweak", classes: ["HookedTarget"]),
+            swiftHeaderPath: nil,
+            excludes: ["performSecretOperation"],
+            outputDirectory: outDir,
+        )
+        let mapHeader = try String(contentsOfFile: generated.headerPath, encoding: .utf8)
+        XCTAssertTrue(mapHeader.contains("#define SecretManager _l_"), mapHeader)
+        XCTAssertTrue(mapHeader.contains("#define SecretProtocol _l_"), mapHeader)
+        XCTAssertTrue(mapHeader.contains("#define handleInternalCommand _l_"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("ForwardOnly"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("ForwardOnl"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("HookedTarget"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("performSecretOperation"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("keptProp"), mapHeader)
     }
 }

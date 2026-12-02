@@ -1,5 +1,6 @@
 import LurosCore
 import LurosProject
+import LurosProtocol
 import Foundation
 import Security
 
@@ -135,6 +136,49 @@ enum ObfuscationSupport {
                     i += 1
                 }
                 continue
+            }
+
+            // Raw Swift literal #"..."# or #"""..."""# (leave untouched)
+            if language == .swift, ch == "#" {
+                var hashes = 0
+                while i + hashes < count, chars[i + hashes] == "#" { hashes += 1 }
+                if i + hashes < count, chars[i + hashes] == "\"" {
+                    let isTriple = i + hashes + 2 < count
+                        && chars[i + hashes + 1] == "\""
+                        && chars[i + hashes + 2] == "\""
+                    let quoteLen = isTriple ? 3 : 1
+                    for _ in 0 ..< (hashes + quoteLen) {
+                        out.append(chars[i])
+                        i += 1
+                    }
+                    while i < count {
+                        if chars[i] == "\n" { line += 1 }
+                        if chars[i] == "\"",
+                           (!isTriple || (i + 2 < count && chars[i + 1] == "\"" && chars[i + 2] == "\""))
+                        {
+                            var endMatch = true
+                            let afterQuote = i + quoteLen
+                            if afterQuote + hashes <= count {
+                                for h in 0 ..< hashes where chars[afterQuote + h] != "#" {
+                                    endMatch = false
+                                    break
+                                }
+                            } else {
+                                endMatch = false
+                            }
+                            if endMatch {
+                                for _ in 0 ..< (quoteLen + hashes) {
+                                    out.append(chars[i])
+                                    i += 1
+                                }
+                                break
+                            }
+                        }
+                        out.append(chars[i])
+                        i += 1
+                    }
+                    continue
+                }
             }
 
             // Regular string literal outside macro
@@ -473,7 +517,7 @@ enum ObfuscationSupport {
     /// `#define` renaming header and JSON audit map into `outputDirectory`.
     static func generateObjCMap(
         product: ProjectDocument.Product,
-        objcFiles: [String],
+        objcFiles: [(full: String, relative: String)],
         projectRoot: URL,
         tweakFilter: ProjectDocument.TweakFilter?,
         swiftHeaderPath: String?,
@@ -482,11 +526,26 @@ enum ObfuscationSupport {
     ) throws -> AutoObjCMap {
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
 
-        var scanFiles: [String] = objcFiles
-        var seenFiles = Set(objcFiles)
-        let headerDirectories = Set(objcFiles.map { ($0 as NSString).deletingLastPathComponent })
+        var scanFiles: [String] = objcFiles.map(\.full)
+        var seenFiles = Set(scanFiles)
+        let headerDirectories = Set(objcFiles.map { ($0.relative as NSString).deletingLastPathComponent })
             .union(product.headerSearchPaths ?? [])
         for directory in headerDirectories.sorted() {
+            if directory.isEmpty || directory == "." {
+                if let realRoot = CanonicalPath.resolve(projectRoot.path),
+                   let entries = try? FileManager.default.contentsOfDirectory(atPath: realRoot)
+                {
+                    for name in entries.sorted() where !name.hasPrefix(".") {
+                        let ext = (name as NSString).pathExtension.lowercased()
+                        guard ext == "h" || ext == "hh" || ext == "hpp" else { continue }
+                        let full = realRoot + "/" + name
+                        if seenFiles.insert(full).inserted {
+                            scanFiles.append(full)
+                        }
+                    }
+                }
+                continue
+            }
             guard let resolved = try? ProjectFiles.resolve(directory, in: projectRoot),
                   let enumerator = FileManager.default.enumerator(atPath: resolved)
             else { continue }
@@ -640,12 +699,12 @@ enum ObfuscationSupport {
     private static func collectDeclaredTypes(_ text: String, classes: inout Set<String>, protocols: inout Set<String>) {
         let cleaned = stripCommentsAndStrings(text)
         let ns = cleaned as NSString
-        if let classRegex = try? NSRegularExpression(pattern: #"@interface\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::|<)"#) {
+        if let classRegex = try? NSRegularExpression(pattern: #"@interface\s+([A-Za-z_][A-Za-z0-9_]*)\b\s*(?::|<|\{)"#) {
             for match in classRegex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length)) {
                 classes.insert(ns.substring(with: match.range(at: 1)))
             }
         }
-        if let protoRegex = try? NSRegularExpression(pattern: #"@protocol\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\n|\r|//|[+-]|@)"#) {
+        if let protoRegex = try? NSRegularExpression(pattern: #"@protocol\s+([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*[,;(])"#) {
             for match in protoRegex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length)) {
                 protocols.insert(ns.substring(with: match.range(at: 1)))
             }
@@ -654,16 +713,61 @@ enum ObfuscationSupport {
 
     private static func collectMethodSelectors(_ text: String, into selectors: inout Set<String>) {
         let cleaned = stripCommentsAndStrings(text)
-        let ns = cleaned as NSString
-        // Match ObjC method declarations and definitions (`- (ret)selPart1:(t)arg1 selPart2:(t)arg2` or `- (ret)unary`)
-        guard let methodRegex = try? NSRegularExpression(
-            pattern: #"^[ \t]*[+-]\s*\([^;{}]+\)\s*([^;{]+)"#,
-            options: [.anchorsMatchLines]
-        ),
-            let partRegex = try? NSRegularExpression(pattern: #"([A-Za-z_][A-Za-z0-9_]*)\s*:"#)
-        else { return }
-        for match in methodRegex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length)) {
-            let signature = ns.substring(with: match.range(at: 1))
+        let chars = Array(cleaned.unicodeScalars)
+        let count = chars.count
+        guard let partRegex = try? NSRegularExpression(pattern: #"([A-Za-z_][A-Za-z0-9_]*)\s*:"#) else { return }
+
+        var i = 0
+        while i < count {
+            // Find `[+-]\s*\(` at line start
+            let atLineStart = (i == 0 || chars[i - 1] == "\n")
+            if !atLineStart {
+                i += 1
+                continue
+            }
+            var j = i
+            while j < count, chars[j] == " " || chars[j] == "\t" { j += 1 }
+            guard j < count, chars[j] == "+" || chars[j] == "-" else {
+                while i < count, chars[i] != "\n" { i += 1 }
+                i += 1
+                continue
+            }
+            j += 1
+            while j < count, chars[j] == " " || chars[j] == "\t" || chars[j] == "\n" { j += 1 }
+            guard j < count, chars[j] == "(" else {
+                while i < count, chars[i] != "\n" { i += 1 }
+                i += 1
+                continue
+            }
+            // Balance return type parentheses `(...)`
+            var depth = 1
+            j += 1
+            while j < count, depth > 0 {
+                if chars[j] == "(" { depth += 1 }
+                else if chars[j] == ")" { depth -= 1 }
+                j += 1
+            }
+            guard depth == 0 else { break }
+
+            // Read signature up to `;` or `{` at paren depth 0, stripping balanced `(...)` parameter types
+            var stripped = String.UnicodeScalarView()
+            var parenDepth = 0
+            while j < count {
+                let c = chars[j]
+                if parenDepth == 0, c == ";" || c == "{" {
+                    break
+                }
+                if c == "(" {
+                    if parenDepth == 0 { stripped.append(" ") }
+                    parenDepth += 1
+                } else if c == ")" {
+                    if parenDepth > 0 { parenDepth -= 1 }
+                } else if parenDepth == 0 {
+                    stripped.append(c)
+                }
+                j += 1
+            }
+            let signature = String(stripped)
             let sigNS = signature as NSString
             let parts = partRegex.matches(in: signature, range: NSRange(location: 0, length: sigNS.length))
             if parts.isEmpty {
@@ -676,6 +780,7 @@ enum ObfuscationSupport {
                     selectors.insert(sigNS.substring(with: part.range(at: 1)))
                 }
             }
+            i = j + 1
         }
     }
 

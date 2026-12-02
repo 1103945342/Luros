@@ -305,19 +305,21 @@ final class ProjectDistributionController: TableController {
         var projectRows: [RowContent] = [
             RowContent(row: .project, text: String(localized: "Project"), secondaryText: displayName ?? projectName),
         ]
-        // The switch writes the configuration the page will build: an .ipa
-        // project builds the configuration chosen below it, a package Release.
-        let obfuscationConfiguration: BuildConfiguration = isIPA ? selectedConfiguration : .release
-        let obfuscationOn = obfuscationEnabled[obfuscationConfiguration.rawValue] ?? false
-        let obfuscationState = obfuscationOn ? String(localized: "On") : String(localized: "Off")
-        projectRows.append(RowContent(
-            row: .obfuscation(obfuscationConfiguration),
-            text: String(localized: "Obfuscation"),
-            secondaryText: obfuscationState,
-            spokenValue: obfuscationState,
-            selected: obfuscationOn,
-            enabled: !settingObfuscation,
-        ))
+        if method == .description {
+            // The switch writes the configuration the page will build: an .ipa
+            // project builds the configuration chosen below it, a package Release.
+            let obfuscationConfiguration: BuildConfiguration = isIPA ? selectedConfiguration : .release
+            let obfuscationOn = obfuscationEnabled[obfuscationConfiguration.rawValue] ?? false
+            let obfuscationState = obfuscationOn ? String(localized: "On") : String(localized: "Off")
+            projectRows.append(RowContent(
+                row: .obfuscation(obfuscationConfiguration),
+                text: String(localized: "Obfuscation"),
+                secondaryText: obfuscationState,
+                spokenValue: obfuscationState,
+                selected: obfuscationOn,
+                enabled: !settingObfuscation,
+            ))
+        }
         var sections: [(Section, [RowContent])] = [(.project, projectRows)]
         let listed = BuildBootstrap.allCases.compactMap { packages[$0] }
         if !listed.isEmpty {
@@ -541,7 +543,7 @@ final class ProjectDistributionController: TableController {
                 return
             } catch {
                 presentNotice(
-                    title: String(localized: "Unable to Change Obfuscation"),
+                    title: "Unable to Change Obfuscation",
                     message: error.readableMessage,
                 )
             }
@@ -612,9 +614,9 @@ enum DistributionProject {
                 package = (packageID, version)
             }
             var obfuscation: [String: Bool] = [:]
-            for name in ["Debug", "Release"] {
+            for (name, config): (String, BuildConfiguration) in [("Debug", .debug), ("Release", .release)] {
                 if case let .object(members)? = value["configurations"]?[name]?["obfuscation"] {
-                    obfuscation[name] = !members.isEmpty
+                    obfuscation[config.rawValue] = !members.isEmpty
                 }
             }
             return Manifest(

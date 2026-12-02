@@ -311,13 +311,15 @@ public final class BuildPipeline: @unchecked Sendable {
 
     private func swiftObfuscationFlags() throws -> [String] {
         var out: [String] = []
-        switch obfuscation?.swiftReflection {
-        case .withoutNames:
-            out += ["-Xfrontend", "-disable-reflection-names"]
-        case .none:
-            out += ["-Xfrontend", "-disable-reflection-metadata"]
-        case .full, .none?:
-            break
+        if let reflection = obfuscation?.swiftReflection {
+            switch reflection {
+            case .full:
+                break
+            case .withoutNames:
+                out += ["-Xfrontend", "-disable-reflection-names"]
+            case .none:
+                out += ["-Xfrontend", "-disable-reflection-metadata"]
+            }
         }
         for plugin in obfuscation?.swiftPassPlugins ?? [] {
             let resolved = try ProjectFiles.resolve(plugin, in: inputs.projectRoot)
@@ -329,21 +331,21 @@ public final class BuildPipeline: @unchecked Sendable {
     private func stageSwiftSources(
         _ paths: [(full: String, relative: String)],
         into subdirectory: String,
-    ) throws -> (paths: [String], encrypted: Bool, passthroughStub: String?, stagedRoot: String?) {
+    ) throws -> (paths: [String], encrypted: Bool, passthroughStub: String?) {
         let wantsEncryption = obfuscation?.stringEncryption == true
         let hasMarker = ObfuscationSupport.containsMarker(in: paths.map(\.full))
         if !wantsEncryption {
             guard hasMarker else {
-                return (paths.map(\.full), false, nil, nil)
+                return (paths.map(\.relative), false, nil)
             }
             let dir = work.appendingPathComponent("staged/\(subdirectory)")
             try makeDirectory(dir.path)
             let stub = dir.appendingPathComponent("LurosObfuscationSupport.swift")
             try Data(ObfuscationSupport.swiftPassthroughStub.utf8).write(to: stub, options: .atomic)
-            return (paths.map(\.full) + [stub.path], false, stub.path, nil)
+            return (paths.map(\.relative) + [stub.path], false, stub.path)
         }
         guard hasMarker else {
-            return (paths.map(\.full), false, nil, nil)
+            return (paths.map(\.relative), false, nil)
         }
         let stageRoot = work.appendingPathComponent("staged/\(subdirectory)")
         var out: [String] = []
@@ -363,10 +365,10 @@ public final class BuildPipeline: @unchecked Sendable {
                 out.append(target.path)
                 anyEncrypted = true
             } else {
-                out.append(item.full)
+                out.append(item.relative)
             }
         }
-        return (out, anyEncrypted, nil, anyEncrypted ? stageRoot.path : nil)
+        return (out, anyEncrypted, nil)
     }
 
     private func autoObjCMap(
@@ -380,7 +382,7 @@ public final class BuildPipeline: @unchecked Sendable {
         }
         let objcFiles = try plan.clang
             .filter { $0.language.isObjC }
-            .map { try ProjectFiles.resolve($0.path, in: inputs.projectRoot) }
+            .map { (full: try ProjectFiles.resolve($0.path, in: inputs.projectRoot), relative: $0.path) }
         let outDir = work.appendingPathComponent("obfuscation")
         let generated = try ObfuscationSupport.generateObjCMap(
             product: product,
@@ -531,8 +533,8 @@ public final class BuildPipeline: @unchecked Sendable {
                 sources.map { (full: $0.path, relative: $0.relative) },
                 into: "modules/\(arch.rawValue)/\(module.name)"
             )
-            if let stagedRoot = staged.stagedRoot {
-                argv += ["-I", stagedRoot]
+            if staged.encrypted {
+                argv += ["-debug-prefix-map", "\(work.path)=."]
             }
             argv += staged.paths
             argv += ["-o", object]
@@ -583,6 +585,14 @@ public final class BuildPipeline: @unchecked Sendable {
             ("debugInfo", .bool(configuration.debugInfo)),
         ]
         if let obfuscation {
+            let clangPluginDigests = (obfuscation.clangPassPlugins ?? []).map { plugin in
+                let digest = (try? BuildCache.fileDigest(ProjectFiles.resolve(plugin, in: inputs.projectRoot))) ?? ""
+                return "\(plugin)=\(digest)"
+            }
+            let swiftPluginDigests = (obfuscation.swiftPassPlugins ?? []).map { plugin in
+                let digest = (try? BuildCache.fileDigest(ProjectFiles.resolve(plugin, in: inputs.projectRoot))) ?? ""
+                return "\(plugin)=\(digest)"
+            }
             members.append(("obfuscation", .array([
                 .string("deadStrip=\(obfuscation.deadStrip == true)"),
                 .string("hideInlines=\(obfuscation.hideInlines == true)"),
@@ -593,8 +603,8 @@ public final class BuildPipeline: @unchecked Sendable {
                 .string("objcHeaderMap=\(obfuscation.objcHeaderMap ?? "")"),
                 .string("autoObjCRename=\(obfuscation.autoObjCRename == true)"),
                 .string("objcExclude=\((obfuscation.objcExclude ?? []).joined(separator: ","))"),
-                .string("clangPassPlugins=\((obfuscation.clangPassPlugins ?? []).joined(separator: ","))"),
-                .string("swiftPassPlugins=\((obfuscation.swiftPassPlugins ?? []).joined(separator: ","))"),
+                .string("clangPassPlugins=\(clangPluginDigests.joined(separator: ","))"),
+                .string("swiftPassPlugins=\(swiftPluginDigests.joined(separator: ","))"),
             ])))
         }
         return members
@@ -846,11 +856,13 @@ public final class BuildPipeline: @unchecked Sendable {
                 argv += try swiftObfuscationFlags()
                 argv += flags
                 let stagedSwift = try stageSwiftSources(
-                    plan.swift.map { (full: $0.path, relative: $0.relative) },
+                    try plan.swift.map { source in
+                        (full: try ProjectFiles.resolve(source.path, in: inputs.projectRoot), relative: source.path)
+                    },
                     into: "\(product.id)/\(arch.rawValue)"
                 )
-                if let stagedRoot = stagedSwift.stagedRoot {
-                    argv += ["-I", stagedRoot]
+                if stagedSwift.encrypted {
+                    argv += ["-debug-prefix-map", "\(work.path)=."]
                 }
                 argv += stagedSwift.paths
                 argv += ["-o", object]
@@ -911,6 +923,11 @@ public final class BuildPipeline: @unchecked Sendable {
                 if source.language.isCXX {
                     if let standard = interop.enabled ? interop.standard : product.cxxStandard {
                         argv.append("-std=" + standard)
+                    } else if obfuscation?.cxxObfusheader == true,
+                              !(configuration.cxxFlags ?? []).contains(where: { $0.hasPrefix("-std=") })
+                    {
+                        // obfusheader.h needs C++14 or newer; Apple Clang defaults older when -std= is omitted.
+                        argv.append("-std=c++17")
                     }
                     if interop.enabled {
                         argv += try interop.headerSearchPaths.map {
@@ -925,9 +942,10 @@ public final class BuildPipeline: @unchecked Sendable {
                 if stagedClang.staged {
                     let originalDirectory = (source.path as NSString).deletingLastPathComponent
                     if !originalDirectory.isEmpty {
-                        argv += ["-I" + originalDirectory]
+                        let resolvedDir = (try? ProjectFiles.resolve(originalDirectory, in: inputs.projectRoot)) ?? originalDirectory
+                        argv += ["-iquote", resolvedDir]
                     }
-                    argv += ["-I" + stagedRoot(for: product, arch: arch)]
+                    argv += ["-iquote", stagedRoot(for: product, arch: arch)]
                     argv += ["-ffile-prefix-map=\(work.path)=."]
                 }
                 argv += [
@@ -987,28 +1005,29 @@ public final class BuildPipeline: @unchecked Sendable {
         for product: ProjectDocument.Product,
         source: ProductSourcePlan.Source
     ) throws -> [String] {
-        guard let obfuscation else { return [] }
         var out: [String] = []
-        if source.language.isCXX {
-            if obfuscation.cxxObfusheader == true {
-                out += ["-I", try ensureObfusheaderInclude()]
+        if let obfuscation {
+            if source.language.isCXX {
+                if obfuscation.cxxObfusheader == true {
+                    out += ["-I", try ensureObfusheaderInclude()]
+                }
+                if obfuscation.hideInlines == true {
+                    out.append("-fvisibility-inlines-hidden")
+                }
             }
-            if obfuscation.hideInlines == true {
-                out.append("-fvisibility-inlines-hidden")
+            for plugin in obfuscation.clangPassPlugins ?? [] {
+                out.append("-fpass-plugin=" + (try ProjectFiles.resolve(plugin, in: inputs.projectRoot)))
+            }
+            if source.language.isObjC {
+                if let map = obfuscation.objcHeaderMap {
+                    out += ["-include", try ProjectFiles.resolve(map, in: inputs.projectRoot)]
+                }
+                if let automatic = autoObjCMaps[product.id] {
+                    out += ["-include", automatic.headerPath]
+                }
             }
         }
-        for plugin in obfuscation.clangPassPlugins ?? [] {
-            out.append("-fpass-plugin=" + (try ProjectFiles.resolve(plugin, in: inputs.projectRoot)))
-        }
-        if source.language.isObjC {
-            if let map = obfuscation.objcHeaderMap {
-                out += ["-include", try ProjectFiles.resolve(map, in: inputs.projectRoot)]
-            }
-            if let automatic = autoObjCMaps[product.id] {
-                out += ["-include", automatic.headerPath]
-            }
-        }
-        if obfuscation.stringEncryption != true {
+        if obfuscation?.stringEncryption != true {
             out.append("-DLUROS_OBF_STR(s)=s")
             if source.language.isObjC {
                 out.append("-DLUROS_OBF_NSSTR(s)=@s")

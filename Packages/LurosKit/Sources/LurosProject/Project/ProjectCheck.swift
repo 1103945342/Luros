@@ -511,6 +511,15 @@ public struct ProjectCheck: Sendable {
                     "cxxObfusheader exposes obfusheader.h to C++ and Objective-C++ files (or Swift with cxxInterop), none of which this project compiles",
                     field: "\(baseField)/cxxObfusheader",
                 )
+            } else if obf.cxxObfusheader == true {
+                for (pIndex, product) in project.products.enumerated() where product.cxxStandard == "c++11" || product.cxxStandard == "gnu++11" {
+                    add(
+                        "project.obfuscation.cxxObfusheaderStandard",
+                        .warning,
+                        "\(product.id) sets cxxStandard to \(product.cxxStandard ?? ""), while obfusheader.h requires C++14 or newer",
+                        field: "/products/\(pIndex)/cxxStandard",
+                    )
+                }
             }
             if let reflection = obf.swiftReflection, reflection != .full, !compilesSwift {
                 add(
