@@ -1,16 +1,24 @@
-# One-time manual builder for the prebuilt iOS arm64 `ollvm-opt` binary.
+# One-time builder for the prebuilt iOS arm64 `ollvm-opt` binary.
 # Normal CI and debug builds never compile LLVM; they package the prebuilt
-# binary committed at `Vendor/bin/ollvm-opt`. Run this workflow only when
-# updating LLVM or the passes under `Packaging/OLLVM/`.
-name: Build ollvm-opt (manual)
+# binary committed at `Vendor/bin/ollvm-opt`.
+#
+# When `Vendor/bin/ollvm-opt` is missing on a branch that touches
+# `Packaging/OLLVM/**` or this workflow, a push builds it once and commits it
+# to `Vendor/bin/ollvm-opt`. Once present, pushes skip automatically; use
+# `workflow_dispatch` only when intentionally rebuilding it.
+name: Build ollvm-opt (prebuilt)
 
 on:
+  push:
+    paths:
+      - 'Packaging/OLLVM/**'
+      - '.github/workflows/build-ollvm-opt.yml'
   workflow_dispatch:
     inputs:
       commit_binary:
         description: Commit the built binary directly to Vendor/bin/ollvm-opt on this branch
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -25,13 +33,26 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Check whether Vendor/bin/ollvm-opt is already present
+        id: check
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "push" && -x "$GITHUB_WORKSPACE/Vendor/bin/ollvm-opt" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Vendor/bin/ollvm-opt already exists; skipping build."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Select Xcode 27.1
+        if: steps.check.outputs.skip != 'true'
         run: |
           set -euo pipefail
           sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
           xcodebuild -version
 
       - name: Install build tools
+        if: steps.check.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -43,6 +64,7 @@ jobs:
           fi
 
       - name: Build ollvm-opt (iOS arm64)
+        if: steps.check.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -57,6 +79,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload ollvm-opt artifact
+        if: steps.check.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ollvm-opt-ios-arm64
@@ -64,7 +87,7 @@ jobs:
           retention-days: 30
 
       - name: Commit Vendor/bin/ollvm-opt
-        if: ${{ inputs.commit_binary == true }}
+        if: steps.check.outputs.skip != 'true' && (github.event_name == 'push' || inputs.commit_binary == true)
         shell: bash
         run: |
           set -euo pipefail
@@ -75,5 +98,5 @@ jobs:
             echo "No change to Vendor/bin/ollvm-opt"
             exit 0
           fi
-          git commit -m "Update prebuilt Vendor/bin/ollvm-opt (iOS arm64)"
+          git commit -m "Add prebuilt Vendor/bin/ollvm-opt (iOS arm64) [skip ci]"
           git push origin "HEAD:${GITHUB_REF_NAME}"
