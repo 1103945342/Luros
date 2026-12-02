@@ -617,16 +617,22 @@ enum DistributionProject {
             for (name, config): (String, BuildConfiguration) in [("Debug", .debug), ("Release", .release)] {
                 if case let .object(members)? = value["configurations"]?[name]?["obfuscation"] {
                     let reflection = members["swiftReflection"]?.stringValue
+                    let hasPlugin: (String) -> Bool = { key in
+                        if case let .array(items)? = members[key] {
+                            return !items.isEmpty
+                        }
+                        return false
+                    }
                     let active = members["deadStrip"]?.boolValue == true
                         || members["hideInlines"]?.boolValue == true
                         || (reflection != nil && reflection != "full")
                         || members["stripAll"]?.boolValue == true
                         || members["cxxObfusheader"]?.boolValue == true
                         || members["stringEncryption"]?.boolValue == true
-                        || members["objcHeaderMap"] != nil
+                        || members["objcHeaderMap"]?.stringValue != nil
                         || members["autoObjCRename"]?.boolValue == true
-                        || !(members["clangPassPlugins"]?.arrayValue ?? []).isEmpty
-                        || !(members["swiftPassPlugins"]?.arrayValue ?? []).isEmpty
+                        || hasPlugin("clangPassPlugins")
+                        || hasPlugin("swiftPassPlugins")
                     obfuscation[config.rawValue] = active
                 }
             }
