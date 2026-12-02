@@ -66,7 +66,7 @@ final class ProjectObfuscationController: TableController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = String(localized: "Obfuscation Options")
+        title = String(localized: "Protection Options")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "Option")
         dataSource = TableDataSource(
             tableView: tableView,
@@ -79,7 +79,7 @@ final class ProjectObfuscationController: TableController {
         dataSource.headerTitle = { section in
             switch section {
             case .master: nil
-            case .options: String(localized: "Obfuscation Options")
+            case .options: String(localized: "Protection Options")
             }
         }
         dataSource.footerTitle = { section in
@@ -169,7 +169,7 @@ final class ProjectObfuscationController: TableController {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                presentNotice(title: "Unable to Read Obfuscation", message: error.readableMessage)
+                presentNotice(title: "Unable to Read Protection", message: error.readableMessage)
             }
         }
     }
@@ -199,7 +199,7 @@ final class ProjectObfuscationController: TableController {
                 setting = false
                 updateRows()
                 presentNotice(
-                    title: "Unable to Change Obfuscation",
+                    title: "Unable to Change Protection",
                     message: error.readableMessage,
                 )
             }

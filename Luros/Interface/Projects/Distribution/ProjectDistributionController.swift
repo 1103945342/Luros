@@ -314,7 +314,7 @@ final class ProjectDistributionController: TableController {
             let obfuscationState = obfuscationOn ? String(localized: "On") : String(localized: "Off")
             projectRows.append(RowContent(
                 row: .obfuscation(obfuscationConfiguration),
-                text: String(localized: "Obfuscation"),
+                text: String(localized: "Protection"),
                 secondaryText: obfuscationState,
                 spokenValue: obfuscationState,
                 selected: obfuscationOn,

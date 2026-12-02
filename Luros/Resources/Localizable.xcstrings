@@ -1,88 +1,88 @@
 {
   "sourceLanguage": "en",
   "strings": {
-"Obfuscation Options": {
-        "localizations": {
-          "en": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Obfuscation Options"
-            }
-          },
-          "ar": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "خيارات الإخفاء"
-            }
-          },
-          "de": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Verschleierungsoptionen"
-            }
-          },
-          "es": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Opciones de ofuscación"
-            }
-          },
-          "fr": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Options d’obscurcissement"
-            }
-          },
-          "it": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Opzioni di offuscamento"
-            }
-          },
-          "ja": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "難読化オプション"
-            }
-          },
-          "ko": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "난독화 옵션"
-            }
-          },
-          "pt-BR": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Opções de ofuscação"
-            }
-          },
-          "ru": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Параметры обфускации"
-            }
-          },
-          "vi": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Tùy chọn làm rối mã"
-            }
-          },
-          "zh-Hans": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "混淆选项"
-            }
-          },
-          "zh-Hant": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "混淆選項"
-            }
-          }
-        }
-      },
+"Protection Options": {
+  "localizations": {
+    "en": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Protection Options"
+      }
+    },
+    "ar": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "خيارات الحماية"
+      }
+    },
+    "de": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Schutzoptionen"
+      }
+    },
+    "es": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Opciones de protección"
+      }
+    },
+    "fr": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Options de protection"
+      }
+    },
+    "it": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Opzioni di protezione"
+      }
+    },
+    "ja": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "保護オプション"
+      }
+    },
+    "ko": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "보호 옵션"
+      }
+    },
+    "pt-BR": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Opções de proteção"
+      }
+    },
+    "ru": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Параметры защиты"
+      }
+    },
+    "vi": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Tùy chọn bảo vệ"
+      }
+    },
+    "zh-Hans": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "保护选项"
+      }
+    },
+    "zh-Hant": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "保護選項"
+      }
+    }
+  }
+},
 "Enable All Options": {
         "localizations": {
           "en": {
@@ -1067,248 +1067,248 @@
           }
         }
       },
-"Unable to Read Obfuscation": {
-        "localizations": {
-          "en": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Unable to Read Obfuscation"
-            }
-          },
-          "ar": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "تعذّر قراءة الإخفاء"
-            }
-          },
-          "de": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Verschleierung kann nicht gelesen werden"
-            }
-          },
-          "es": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "No se pudo leer la ofuscación"
-            }
-          },
-          "fr": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Impossible de lire l’obscurcissement"
-            }
-          },
-          "it": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Impossibile leggere l’offuscamento"
-            }
-          },
-          "ja": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "難読化設定を読み込めません"
-            }
-          },
-          "ko": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "난독화 설정을 읽을 수 없음"
-            }
-          },
-          "pt-BR": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Não foi possível ler a ofuscação"
-            }
-          },
-          "ru": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Не удалось прочитать обфускацию"
-            }
-          },
-          "vi": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Không đọc được cấu hình làm rối"
-            }
-          },
-          "zh-Hans": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "无法读取混淆"
-            }
-          },
-          "zh-Hant": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "無法讀取混淆"
-            }
-          }
-        }
-      },
-    "Obfuscation": {
+"Unable to Read Protection": {
+  "localizations": {
+    "en": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Unable to Read Protection"
+      }
+    },
+    "ar": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "تعذّر قراءة الحماية"
+      }
+    },
+    "de": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Schutz kann nicht gelesen werden"
+      }
+    },
+    "es": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "No se pudo leer la protección"
+      }
+    },
+    "fr": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Impossible de lire la protection"
+      }
+    },
+    "it": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Impossibile leggere la protezione"
+      }
+    },
+    "ja": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "保護設定を読み込めません"
+      }
+    },
+    "ko": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "보호 설정을 읽을 수 없음"
+      }
+    },
+    "pt-BR": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Não foi possível ler a proteção"
+      }
+    },
+    "ru": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Не удалось прочитать защиту"
+      }
+    },
+    "vi": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Không đọc được cấu hình bảo vệ"
+      }
+    },
+    "zh-Hans": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "无法读取保护"
+      }
+    },
+    "zh-Hant": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "無法讀取保護"
+      }
+    }
+  }
+},
+    "Protection": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Obfuscation"
+            "value": "Protection"
           }
         },
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "الإخفاء"
+            "value": "الحماية"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verschleierung"
+            "value": "Schutz"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ofuscación"
+            "value": "Protección"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Obscurcissement"
+            "value": "Protection"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Offuscamento"
+            "value": "Protezione"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "難読化"
+            "value": "保護"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "난독화"
+            "value": "보호"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ofuscação"
+            "value": "Proteção"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Обфускация"
+            "value": "Защита"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Làm rối mã"
+            "value": "Bảo vệ"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "混淆"
+            "value": "保护"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "混淆"
+            "value": "保護"
           }
         }
       }
     },
-    "Unable to Change Obfuscation": {
+    "Unable to Change Protection": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unable to Change Obfuscation"
+            "value": "Unable to Change Protection"
           }
         },
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "تعذّر تغيير الإخفاء"
+            "value": "تعذّر تغيير الحماية"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verschleierung konnte nicht geändert werden"
+            "value": "Schutz kann nicht geändert werden"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pudo cambiar la ofuscación"
+            "value": "No se pudo cambiar la protección"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossible de modifier l’obscurcissement"
+            "value": "Impossible de modifier la protection"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossibile modificare l’offuscamento"
+            "value": "Impossibile modificare la protezione"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "難読化を変更できません"
+            "value": "保護設定を変更できません"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "난독화를 변경할 수 없음"
+            "value": "보호 설정을 변경할 수 없음"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Não foi possível alterar a ofuscação"
+            "value": "Não foi possível alterar a proteção"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось изменить обфускацию"
+            "value": "Не удалось изменить защиту"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Không thể thay đổi làm rối mã"
+            "value": "Không thể thay đổi bảo vệ"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法更改混淆"
+            "value": "无法更改保护"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法更改混淆"
+            "value": "無法更改保護"
           }
         }
       }
