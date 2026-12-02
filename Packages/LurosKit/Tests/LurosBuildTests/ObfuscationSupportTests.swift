@@ -268,10 +268,13 @@ final class ObfuscationSupportTests: XCTestCase {
         let ir = """
         @.str = private unnamed_addr constant [12 x i8] c"ink.prepare\\00", section "__TEXT,__cstring,cstring_literals", align 1
         @.str.18.SWIFT_PLAIN_SECRET = private unnamed_addr constant [19 x i8] c"SWIFT_PLAIN_SECRET\\00"
+        @.str.cn = private unnamed_addr constant [3 x i16] [i16 22696, i16 -26635, i16 0], section "__TEXT,__ustring", align 2
         @"\\01LOS_LOG0" = internal constant [9 x i8] c"log %d\\0A\\00", section "__TEXT,__oslogstring,cstring_literals", align 1
         @".str.20.SWIFT_LOGGER_FMT %ld" = private unnamed_addr constant [21 x i8] c"SWIFT_LOGGER_FMT %ld\\00"
         @.str.21._TtC3app11AppDelegate = private unnamed_addr constant [22 x i8] c"_TtC3app11AppDelegate\\00"
         @_DATA__TtC3app11AppDelegate = internal constant { ptr } { ptr @.str.21._TtC3app11AppDelegate }, section "__DATA, __objc_data", align 8
+        @.str.blk = private unnamed_addr constant [6 x i8] c"v8@?0\\00", align 1
+        @"__block_descriptor_32_e5_v8\\01?0l" = linkonce_odr hidden unnamed_addr constant { i64, ptr } { i64 0, ptr @.str.blk }, align 8
         @_ZTS9CustomErr = private unnamed_addr constant [11 x i8] c"9CustomErr\\00"
         @_ZTI9CustomErr = constant { ptr, ptr } { ptr null, ptr @_ZTS9CustomErr }, align 8
         @0 = private constant [9 x i8] c"RawValue\\00", section "__TEXT,__swift5_reflstr, regular"
@@ -289,12 +292,21 @@ final class ObfuscationSupportTests: XCTestCase {
           ret ptr @.str.18.SWIFT_PLAIN_SECRET
         }
 
+        define ptr @get_cn() {
+          ret ptr @.str.cn
+        }
+
         attributes #0 = { nounwind memory(none) readnone speculatable nosync }
         """
         let (rewritten, count) = try ObfuscationSupport.rewriteLLVMIR(in: ir, randomBytes: key)
-        XCTAssertEqual(count, 2, rewritten)
+        XCTAssertEqual(count, 3, rewritten)
         XCTAssertFalse(rewritten.contains("ink.prepare"), rewritten)
         XCTAssertFalse(rewritten.contains("SWIFT_PLAIN_SECRET"), rewritten)
+        XCTAssertFalse(rewritten.contains("i16 22696, i16 -26635"), rewritten)
+        XCTAssertFalse(rewritten.contains("__TEXT,__ustring"), rewritten)
+        XCTAssertTrue(rewritten.contains("load volatile i16"), rewritten)
+        XCTAssertTrue(rewritten.contains("store volatile i16"), rewritten)
+        XCTAssertTrue(rewritten.contains("v8@?0"), rewritten)
         XCTAssertTrue(rewritten.contains("__TEXT,__oslogstring"), rewritten)
         XCTAssertTrue(rewritten.contains("SWIFT_LOGGER_FMT"), rewritten)
         XCTAssertTrue(rewritten.contains("_TtC3app11AppDelegate"), rewritten)

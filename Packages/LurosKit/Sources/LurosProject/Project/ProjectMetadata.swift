@@ -100,6 +100,9 @@ public enum ProjectMetadata {
         let parsedProject = try? ProjectDocument(document: .object(document))
         var obfuscation = configuration["obfuscation"]?.objectValue ?? JSONObject()
         if request.enabled {
+            for member in obfuscationPresetMembers {
+                obfuscation[member] = nil
+            }
             let capabilities = obfuscationCapabilities(for: parsedProject, root: URL(fileURLWithPath: root))
             obfuscation["deadStrip"] = .bool(true)
             obfuscation["stringEncryption"] = .bool(true)

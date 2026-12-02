@@ -541,7 +541,8 @@ enum ObfuscationSupport {
         // 2. Objective-C runtime metadata strings referenced by __objc_* sections (e.g. Swift @objc classes/protocols/methods)
         // 3. Swift metadata/reflection/const tables (__swift5_*, __constg_swiftt, llvm.metadata, __TEXT,__const)
         // 4. C++ RTTI type names referenced by @_ZTI*
-        // 5. os_log / signpost format strings passed to @_os_log_* / @_os_signpost_* / Swift os._os_log_*
+        // 5. Objective-C block descriptor ABI signatures (@"__block_descriptor_*")
+        // 6. os_log / signpost format strings passed to @_os_log_* / @_os_signpost_* / Swift os._os_log_*
         var protectedGlobals: Set<String> = []
         var inFunc = false
         for line in lines {
@@ -565,7 +566,8 @@ enum ObfuscationSupport {
                     || section.hasPrefix("__TEXT,__const")
                 let isRelativePtr = rhs.contains("trunc") && rhs.contains("ptrtoint")
                 let isRTTI = lhs.hasPrefix("@_ZTI") || lhs.hasPrefix("@\"_ZTI")
-                if isProtectedSection || isRelativePtr || isRTTI {
+                let isBlockDesc = lhs.hasPrefix("@\"__block_descriptor_") || lhs.hasPrefix("@__block_descriptor_")
+                if isProtectedSection || isRelativePtr || isRTTI || isBlockDesc {
                     collectLLVMGlobalRefs(in: rhs, into: &protectedGlobals)
                 }
             } else {
@@ -581,15 +583,23 @@ enum ObfuscationSupport {
         guard let globalRegex = try? NSRegularExpression(
             pattern: #"^(@(?:"[^"]+"|[A-Za-z0-9_$.-]+))\s*=\s*(?:private|internal)\s+(?:local_)?unnamed_addr\s+constant\s+\[(\d+)\s+x\s+i8\]\s+c"([^"]*)"(.*)$"#
         ),
+            let utf16Regex = try? NSRegularExpression(
+                pattern: #"^(@(?:"[^"]+"|[A-Za-z0-9_$.-]+))\s*=\s*(?:private|internal)\s+(?:local_)?unnamed_addr\s+constant\s+\[(\d+)\s+x\s+i16\]\s+\[([^\]]+)\](.*)$"#
+            ),
             let sectionRegex = try? NSRegularExpression(pattern: #"section\s+"([^"]+)""#)
         else {
             return (text, 0)
         }
 
+        enum EncryptedPayload {
+            case bytes([UInt8])
+            case utf16([UInt16])
+        }
+
         struct EncryptedGlobal {
             var name: String
             var encryptedLength: Int
-            var key: [UInt8]
+            var payload: EncryptedPayload
         }
 
         var entries: [EncryptedGlobal] = []
@@ -664,7 +674,61 @@ enum ObfuscationSupport {
                     options: .regularExpression
                 )
                 newLines.append("\(newName) = private global [\(length) x i8] c\"\(formatLLVMBytes(enc))\"\(cleanTail)")
-                entries.append(EncryptedGlobal(name: newName, encryptedLength: encLen, key: key))
+                entries.append(EncryptedGlobal(name: newName, encryptedLength: encLen, payload: .bytes(key)))
+                continue
+            }
+            if let match = utf16Regex.firstMatch(in: line, range: fullRange) {
+                let gname = ns.substring(with: match.range(at: 1))
+                let length = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                let body = ns.substring(with: match.range(at: 3))
+                let tail = ns.substring(with: match.range(at: 4))
+
+                let tailNS = tail as NSString
+                if let secMatch = sectionRegex.firstMatch(in: tail, range: NSRange(location: 0, length: tailNS.length)) {
+                    let section = tailNS.substring(with: secMatch.range(at: 1))
+                    if !section.hasPrefix("__TEXT,__ustring") {
+                        newLines.append(line)
+                        continue
+                    }
+                }
+                if protectedGlobals.contains(gname) {
+                    newLines.append(line)
+                    continue
+                }
+                guard let raw = parseLLVMUTF16(body), raw.count == length else {
+                    newLines.append(line)
+                    continue
+                }
+                let encLen = (length > 0 && raw[length - 1] == 0) ? (length - 1) : length
+                guard encLen >= 2 else {
+                    newLines.append(line)
+                    continue
+                }
+
+                let keyLength = min(max(2, encLen), 8)
+                let rawKeyBytes = randomBytes(keyLength * 2)
+                var key16: [UInt16] = []
+                key16.reserveCapacity(keyLength)
+                for k in 0 ..< keyLength {
+                    let hi = UInt16(rawKeyBytes[2 * k])
+                    let lo = UInt16(rawKeyBytes[2 * k + 1])
+                    key16.append((hi << 8) | lo)
+                }
+                var enc = raw
+                for k in 0 ..< encLen {
+                    enc[k] ^= key16[k % key16.count]
+                }
+                let newName = nextGlobalName(prefix: "@__luros_s_")
+                if newName != gname {
+                    renameMap[gname] = newName
+                }
+                let cleanTail = tail.replacingOccurrences(
+                    of: #",\s*section\s+"[^"]+""#,
+                    with: "",
+                    options: .regularExpression
+                )
+                newLines.append("\(newName) = private global [\(length) x i16] [\(formatLLVMUTF16(enc))]\(cleanTail)")
+                entries.append(EncryptedGlobal(name: newName, encryptedLength: encLen, payload: .utf16(key16)))
                 continue
             }
             newLines.append(line)
@@ -749,27 +813,52 @@ enum ObfuscationSupport {
         var decodeStmts: [String] = []
         for (idx, item) in entries.enumerated() {
             let kname = nextGlobalName(prefix: "@__luros_k_")
-            ctorLines.append("\(kname) = private constant [\(item.key.count) x i8] c\"\(formatLLVMBytes(item.key))\", align 1")
-            decodeStmts.append("""
-              br label %loop.\(idx)
-            loop.\(idx):
-              %i.\(idx) = phi i64 [ 0, %entry_\(idx) ], [ %next.\(idx), %body.\(idx) ]
-              %cmp.\(idx) = icmp ult i64 %i.\(idx), \(item.encryptedLength)
-              br i1 %cmp.\(idx), label %body.\(idx), label %done.\(idx)
-            body.\(idx):
-              %rem.\(idx) = urem i64 %i.\(idx), \(item.key.count)
-              %kp.\(idx) = getelementptr inbounds [\(item.key.count) x i8], ptr \(kname), i64 0, i64 %rem.\(idx)
-              %kv.\(idx) = load i8, ptr %kp.\(idx), align 1
-              %sp.\(idx) = getelementptr inbounds [\(item.encryptedLength) x i8], ptr \(item.name), i64 0, i64 %i.\(idx)
-              %sv.\(idx) = load volatile i8, ptr %sp.\(idx), align 1
-              %dec.\(idx) = xor i8 %sv.\(idx), %kv.\(idx)
-              store volatile i8 %dec.\(idx), ptr %sp.\(idx), align 1
-              %next.\(idx) = add nuw nsw i64 %i.\(idx), 1
-              br label %loop.\(idx)
-            done.\(idx):
-              br label %entry_\(idx + 1)
-            entry_\(idx + 1):
-            """)
+            switch item.payload {
+            case let .bytes(key):
+                ctorLines.append("\(kname) = private constant [\(key.count) x i8] c\"\(formatLLVMBytes(key))\", align 1")
+                decodeStmts.append("""
+                  br label %loop.\(idx)
+                loop.\(idx):
+                  %i.\(idx) = phi i64 [ 0, %entry_\(idx) ], [ %next.\(idx), %body.\(idx) ]
+                  %cmp.\(idx) = icmp ult i64 %i.\(idx), \(item.encryptedLength)
+                  br i1 %cmp.\(idx), label %body.\(idx), label %done.\(idx)
+                body.\(idx):
+                  %rem.\(idx) = urem i64 %i.\(idx), \(key.count)
+                  %kp.\(idx) = getelementptr inbounds [\(key.count) x i8], ptr \(kname), i64 0, i64 %rem.\(idx)
+                  %kv.\(idx) = load i8, ptr %kp.\(idx), align 1
+                  %sp.\(idx) = getelementptr inbounds [\(item.encryptedLength) x i8], ptr \(item.name), i64 0, i64 %i.\(idx)
+                  %sv.\(idx) = load volatile i8, ptr %sp.\(idx), align 1
+                  %dec.\(idx) = xor i8 %sv.\(idx), %kv.\(idx)
+                  store volatile i8 %dec.\(idx), ptr %sp.\(idx), align 1
+                  %next.\(idx) = add nuw nsw i64 %i.\(idx), 1
+                  br label %loop.\(idx)
+                done.\(idx):
+                  br label %entry_\(idx + 1)
+                entry_\(idx + 1):
+                """)
+            case let .utf16(key):
+                ctorLines.append("\(kname) = private constant [\(key.count) x i16] [\(formatLLVMUTF16(key))], align 2")
+                decodeStmts.append("""
+                  br label %loop.\(idx)
+                loop.\(idx):
+                  %i.\(idx) = phi i64 [ 0, %entry_\(idx) ], [ %next.\(idx), %body.\(idx) ]
+                  %cmp.\(idx) = icmp ult i64 %i.\(idx), \(item.encryptedLength)
+                  br i1 %cmp.\(idx), label %body.\(idx), label %done.\(idx)
+                body.\(idx):
+                  %rem.\(idx) = urem i64 %i.\(idx), \(key.count)
+                  %kp.\(idx) = getelementptr inbounds [\(key.count) x i16], ptr \(kname), i64 0, i64 %rem.\(idx)
+                  %kv.\(idx) = load i16, ptr %kp.\(idx), align 2
+                  %sp.\(idx) = getelementptr inbounds [\(item.encryptedLength) x i16], ptr \(item.name), i64 0, i64 %i.\(idx)
+                  %sv.\(idx) = load volatile i16, ptr %sp.\(idx), align 2
+                  %dec.\(idx) = xor i16 %sv.\(idx), %kv.\(idx)
+                  store volatile i16 %dec.\(idx), ptr %sp.\(idx), align 2
+                  %next.\(idx) = add nuw nsw i64 %i.\(idx), 1
+                  br label %loop.\(idx)
+                done.\(idx):
+                  br label %entry_\(idx + 1)
+                entry_\(idx + 1):
+                """)
+            }
         }
 
         ctorLines += [
@@ -863,6 +952,22 @@ enum ObfuscationSupport {
 
     private static func formatLLVMBytes(_ bytes: [UInt8]) -> String {
         bytes.map { String(format: "\\%02X", $0) }.joined()
+    }
+
+    private static func parseLLVMUTF16(_ text: String) -> [UInt16]? {
+        var out: [UInt16] = []
+        for rawPart in text.split(separator: ",") {
+            let trimmed = rawPart.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("i16 ") else { return nil }
+            let numStr = trimmed.dropFirst(4).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let signed = Int16(numStr) else { return nil }
+            out.append(UInt16(bitPattern: signed))
+        }
+        return out
+    }
+
+    private static func formatLLVMUTF16(_ units: [UInt16]) -> String {
+        units.map { "i16 \(Int16(bitPattern: $0))" }.joined(separator: ", ")
     }
 
     private static func replaceLLVMGlobalIdentifiers(in text: String, map: [String: String]) -> String {
