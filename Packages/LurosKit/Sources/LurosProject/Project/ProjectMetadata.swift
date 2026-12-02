@@ -68,14 +68,16 @@ public enum ProjectMetadata {
     /// hand-written symbol map, exclusions or pass plugins survive it.
     private static let obfuscationPresetMembers = [
         "deadStrip", "hideInlines", "swiftReflection", "stripAll", "cxxObfusheader",
-        "stringEncryption", "bogusControlFlow", "instructionSubstitution", "autoObjCRename",
+        "stringEncryption", "bogusControlFlow", "instructionSubstitution",
+        "controlFlowFlattening", "indirectBranches", "autoObjCRename",
     ]
 
     /// The members the options page writes one at a time: true turns one on,
     /// false takes it out, and nothing else in the object moves.
     private static let obfuscationToggleMembers: Set<String> = [
         "deadStrip", "hideInlines", "swiftReflection", "stripAll", "cxxObfusheader",
-        "stringEncryption", "bogusControlFlow", "instructionSubstitution", "autoObjCRename",
+        "stringEncryption", "bogusControlFlow", "instructionSubstitution",
+        "controlFlowFlattening", "indirectBranches", "autoObjCRename",
     ]
 
     public static func obfuscation(
@@ -120,6 +122,8 @@ public enum ProjectMetadata {
                 obfuscation["stringEncryption"] = .bool(true)
                 obfuscation["bogusControlFlow"] = .bool(true)
                 obfuscation["instructionSubstitution"] = .bool(true)
+                obfuscation["controlFlowFlattening"] = .bool(true)
+                obfuscation["indirectBranches"] = .bool(true)
                 if capabilities.hasAppOrExecutable {
                     obfuscation["stripAll"] = .bool(true)
                 }

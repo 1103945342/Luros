@@ -564,7 +564,8 @@ enum DistributionProject {
 
     /// The options the obfuscation page lists, by their name in `obfuscation`.
     static let obfuscationOptionNames = [
-        "stringEncryption", "bogusControlFlow", "instructionSubstitution",
+        "stringEncryption", "controlFlowFlattening", "bogusControlFlow",
+        "instructionSubstitution", "indirectBranches",
         "autoObjCRename", "deadStrip", "stripAll", "hideInlines",
         "cxxObfusheader", "swiftReflection",
     ]

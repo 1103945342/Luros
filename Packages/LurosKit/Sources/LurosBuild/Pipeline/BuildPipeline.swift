@@ -56,7 +56,8 @@ public final class BuildPipeline: @unchecked Sendable {
         configuration.obfuscation
     }
 
-    /// The configuration's IR-level control-flow obfuscation.
+    /// The configuration's IR-level control-flow obfuscation (built-in
+    /// fallback when `ollvm-opt` is not bundled).
     private var irControlFlow: ObfuscationSupport.IRControlFlowOptions {
         ObfuscationSupport.IRControlFlowOptions(
             bogusControlFlow: obfuscation?.bogusControlFlow == true,
@@ -64,21 +65,93 @@ public final class BuildPipeline: @unchecked Sendable {
         )
     }
 
+    /// The bundled `ollvm-opt` binary installed beside `luros-build`, when this
+    /// package carries it. Resolved relative to the running executable — never
+    /// by a hardcoded install prefix.
+    private var bundledOLLVMOpt: String? {
+        var candidates: [URL] = []
+        if let exe = Bundle.main.executableURL {
+            candidates.append(
+                exe.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("ollvm-opt")
+            )
+        }
+        if let arg0 = CommandLine.arguments.first, !arg0.isEmpty {
+            let url = URL(fileURLWithPath: arg0).resolvingSymlinksInPath()
+            candidates.append(url.deletingLastPathComponent().appendingPathComponent("ollvm-opt"))
+        }
+        for candidate in candidates where FileManager.default.isExecutableFile(atPath: candidate.path) {
+            return candidate.path
+        }
+        return nil
+    }
+
+    /// The OLLVM function passes requested by this configuration, in order.
+    private var ollvmPasses: [String] {
+        var passes: [String] = []
+        if obfuscation?.controlFlowFlattening == true {
+            passes += ["luros-split", "luros-fla"]
+        }
+        if obfuscation?.bogusControlFlow == true {
+            passes.append("luros-bcf")
+        }
+        if obfuscation?.instructionSubstitution == true {
+            passes.append("luros-sub")
+        }
+        if obfuscation?.indirectBranches == true {
+            passes.append("luros-ibr")
+        }
+        return passes
+    }
+
     /// Whether a module is written as IR first and rewritten afterwards.
     private var rewritesIR: Bool {
-        obfuscation?.stringEncryption == true || irControlFlow.isActive
+        obfuscation?.stringEncryption == true || !ollvmPasses.isEmpty
     }
 
     /// Flags for the compile that turns a rewritten module into an object:
     /// the IR pipeline would fold a substitution back into the plain
     /// operation, while code generation stays at the configuration's level.
     private var irRecompileFlags: [String] {
-        irControlFlow.isActive ? ["-Xclang", "-disable-llvm-passes"] : []
+        !ollvmPasses.isEmpty ? ["-Xclang", "-disable-llvm-passes"] : []
     }
 
-    /// What the IR stage changed, in the words of the build log.
-    private func irSummary(_ report: ObfuscationSupport.IRObfuscationReport) -> String {
+    /// Runs the bundled `ollvm-opt` (when present and requested) followed by
+    /// string encryption (and the built-in IR control-flow fallback when
+    /// `ollvm-opt` is absent), returning a concise summary for the build log.
+    private func rewriteIRFile(_ irFile: String) throws -> String {
+        let passes = ollvmPasses
+        var usedOLLVM = false
+        if !passes.isEmpty, let opt = bundledOLLVMOpt {
+            let outFile = irFile + ".ollvm.ll"
+            let pipeline = "function(" + passes.joined(separator: ",") + ")"
+            try execute(opt, ["-S", "-passes=\(pipeline)", irFile, "-o", outFile], label: "ollvm-opt")
+            try FileManager.default.removeItem(atPath: irFile)
+            try FileManager.default.moveItem(atPath: outFile, toPath: irFile)
+            usedOLLVM = true
+        }
+        let fallbackOptions = usedOLLVM ? ObfuscationSupport.IRControlFlowOptions.none : irControlFlow
+        let report: ObfuscationSupport.IRObfuscationReport
+        if obfuscation?.stringEncryption == true {
+            report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: fallbackOptions)
+        } else if fallbackOptions.isActive {
+            let text = try String(contentsOfFile: irFile, encoding: .utf8)
+            let control = ObfuscationSupport.obfuscateIR(in: text, options: fallbackOptions)
+            if control.opaqueBranches > 0 || control.substitutions > 0 {
+                try Data(control.text.utf8).write(to: URL(fileURLWithPath: irFile), options: .atomic)
+            }
+            report = ObfuscationSupport.IRObfuscationReport(
+                text: control.text,
+                strings: 0,
+                opaqueBranches: control.opaqueBranches,
+                substitutions: control.substitutions
+            )
+        } else {
+            report = ObfuscationSupport.IRObfuscationReport(text: "")
+        }
         var parts: [String] = []
+        if usedOLLVM {
+            parts.append("ollvm: " + passes.joined(separator: ","))
+        }
         if report.strings > 0 { parts.append("\(report.strings) IR string(s)") }
         if report.opaqueBranches > 0 { parts.append("\(report.opaqueBranches) opaque branch(es)") }
         if report.substitutions > 0 { parts.append("\(report.substitutions) substitution(s)") }
@@ -614,14 +687,14 @@ public final class BuildPipeline: @unchecked Sendable {
                 let started = Date()
                 try execute(tool("swiftc"), argv, label: "swiftc")
                 if rewritesIR {
-                    let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
+                    let summary = try rewriteIRFile(irFile)
                     let irLevel = ["0", "1", "2", "3", "s", "z"].contains(configuration.optimization) ? configuration.optimization : "2"
                     try execute(
                         tool("clang"),
                         targetFlags(arch) + ["-O\(irLevel)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
                         label: "clang"
                     )
-                    log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
+                    log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) (\(summary)) in \(seconds(started))")
                 } else {
                     log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) in \(seconds(started))")
                 }
@@ -669,6 +742,8 @@ public final class BuildPipeline: @unchecked Sendable {
                 .string("stringEncryption=\(obfuscation.stringEncryption == true)"),
                 .string("bogusControlFlow=\(obfuscation.bogusControlFlow == true)"),
                 .string("instructionSubstitution=\(obfuscation.instructionSubstitution == true)"),
+                .string("controlFlowFlattening=\(obfuscation.controlFlowFlattening == true)"),
+                .string("indirectBranches=\(obfuscation.indirectBranches == true)"),
                 .string("objcHeaderMap=\(obfuscation.objcHeaderMap ?? "")"),
                 .string("autoObjCRename=\(obfuscation.autoObjCRename == true)"),
                 .string("objcExclude=\((obfuscation.objcExclude ?? []).joined(separator: ","))"),
@@ -689,6 +764,8 @@ public final class BuildPipeline: @unchecked Sendable {
             || obfuscation.autoObjCRename == true
             || obfuscation.bogusControlFlow == true
             || obfuscation.instructionSubstitution == true
+            || obfuscation.controlFlowFlattening == true
+            || obfuscation.indirectBranches == true
     }
 
     /// What Swift's C++ importer is given: the standard, the headers it
@@ -964,14 +1041,14 @@ public final class BuildPipeline: @unchecked Sendable {
                     let started = Date()
                     try execute(tool("swiftc"), argv, label: "swiftc")
                     if rewritesIR {
-                        let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
+                        let summary = try rewriteIRFile(irFile)
                         let irLevel = ["0", "1", "2", "3", "s", "z"].contains(configuration.optimization) ? configuration.optimization : "2"
                         try execute(
                             tool("clang"),
                             targetFlags(arch) + ["-O\(irLevel)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
                             label: "clang"
                         )
-                        log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
+                        log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) (\(summary)) in \(seconds(started))")
                     } else {
                         log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) in \(seconds(started))")
                     }
@@ -1084,13 +1161,13 @@ public final class BuildPipeline: @unchecked Sendable {
                     let started = Date()
                     try execute(tool("clang"), argv, label: "clang")
                     if rewritesIR {
-                        let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
+                        let summary = try rewriteIRFile(irFile)
                         try execute(
                             tool("clang"),
                             targetFlags(arch) + ["-O\(configuration.optimization)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
                             label: "clang"
                         )
-                        log("clang \(source.path): \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
+                        log("clang \(source.path): \(arch.rawValue) (\(summary)) in \(seconds(started))")
                     } else {
                         log("clang \(source.path): \(arch.rawValue) in \(seconds(started))")
                     }

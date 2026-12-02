@@ -423,7 +423,8 @@ public struct ProjectConfigureObfuscationRequest: OperationRequest {
     /// Single options the Distribute page's option list moves, by the name
     /// they have in `obfuscation`: `deadStrip`, `hideInlines`,
     /// `swiftReflection`, `stripAll`, `cxxObfusheader`, `stringEncryption`,
-    /// `bogusControlFlow`, `instructionSubstitution`, `autoObjCRename`.
+    /// `bogusControlFlow`, `instructionSubstitution`, `controlFlowFlattening`,
+    /// `indirectBranches`, `autoObjCRename`.
     /// True writes the option, false takes it out, and nothing else moves.
     public var members: [String: Bool]?
 

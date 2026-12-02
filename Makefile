@@ -633,7 +633,7 @@ _package:
 		echo "error: Luros.app is linked against the iOS $${sdk:-unknown} SDK, older than $(IOS_SDK_TIER); build it again with Xcode $(IOS_SDK_TIER) or later" >&2; \
 		exit 65; \
 	fi
-	LUROS_AGENT_TOOLS="$(PACKAGES_DIR)" CONFIGURATION="$(CONFIGURATION)" "$(DEB_PACKAGER)" \
+	LUROS_AGENT_TOOLS="$(PACKAGES_DIR)" LUROS_OLLVM_OPT="$(LUROS_OLLVM_OPT)" CONFIGURATION="$(CONFIGURATION)" "$(DEB_PACKAGER)" \
 		"$(APP_BUNDLE)" \
 		"$(DAEMON_BINARY)" \
 		"$(CONTROL_TEMPLATE)" \
