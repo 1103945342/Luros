@@ -334,9 +334,6 @@ final class ChatController: UIViewController {
         }
         addWelcome()
 
-        latestMessageButton.configuration = Self.latestButtonConfiguration(
-            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled,
-        )
         latestMessageButton.accessibilityLabel = String(localized: "Scroll to latest message")
         latestMessageButton.isHidden = true
         latestMessageButton.alpha = 0

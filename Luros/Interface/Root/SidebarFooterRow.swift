@@ -104,7 +104,7 @@ final class SidebarFooterRow: UIView {
         let highContrast = traitCollection.accessibilityContrast == .high
         surface.backgroundColor = reduceTransparency ? .secondarySystemGroupedBackground : .secondarySystemFill
         surface.layer.borderWidth = (reduceTransparency || highContrast)
-            ? 1 / max(1, traitCollection.displayScale)
+            ? Hairline.length(for: self)
             : 0
         surface.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
     }

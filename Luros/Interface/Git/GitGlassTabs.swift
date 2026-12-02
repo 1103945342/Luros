@@ -59,7 +59,7 @@ final class GitGlassTabs: UIView {
     @objc private dynamic func applySurfaceAppearance() {
         let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         let highContrast = traitCollection.accessibilityContrast == .high
-        let pixel = 1 / max(1, traitCollection.displayScale)
+        let pixel = Hairline.length(for: self)
         if reduceTransparency {
             glass.effect = nil
             glass.backgroundColor = .secondarySystemGroupedBackground

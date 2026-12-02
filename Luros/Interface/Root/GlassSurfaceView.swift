@@ -68,13 +68,6 @@ final class GlassSurfaceView: UIView {
             ) { [weak self] _ in
                 self?.applyAccessibilityAppearance()
             },
-            NotificationCenter.default.addObserver(
-                forName: UIAccessibility.reduceMotionStatusDidChangeNotification,
-                object: nil,
-                queue: .main,
-            ) { [weak self] _ in
-                self?.applyAccessibilityAppearance()
-            },
         ]
         applyAccessibilityAppearance()
     }
@@ -98,7 +91,7 @@ final class GlassSurfaceView: UIView {
     @objc private dynamic func applyAccessibilityAppearance() {
         let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         let highContrast = traitCollection.accessibilityContrast == .high
-        let pixel = 1 / max(1, traitCollection.displayScale)
+        let pixel = Hairline.length(for: self)
 
         opaqueFallback.isHidden = !reduceTransparency
         if reduceTransparency {
@@ -124,6 +117,7 @@ private final class GlassHost: UIView {
     @objc dynamic var radius: CGFloat = 0
     private var backdropLayer: CALayer?
     private let metalHost = MetalHost()
+    private let renderCache = GlassRenderer.SurfaceCache()
     private var link: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
 
@@ -237,7 +231,8 @@ private final class GlassHost: UIView {
                 scale: scale,
                 dark: traitCollection.userInterfaceStyle == .dark
             ),
-            into: metal
+            into: metal,
+            cache: renderCache
         )
     }
 

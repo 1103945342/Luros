@@ -43,11 +43,10 @@ struct ChatsWidgetView: View {
     let snapshot: ChatWidgetSnapshot
 
     var body: some View {
-        let theme = WidgetTheme(colorScheme)
         // Tinted home screens and lock screen accessories draw the widget in
         // the system's own tone: a hand-picked ink turns into however dark it
         // happens to be, so the content asks the system instead.
-        let tinted = renderingMode != .fullColor
+        let theme = WidgetTheme(colorScheme, tinted: renderingMode != .fullColor)
         Group {
             switch family {
             case .systemSmall:
@@ -56,7 +55,7 @@ struct ChatsWidgetView: View {
                 MediumChatsView(snapshot: snapshot, theme: theme)
             }
         }
-        .foregroundStyle(tinted ? Color.primary : theme.ink)
+        .foregroundStyle(theme.ink)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .widgetGround(theme.ground)
     }
