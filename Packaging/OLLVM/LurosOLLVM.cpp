@@ -255,7 +255,7 @@ struct LurosFlattenPass : public PassInfoMixin<LurosFlattenPass> {
       return PreservedAnalyses::all();
 
     LLVMContext &Ctx = F.getContext();
-    Type *I32 = Type::getInt32Ty(Ctx);
+    IntegerType *I32 = Type::getInt32Ty(Ctx);
     auto RNG = makeRNG();
 
     // Assign a unique random state ID to each flattened block.
