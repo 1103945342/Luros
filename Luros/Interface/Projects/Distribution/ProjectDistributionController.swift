@@ -52,8 +52,6 @@ final class ProjectDistributionController: TableController {
     /// Whether each configuration asks for obfuscation, by configuration name,
     /// read from the manifest with the rest of the project.
     @objc private dynamic var obfuscationEnabled: [String: Bool] = [:]
-    /// While the switch is being written to the manifest.
-    @objc private dynamic var settingObfuscation = false
     /// Whether the description builds one app as an `.ipa`; read with the
     /// manifest, so the page offers no target for one.
     private var isIPA = false
@@ -170,7 +168,10 @@ final class ProjectDistributionController: TableController {
             selectedConfiguration = configuration
             updateRows()
         case let .obfuscation(configuration):
-            toggleObfuscation(configuration)
+            navigationController?.pushViewController(
+                ProjectObfuscationController(projectName: projectName, configuration: configuration),
+                animated: true,
+            )
         case .prepare:
             prepare()
         default:
@@ -317,7 +318,6 @@ final class ProjectDistributionController: TableController {
                 secondaryText: obfuscationState,
                 spokenValue: obfuscationState,
                 selected: obfuscationOn,
-                enabled: !settingObfuscation,
             ))
         }
         var sections: [(Section, [RowContent])] = [(.project, projectRows)]
@@ -516,40 +516,6 @@ final class ProjectDistributionController: TableController {
         )
     }
 
-    /// Writes the obfuscation switch for the configuration this page builds,
-    /// then checks the project again: the build description's digest moved
-    /// with it, which the page shows as it shows any other change.
-    private func toggleObfuscation(_ configuration: BuildConfiguration) {
-        guard !settingObfuscation else { return }
-        let wanted = !(obfuscationEnabled[configuration.rawValue] ?? false)
-        settingObfuscation = true
-        updateRows()
-        Task { [weak self] in
-            guard let self else { return }
-            defer {
-                settingObfuscation = false
-                updateRows()
-            }
-            do {
-                let projectID = try await DistributionProject.id(named: projectName)
-                let response = try await LurosService.app.projectConfigureObfuscation(.init(
-                    projectID: projectID,
-                    configuration: configuration,
-                    enabled: wanted,
-                ))
-                obfuscationEnabled[configuration.rawValue] = response.enabled
-                refreshCheck()
-            } catch is CancellationError {
-                return
-            } catch {
-                presentNotice(
-                    title: "Unable to Change Obfuscation",
-                    message: error.readableMessage,
-                )
-            }
-        }
-    }
-
     @objc private dynamic func prepare() {
         guard !checking, let onPrepare else { return }
         let prompt = if method == .script {
@@ -590,7 +556,18 @@ enum DistributionProject {
         var isIPA: Bool
         /// Per configuration, whether its `obfuscation` asks for anything.
         var obfuscation: [String: Bool]
+        /// Per configuration, each option's state by the name it has in
+        /// `obfuscation`: `swiftReflection` is on when it names anything but
+        /// `full`, every other option is on when it is true.
+        var obfuscationMembers: [String: [String: Bool]]
     }
+
+    /// The options the obfuscation page lists, by their name in `obfuscation`.
+    static let obfuscationOptionNames = [
+        "stringEncryption", "bogusControlFlow", "instructionSubstitution",
+        "autoObjCRename", "deadStrip", "stripAll", "hideInlines",
+        "cxxObfusheader", "swiftReflection",
+    ]
 
     static func resolve(named name: String) async throws -> Manifest {
         try await Task.detached { () throws -> Manifest in
@@ -614,27 +591,26 @@ enum DistributionProject {
                 package = (packageID, version)
             }
             var obfuscation: [String: Bool] = [:]
+            var obfuscationMembers: [String: [String: Bool]] = [:]
             for (name, config): (String, BuildConfiguration) in [("Debug", .debug), ("Release", .release)] {
-                if case let .object(members)? = value["configurations"]?[name]?["obfuscation"] {
-                    let reflection = members["swiftReflection"]?.stringValue
-                    let hasPlugin: (String) -> Bool = { key in
-                        if case let .array(items)? = members[key] {
-                            return !items.isEmpty
-                        }
-                        return false
-                    }
-                    let active = members["deadStrip"]?.boolValue == true
-                        || members["hideInlines"]?.boolValue == true
-                        || (reflection != nil && reflection != "full")
-                        || members["stripAll"]?.boolValue == true
-                        || members["cxxObfusheader"]?.boolValue == true
-                        || members["stringEncryption"]?.boolValue == true
-                        || members["objcHeaderMap"]?.stringValue != nil
-                        || members["autoObjCRename"]?.boolValue == true
-                        || hasPlugin("clangPassPlugins")
-                        || hasPlugin("swiftPassPlugins")
-                    obfuscation[config.rawValue] = active
+                guard case let .object(members)? = value["configurations"]?[name]?["obfuscation"] else { continue }
+                var options: [String: Bool] = [:]
+                for option in obfuscationOptionNames {
+                    options[option] = option == "swiftReflection"
+                        ? ((members[option]?.stringValue).map { $0 != "full" } ?? false)
+                        : members[option]?.boolValue == true
                 }
+                obfuscationMembers[config.rawValue] = options
+                let hasPlugin: (String) -> Bool = { key in
+                    if case let .array(items)? = members[key] {
+                        return !items.isEmpty
+                    }
+                    return false
+                }
+                obfuscation[config.rawValue] = options.values.contains(true)
+                    || members["objcHeaderMap"]?.stringValue != nil
+                    || hasPlugin("clangPassPlugins")
+                    || hasPlugin("swiftPassPlugins")
             }
             return Manifest(
                 id: id,
@@ -643,6 +619,7 @@ enum DistributionProject {
                 // the description's own format; absent means a .deb
                 isIPA: value["package"]?["format"]?.stringValue == BuildArtifact.ipaFormat,
                 obfuscation: obfuscation,
+                obfuscationMembers: obfuscationMembers,
             )
         }.value
     }

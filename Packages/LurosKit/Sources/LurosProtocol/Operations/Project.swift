@@ -414,16 +414,29 @@ public struct ProjectConfigureObfuscationRequest: OperationRequest {
     public static let operation = AppOperation.projectConfigureObfuscation
     public var projectID: String
     public var configuration: BuildConfiguration
-    /// The quick switch the Distribute page shows: the preset members of
+    /// The quick switch: the preset members of
     /// `configurations.<configuration>.obfuscation` are written when it is
     /// on and removed when it is off. The advanced members — a symbol map,
-    /// exclusions, pass plugins — are left as they are.
-    public var enabled: Bool
+    /// exclusions, pass plugins — are left as they are. Nil leaves the
+    /// preset alone, for a request that only moves single options.
+    public var enabled: Bool?
+    /// Single options the Distribute page's option list moves, by the name
+    /// they have in `obfuscation`: `deadStrip`, `hideInlines`,
+    /// `swiftReflection`, `stripAll`, `cxxObfusheader`, `stringEncryption`,
+    /// `bogusControlFlow`, `instructionSubstitution`, `autoObjCRename`.
+    /// True writes the option, false takes it out, and nothing else moves.
+    public var members: [String: Bool]?
 
-    public init(projectID: String, configuration: BuildConfiguration, enabled: Bool) {
+    public init(
+        projectID: String,
+        configuration: BuildConfiguration,
+        enabled: Bool? = nil,
+        members: [String: Bool]? = nil,
+    ) {
         self.projectID = projectID
         self.configuration = configuration
         self.enabled = enabled
+        self.members = members
     }
 }
 

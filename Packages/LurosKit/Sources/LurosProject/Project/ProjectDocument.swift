@@ -130,6 +130,12 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
         public var stripAll: Bool?
         public var cxxObfusheader: Bool?
         public var stringEncryption: Bool?
+        /// Opaque branches at the LLVM IR level: a `volatile` predicate before
+        /// an unconditional branch, both arms leading where the block went.
+        public var bogusControlFlow: Bool?
+        /// Equivalent mixed boolean-arithmetic forms for integer `add`, `sub`,
+        /// `xor`, `or`, `and` and multiplies by a constant, at the IR level.
+        public var instructionSubstitution: Bool?
         public var objcHeaderMap: String?
         public var autoObjCRename: Bool?
         public var objcExclude: [String]?
@@ -143,6 +149,8 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
             stripAll: Bool? = nil,
             cxxObfusheader: Bool? = nil,
             stringEncryption: Bool? = nil,
+            bogusControlFlow: Bool? = nil,
+            instructionSubstitution: Bool? = nil,
             objcHeaderMap: String? = nil,
             autoObjCRename: Bool? = nil,
             objcExclude: [String]? = nil,
@@ -155,6 +163,8 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
             self.stripAll = stripAll
             self.cxxObfusheader = cxxObfusheader
             self.stringEncryption = stringEncryption
+            self.bogusControlFlow = bogusControlFlow
+            self.instructionSubstitution = instructionSubstitution
             self.objcHeaderMap = objcHeaderMap
             self.autoObjCRename = autoObjCRename
             self.objcExclude = objcExclude
@@ -169,6 +179,8 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
                 || stripAll == true
                 || cxxObfusheader == true
                 || stringEncryption == true
+                || bogusControlFlow == true
+                || instructionSubstitution == true
                 || objcHeaderMap != nil
                 || autoObjCRename == true
                 || !(clangPassPlugins ?? []).isEmpty

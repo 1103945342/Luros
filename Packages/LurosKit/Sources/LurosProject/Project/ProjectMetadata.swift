@@ -67,7 +67,15 @@ public enum ProjectMetadata {
     /// on C++ / C++ interop; `swiftReflection: "none"` on Swift), so a
     /// hand-written symbol map, exclusions or pass plugins survive it.
     private static let obfuscationPresetMembers = [
-        "deadStrip", "hideInlines", "swiftReflection", "stripAll", "cxxObfusheader", "stringEncryption", "autoObjCRename",
+        "deadStrip", "hideInlines", "swiftReflection", "stripAll", "cxxObfusheader",
+        "stringEncryption", "bogusControlFlow", "instructionSubstitution", "autoObjCRename",
+    ]
+
+    /// The members the options page writes one at a time: true turns one on,
+    /// false takes it out, and nothing else in the object moves.
+    private static let obfuscationToggleMembers: Set<String> = [
+        "deadStrip", "hideInlines", "swiftReflection", "stripAll", "cxxObfusheader",
+        "stringEncryption", "bogusControlFlow", "instructionSubstitution", "autoObjCRename",
     ]
 
     public static func obfuscation(
@@ -99,29 +107,48 @@ public enum ProjectMetadata {
         }
         let parsedProject = try? ProjectDocument(document: .object(document))
         var obfuscation = configuration["obfuscation"]?.objectValue ?? JSONObject()
-        if request.enabled {
-            for member in obfuscationPresetMembers {
-                obfuscation[member] = nil
+        guard request.enabled != nil || request.members != nil else {
+            throw LurosError(.badRequest, "The obfuscation change names nothing to write.")
+        }
+        if let enabled = request.enabled {
+            if enabled {
+                for member in obfuscationPresetMembers {
+                    obfuscation[member] = nil
+                }
+                let capabilities = obfuscationCapabilities(for: parsedProject, root: URL(fileURLWithPath: root))
+                obfuscation["deadStrip"] = .bool(true)
+                obfuscation["stringEncryption"] = .bool(true)
+                obfuscation["bogusControlFlow"] = .bool(true)
+                obfuscation["instructionSubstitution"] = .bool(true)
+                if capabilities.hasAppOrExecutable {
+                    obfuscation["stripAll"] = .bool(true)
+                }
+                if capabilities.usesObjC {
+                    obfuscation["autoObjCRename"] = .bool(true)
+                }
+                if capabilities.usesCXX {
+                    obfuscation["hideInlines"] = .bool(true)
+                    obfuscation["cxxObfusheader"] = .bool(true)
+                }
+                if capabilities.usesSwift {
+                    obfuscation["swiftReflection"] = .string("none")
+                }
+            } else {
+                for member in obfuscationPresetMembers {
+                    obfuscation[member] = nil
+                }
             }
-            let capabilities = obfuscationCapabilities(for: parsedProject, root: URL(fileURLWithPath: root))
-            obfuscation["deadStrip"] = .bool(true)
-            obfuscation["stringEncryption"] = .bool(true)
-            if capabilities.hasAppOrExecutable {
-                obfuscation["stripAll"] = .bool(true)
-            }
-            if capabilities.usesObjC {
-                obfuscation["autoObjCRename"] = .bool(true)
-            }
-            if capabilities.usesCXX {
-                obfuscation["hideInlines"] = .bool(true)
-                obfuscation["cxxObfusheader"] = .bool(true)
-            }
-            if capabilities.usesSwift {
-                obfuscation["swiftReflection"] = .string("none")
-            }
-        } else {
-            for member in obfuscationPresetMembers {
-                obfuscation[member] = nil
+        }
+        if let members = request.members {
+            for (member, wanted) in members.sorted(by: { $0.key < $1.key }) {
+                guard obfuscationToggleMembers.contains(member) else {
+                    throw LurosError(.badRequest, "There is no obfuscation option named \(member).")
+                }
+                if wanted {
+                    obfuscation[member] = member == "swiftReflection" ? .string("none") : .bool(true)
+                } else {
+                    obfuscation[member] = nil
+                }
             }
         }
         configuration["obfuscation"] = obfuscation.isEmpty ? nil : .object(obfuscation)

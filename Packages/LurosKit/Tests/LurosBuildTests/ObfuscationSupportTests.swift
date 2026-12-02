@@ -325,4 +325,128 @@ final class ObfuscationSupportTests: XCTestCase {
         XCTAssertFalse(rewritten.contains("speculatable"), rewritten)
         XCTAssertFalse(rewritten.contains("nosync"), rewritten)
     }
+
+    // MARK: - IR control-flow obfuscation
+
+    /// A function with a join block whose `phi` has one entry per edge: every
+    /// opaque branch added in front of `br label %join` has to add its own.
+    private static let controlFlowIR = """
+    define i32 @f(i1 %c, i32 %a, i32 %b) {
+    entry:
+      br i1 %c, label %left, label %right
+    left:
+      %sum = add i32 %a, %b
+      br label %join
+    right:
+      %diff = sub i32 %a, %b
+      br label %join
+    join:
+      %p = phi i32 [ %sum, %left ], [ %diff, %right ]
+      %x = xor i32 %p, 7
+      ret i32 %x
+    }
+    """
+
+    private func controlFlowKey(_ seed: Int) -> (Int) -> [UInt8] {
+        { count in Array(repeating: UInt8(truncatingIfNeeded: seed &* 37 &+ 11), count: count) }
+    }
+
+    func testControlFlowStageIsReproducibleForOneKey() throws {
+        let options = ObfuscationSupport.IRControlFlowOptions(
+            bogusControlFlow: true,
+            instructionSubstitution: true
+        )
+        let first = try ObfuscationSupport.rewriteIRStage(in: Self.controlFlowIR, randomBytes: key, options: options)
+        let second = try ObfuscationSupport.rewriteIRStage(in: Self.controlFlowIR, randomBytes: key, options: options)
+        XCTAssertEqual(first.text, second.text)
+    }
+
+    func testOpaqueBranchAddsOnePhiEntryPerEdge() throws {
+        let options = ObfuscationSupport.IRControlFlowOptions(bogusControlFlow: true)
+        var sawBranch = false
+        for seed in 1 ... 12 {
+            let report = try ObfuscationSupport.rewriteIRStage(
+                in: Self.controlFlowIR,
+                randomBytes: controlFlowKey(seed),
+                options: options
+            )
+            XCTAssertEqual(report.substitutions, 0)
+            guard report.opaqueBranches > 0 else { continue }
+            sawBranch = true
+            XCTAssertTrue(report.text.contains("@__luros_obf_opaque = private global"), report.text)
+            let phi = report.text.split(separator: "\n").first { $0.contains("= phi i32") }.map(String.init)
+            XCTAssertNotNil(phi, report.text)
+            for line in report.text.split(separator: "\n") where line.hasSuffix(":") && line.contains("luros.obf.") {
+                let label = String(line.dropLast())
+                XCTAssertTrue(phi?.contains("%\(label)") == true, report.text)
+            }
+            XCTAssertEqual(
+                report.text.filter { $0 == "{" }.count,
+                report.text.filter { $0 == "}" }.count,
+                report.text
+            )
+        }
+        XCTAssertTrue(sawBranch)
+    }
+
+    func testInstructionSubstitutionRewritesIntegerArithmetic() throws {
+        let options = ObfuscationSupport.IRControlFlowOptions(instructionSubstitution: true)
+        var sawSubstitution = false
+        for seed in 1 ... 12 {
+            let report = try ObfuscationSupport.rewriteIRStage(
+                in: Self.controlFlowIR,
+                randomBytes: controlFlowKey(seed),
+                options: options
+            )
+            XCTAssertEqual(report.opaqueBranches, 0)
+            guard report.substitutions > 0 else { continue }
+            sawSubstitution = true
+            XCTAssertTrue(report.text.contains("%luros."), report.text)
+            // the result keeps its name, and the phi is not touched
+            XCTAssertTrue(report.text.contains("= phi i32"), report.text)
+            XCTAssertEqual(
+                report.text.filter { $0 == "{" }.count,
+                report.text.filter { $0 == "}" }.count,
+                report.text
+            )
+        }
+        XCTAssertTrue(sawSubstitution)
+    }
+
+    func testFunctionsWithExceptionHandlingAreLeftAlone() throws {
+        let ir = """
+        declare void @g()
+        define void @f() personality ptr null {
+        entry:
+          invoke void @g() to label %ok unwind label %bad
+        ok:
+          br label %done
+        bad:
+          %lp = landingpad { ptr, i32 } cleanup
+          br label %done
+        done:
+          ret void
+        }
+        """
+        let options = ObfuscationSupport.IRControlFlowOptions(
+            bogusControlFlow: true,
+            instructionSubstitution: true
+        )
+        for seed in 1 ... 6 {
+            let report = try ObfuscationSupport.rewriteIRStage(
+                in: ir,
+                randomBytes: controlFlowKey(seed),
+                options: options
+            )
+            XCTAssertEqual(report.text, ir)
+            XCTAssertEqual(report.opaqueBranches, 0)
+            XCTAssertEqual(report.substitutions, 0)
+        }
+    }
+
+    func testNoControlFlowOptionLeavesTheModuleAsItWas() throws {
+        let report = try ObfuscationSupport.rewriteIRStage(in: Self.controlFlowIR, randomBytes: key)
+        XCTAssertEqual(report.text, Self.controlFlowIR)
+        XCTAssertFalse(report.changed)
+    }
 }

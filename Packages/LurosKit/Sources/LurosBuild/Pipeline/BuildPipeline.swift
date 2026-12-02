@@ -56,6 +56,35 @@ public final class BuildPipeline: @unchecked Sendable {
         configuration.obfuscation
     }
 
+    /// The configuration's IR-level control-flow obfuscation.
+    private var irControlFlow: ObfuscationSupport.IRControlFlowOptions {
+        ObfuscationSupport.IRControlFlowOptions(
+            bogusControlFlow: obfuscation?.bogusControlFlow == true,
+            instructionSubstitution: obfuscation?.instructionSubstitution == true
+        )
+    }
+
+    /// Whether a module is written as IR first and rewritten afterwards.
+    private var rewritesIR: Bool {
+        obfuscation?.stringEncryption == true || irControlFlow.isActive
+    }
+
+    /// Flags for the compile that turns a rewritten module into an object:
+    /// the IR pipeline would fold a substitution back into the plain
+    /// operation, while code generation stays at the configuration's level.
+    private var irRecompileFlags: [String] {
+        irControlFlow.isActive ? ["-Xclang", "-disable-llvm-passes"] : []
+    }
+
+    /// What the IR stage changed, in the words of the build log.
+    private func irSummary(_ report: ObfuscationSupport.IRObfuscationReport) -> String {
+        var parts: [String] = []
+        if report.strings > 0 { parts.append("\(report.strings) IR string(s)") }
+        if report.opaqueBranches > 0 { parts.append("\(report.opaqueBranches) opaque branch(es)") }
+        if report.substitutions > 0 { parts.append("\(report.substitutions) substitution(s)") }
+        return parts.isEmpty ? "IR unchanged" : parts.joined(separator: ", ")
+    }
+
     private var architectures: [Architecture] {
         project.architectures[inputs.bootstrap] ?? []
     }
@@ -529,10 +558,10 @@ public final class BuildPipeline: @unchecked Sendable {
             let object = directory + "/\(module.name).o"
             let irFile = directory + "/\(module.name).ll"
             let moduleFile = directory + "/\(module.name).swiftmodule"
-            let encryptsIR = obfuscation?.stringEncryption == true
+
             var argv = [
                 "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo",
-                encryptsIR ? "-emit-ir" : "-c", "-parse-as-library",
+                rewritesIR ? "-emit-ir" : "-c", "-parse-as-library",
                 "-module-name", module.name,
             ] + swiftToolFlags
             argv.append(configuration.optimization == "0" ? "-Onone" : "-O")
@@ -563,7 +592,7 @@ public final class BuildPipeline: @unchecked Sendable {
                 argv += ["-debug-prefix-map", "\(work.path)=."]
             }
             argv += staged.paths
-            argv += ["-o", encryptsIR ? irFile : object]
+            argv += ["-o", rewritesIR ? irFile : object]
 
             let unit = BuildCache.Unit(kind: .swiftModule, name: module.name, arch: arch.rawValue)
             let outputs = [
@@ -578,21 +607,21 @@ public final class BuildPipeline: @unchecked Sendable {
                 dependencies: keys
             )
             let key = cache.key(unit, members)
-            let canReuseModule = !staged.encrypted && !encryptsIR
+            let canReuseModule = !staged.encrypted && !rewritesIR
             if canReuseModule, cache.restore(unit, key: key, outputs: outputs) {
                 log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) — reused")
             } else {
                 let started = Date()
                 try execute(tool("swiftc"), argv, label: "swiftc")
-                if encryptsIR {
-                    let count = try ObfuscationSupport.rewriteLLVMIR(at: irFile)
+                if rewritesIR {
+                    let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
                     let irLevel = ["0", "1", "2", "3", "s", "z"].contains(configuration.optimization) ? configuration.optimization : "2"
                     try execute(
                         tool("clang"),
-                        targetFlags(arch) + ["-O\(irLevel)", "-Wno-override-module", "-c", irFile, "-o", object],
+                        targetFlags(arch) + ["-O\(irLevel)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
                         label: "clang"
                     )
-                    log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) (\(count) IR string(s)) in \(seconds(started))")
+                    log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
                 } else {
                     log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) in \(seconds(started))")
                 }
@@ -638,6 +667,8 @@ public final class BuildPipeline: @unchecked Sendable {
                 .string("stripAll=\(obfuscation.stripAll == true)"),
                 .string("cxxObfusheader=\(obfuscation.cxxObfusheader == true)"),
                 .string("stringEncryption=\(obfuscation.stringEncryption == true)"),
+                .string("bogusControlFlow=\(obfuscation.bogusControlFlow == true)"),
+                .string("instructionSubstitution=\(obfuscation.instructionSubstitution == true)"),
                 .string("objcHeaderMap=\(obfuscation.objcHeaderMap ?? "")"),
                 .string("autoObjCRename=\(obfuscation.autoObjCRename == true)"),
                 .string("objcExclude=\((obfuscation.objcExclude ?? []).joined(separator: ","))"),
@@ -649,12 +680,15 @@ public final class BuildPipeline: @unchecked Sendable {
     }
 
     /// Obfuscation that draws fresh randomness on every build
-    /// (`stringEncryption`, `autoObjCRename`) cannot be reused from the
-    /// compile cache: the key would be the same while the bytes it stands
-    /// for differ.
+    /// (`stringEncryption`, `autoObjCRename`, the IR control flow) cannot be
+    /// reused from the compile cache: the key would be the same while the
+    /// bytes it stands for differ.
     private var obfuscationRandomizes: Bool {
         guard let obfuscation else { return false }
-        return obfuscation.stringEncryption == true || obfuscation.autoObjCRename == true
+        return obfuscation.stringEncryption == true
+            || obfuscation.autoObjCRename == true
+            || obfuscation.bogusControlFlow == true
+            || obfuscation.instructionSubstitution == true
     }
 
     /// What Swift's C++ importer is given: the standard, the headers it
@@ -856,7 +890,6 @@ public final class BuildPipeline: @unchecked Sendable {
             try makeDirectory(directory)
             var list: [String] = []
             var productSwiftHeader: String?
-            let encryptsIR = obfuscation?.stringEncryption == true
             // Swift emits its Objective-C interface before native compilation,
             // so .m/.mm may import <ProductName-Swift.h> without a script step.
             if plan.usesSwift {
@@ -867,7 +900,7 @@ public final class BuildPipeline: @unchecked Sendable {
                 productSwiftHeader = swiftHeader
                 var argv = [
                     "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo",
-                    encryptsIR ? "-emit-ir" : "-c", "-module-name", product.name,
+                    rewritesIR ? "-emit-ir" : "-c", "-module-name", product.name,
                 ] + swiftToolFlags
                 if plan.parsesSwiftAsLibrary(type: product.type) {
                     argv.append("-parse-as-library")
@@ -906,7 +939,7 @@ public final class BuildPipeline: @unchecked Sendable {
                     argv += ["-debug-prefix-map", "\(work.path)=."]
                 }
                 argv += stagedSwift.paths
-                argv += ["-o", encryptsIR ? irFile : object]
+                argv += ["-o", rewritesIR ? irFile : object]
 
                 let unit = BuildCache.Unit(kind: .swiftProduct, name: product.id, arch: arch.rawValue)
                 var outputs = [BuildCache.Output(name: "\(product.name).o", destination: object)]
@@ -924,21 +957,21 @@ public final class BuildPipeline: @unchecked Sendable {
                     flags: flags
                 )
                 let key = cache.key(unit, members)
-                let canReuseSwift = !stagedSwift.encrypted && !encryptsIR
+                let canReuseSwift = !stagedSwift.encrypted && !rewritesIR
                 if canReuseSwift, cache.restore(unit, key: key, outputs: outputs) {
                     log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) — reused")
                 } else {
                     let started = Date()
                     try execute(tool("swiftc"), argv, label: "swiftc")
-                    if encryptsIR {
-                        let count = try ObfuscationSupport.rewriteLLVMIR(at: irFile)
+                    if rewritesIR {
+                        let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
                         let irLevel = ["0", "1", "2", "3", "s", "z"].contains(configuration.optimization) ? configuration.optimization : "2"
                         try execute(
                             tool("clang"),
-                            targetFlags(arch) + ["-O\(irLevel)", "-Wno-override-module", "-c", irFile, "-o", object],
+                            targetFlags(arch) + ["-O\(irLevel)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
                             label: "clang"
                         )
-                        log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) (\(count) IR string(s)) in \(seconds(started))")
+                        log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
                     } else {
                         log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) in \(seconds(started))")
                     }
@@ -1009,7 +1042,7 @@ public final class BuildPipeline: @unchecked Sendable {
                     argv += ["-iquote", stagedRoot(for: product, arch: arch)]
                     argv += ["-ffile-prefix-map=\(work.path)=."]
                 }
-                if encryptsIR {
+                if rewritesIR {
                     argv += [
                         "-x", ProductSourcePlan.clangLanguage(source.language),
                         "-S", "-emit-llvm", stagedClang.path, "-o", irFile,
@@ -1050,14 +1083,14 @@ public final class BuildPipeline: @unchecked Sendable {
                 } else {
                     let started = Date()
                     try execute(tool("clang"), argv, label: "clang")
-                    if encryptsIR {
-                        let count = try ObfuscationSupport.rewriteLLVMIR(at: irFile)
+                    if rewritesIR {
+                        let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
                         try execute(
                             tool("clang"),
-                            targetFlags(arch) + ["-O\(configuration.optimization)", "-Wno-override-module", "-c", irFile, "-o", object],
+                            targetFlags(arch) + ["-O\(configuration.optimization)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
                             label: "clang"
                         )
-                        log("clang \(source.path): \(arch.rawValue) (\(count) IR string(s)) in \(seconds(started))")
+                        log("clang \(source.path): \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
                     } else {
                         log("clang \(source.path): \(arch.rawValue) in \(seconds(started))")
                     }

@@ -225,6 +225,8 @@ final class ObfuscationTests: XCTestCase {
         XCTAssertEqual(obfOn["deadStrip"]?.boolValue, true)
         XCTAssertEqual(obfOn["stripAll"]?.boolValue, true)
         XCTAssertEqual(obfOn["stringEncryption"]?.boolValue, true)
+        XCTAssertEqual(obfOn["bogusControlFlow"]?.boolValue, true, "the preset adds the IR control flow")
+        XCTAssertEqual(obfOn["instructionSubstitution"]?.boolValue, true)
         XCTAssertNil(obfOn["swiftReflection"], "pure C project omits swiftReflection")
         XCTAssertNil(obfOn["autoObjCRename"], "pure C project omits autoObjCRename")
         XCTAssertEqual(obfOn["objcHeaderMap"]?.stringValue, "Sources/Rename.h")
@@ -239,6 +241,8 @@ final class ObfuscationTests: XCTestCase {
         XCTAssertNil(obfOff["deadStrip"])
         XCTAssertNil(obfOff["stripAll"])
         XCTAssertNil(obfOff["stringEncryption"])
+        XCTAssertNil(obfOff["bogusControlFlow"])
+        XCTAssertNil(obfOff["instructionSubstitution"])
         XCTAssertEqual(obfOff["objcHeaderMap"]?.stringValue, "Sources/Rename.h")
         XCTAssertEqual(obfOff["objcExclude"]?.arrayValue?.first?.stringValue, "KeepMe")
     }
@@ -291,5 +295,74 @@ final class ObfuscationTests: XCTestCase {
         XCTAssertEqual(swiftObf["stringEncryption"]?.boolValue, true)
         XCTAssertEqual(swiftObf["swiftReflection"]?.stringValue, "none")
         XCTAssertNil(swiftObf["autoObjCRename"])
+    }
+
+    /// The options page moves one switch at a time: the member it names is
+    /// written or removed, and everything else stays as it was.
+    func testOptionListWritesOneMemberAtATime() throws {
+        let home = try scratchDirectory("luros-obf-members")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = DataFolder(home: home.path)
+        try FileManager.default.createDirectory(at: folder.root, withIntermediateDirectories: true)
+        let store = ProjectStore(dataFolder: folder)
+        let catalog = ExtensionCatalog(directory: Repository.extensions)
+        let created = try store.create(
+            templateID: "com.fluoxetine.luros.dev.cli/c",
+            name: "Switches",
+            values: [:],
+            catalog: catalog,
+            registry: sampleRegistry(),
+        )
+        let manifestURL = created.root.appendingPathComponent(ProjectStore.projectFileName)
+
+        func obfuscation() throws -> JSONDocument {
+            let document = try StrictJSON.parse(contentsOf: manifestURL)
+            return try XCTUnwrap(document["configurations"]?["Release"]?["obfuscation"])
+        }
+
+        let cursorOn = try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release, members: ["instructionSubstitution": true]),
+            in: folder,
+        )
+        XCTAssertTrue(cursorOn.enabled)
+        var obf = try obfuscation()
+        XCTAssertEqual(obf["instructionSubstitution"]?.boolValue, true)
+        XCTAssertNil(obf["stringEncryption"], "a single option writes nothing else")
+
+        _ = try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release, members: ["stringEncryption": true]),
+            in: folder,
+        )
+        obf = try obfuscation()
+        XCTAssertEqual(obf["stringEncryption"]?.boolValue, true)
+        XCTAssertEqual(obf["instructionSubstitution"]?.boolValue, true, "the first option survives")
+
+        let cursorOff = try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release, members: ["instructionSubstitution": false]),
+            in: folder,
+        )
+        XCTAssertTrue(cursorOff.enabled, "string encryption still asks for something")
+        obf = try obfuscation()
+        XCTAssertNil(obf["instructionSubstitution"])
+
+        _ = try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release, members: ["swiftReflection": true]),
+            in: folder,
+        )
+        XCTAssertEqual(try obfuscation()["swiftReflection"]?.stringValue, "none")
+        _ = try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release, members: ["swiftReflection": false]),
+            in: folder,
+        )
+        XCTAssertNil(try obfuscation()["swiftReflection"])
+
+        XCTAssertThrowsError(try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release, members: ["notAnOption": true]),
+            in: folder,
+        ))
+        XCTAssertThrowsError(try ProjectMetadata.obfuscation(
+            .init(projectID: created.projectID, configuration: .release),
+            in: folder,
+        ))
     }
 }

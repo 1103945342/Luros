@@ -114,6 +114,19 @@ extension BuiltInSkills {
           the build folder as `<product>-objc-map.json`; keep it with the dSYM
           so a crash report can be read. Like `stringEncryption` it disables
           compile reuse.
+        - `bogusControlFlow`: with no source edits, puts an opaque predicate
+          (a `volatile` load from a private global, so no optimiser can fold
+          it) in front of an unconditional branch of the project's LLVM IR, one
+          arm leading through a junk block into the same successor. Works for
+          C, Objective-C, C++, Objective-C++ and Swift; functions with
+          exception handling, coroutines or `musttail` are left alone.
+        - `instructionSubstitution`: rewrites integer `add`, `sub`, `xor`, `or`,
+          `and` and multiplies by a constant into equivalent mixed
+          boolean-arithmetic forms in the same IR stage. The rewritten module
+          is recompiled with the IR pipeline off
+          (`-Xclang -disable-llvm-passes`) so the identities are not folded
+          back; code generation stays at the configuration's optimisation.
+          Both options disable compile reuse, as their output is randomised.
         - `clangPassPlugins` / `swiftPassPlugins`: project-relative LLVM pass
           plugin files, given to `clang` as `-fpass-plugin=` and to Swift as
           `-load-pass-plugin=`. They are compiler plugins, never shipped inside

@@ -513,23 +513,51 @@ enum ObfuscationSupport {
 
     // MARK: - LLVM IR automatic string encryption
 
-    /// Rewrites an LLVM IR `.ll` file in place to encrypt private/internal
-    /// unnamed_addr constant string globals (across C, C++, ObjC, ObjC++, and Swift)
-    /// and decrypt them once at startup via a priority-101 `@llvm.global_ctors`
-    /// entry and synchronous function-entry guard.
-    @discardableResult
-    static func rewriteLLVMIR(
-        at path: String,
-        randomBytes: (Int) -> [UInt8] = defaultRandomBytes
-    ) throws -> Int {
-        let text = try String(contentsOfFile: path, encoding: .utf8)
-        let (rewritten, count) = try rewriteLLVMIR(in: text, randomBytes: randomBytes)
-        if count > 0 {
-            try Data(rewritten.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
-        }
-        return count
+    /// What the IR stage changed in one module, for the build log.
+    struct IRObfuscationReport {
+        var text: String
+        var strings = 0
+        var opaqueBranches = 0
+        var substitutions = 0
+
+        var changed: Bool { strings > 0 || opaqueBranches > 0 || substitutions > 0 }
     }
 
+    /// Rewrites an LLVM IR `.ll` file in place: string encryption first, then
+    /// the configuration's control-flow obfuscation.
+    static func rewriteLLVMIR(
+        at path: String,
+        randomBytes: (Int) -> [UInt8] = defaultRandomBytes,
+        options: IRControlFlowOptions = .none
+    ) throws -> IRObfuscationReport {
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        let report = try rewriteIRStage(in: text, randomBytes: randomBytes, options: options)
+        if report.changed {
+            try Data(report.text.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+        return report
+    }
+
+    /// String encryption followed by control-flow obfuscation, one module.
+    static func rewriteIRStage(
+        in text: String,
+        randomBytes: (Int) -> [UInt8] = defaultRandomBytes,
+        options: IRControlFlowOptions = .none
+    ) throws -> IRObfuscationReport {
+        let (encrypted, strings) = try rewriteLLVMIR(in: text, randomBytes: randomBytes)
+        let control = obfuscateIR(in: encrypted, options: options, randomBytes: randomBytes)
+        return IRObfuscationReport(
+            text: control.text,
+            strings: strings,
+            opaqueBranches: control.opaqueBranches,
+            substitutions: control.substitutions,
+        )
+    }
+
+    /// Encrypts private/internal `unnamed_addr` constant string globals
+    /// (across C, C++, ObjC, ObjC++, and Swift) and decrypts them once at
+    /// startup via a priority-101 `@llvm.global_ctors` entry and a
+    /// synchronous function-entry guard.
     static func rewriteLLVMIR(
         in text: String,
         randomBytes: (Int) -> [UInt8] = defaultRandomBytes

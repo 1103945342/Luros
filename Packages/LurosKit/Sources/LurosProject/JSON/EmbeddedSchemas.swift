@@ -342,6 +342,14 @@ enum EmbeddedSchemas {
           "description": "Encrypt string literals at LLVM IR level across C, Objective-C, C++, Objective-C++ and Swift with no source edits required, plus inline stack/TLS encryption for explicit LUROS_OBF_STR(\"...\") and LUROS_OBF_NSSTR(\"...\") calls.",
           "type": "boolean"
         },
+        "bogusControlFlow": {
+          "description": "With no source edits, put an opaque predicate from a volatile private global before an unconditional branch of the LLVM IR of C, Objective-C, C++, Objective-C++ and Swift, both arms leading where the block went.",
+          "type": "boolean"
+        },
+        "instructionSubstitution": {
+          "description": "With no source edits, rewrite integer add, sub, xor, or, and and multiplies by a constant in the project's LLVM IR as equivalent mixed boolean-arithmetic expressions. The rewritten IR is recompiled with the IR pipeline off, which leaves code generation at the configuration's own optimisation.",
+          "type": "boolean"
+        },
         "objcHeaderMap": {
           "description": "Project-relative header injected via -include for Objective-C and Objective-C++ files to rename internal symbols.",
           "$ref": "#/$defs/relativePath"
