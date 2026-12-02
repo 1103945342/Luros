@@ -91,22 +91,26 @@ extension BuiltInSkills {
           `std::string(OBF("x"))` or keep `static auto s = MAKEOBF("x")` alive
           for `(const char*)s`. Include it **last** in a file, because it
           redefines `if`/`else`/`for`/`while`/`switch`/`return`.
-        - `stringEncryption`: encrypts `LUROS_OBF_STR("…")` in C, Objective-C,
-          C++, Objective-C++ and Swift sources, and `LUROS_OBF_NSSTR("…")` in
-          Objective-C, at build time. The literal must be constant — no
-          concatenation, no \\(…) interpolation. The sources are rewritten in
-          the build's own folder; the project's files are never changed. With
-          the member off, `LUROS_OBF_STR("x")` compiles to `"x"`, so a project
-          can use the macros before turning protection on. The build cannot
-          reuse compiled objects when this is on: each build encrypts again.
+        - `stringEncryption`: automatically encrypts ordinary string literals
+          across C, Objective-C, C++, Objective-C++ and Swift at LLVM IR level
+          without requiring any code changes (skipping `os_log`, Objective-C
+          runtime tables and Swift reflection sections, and decrypting once via
+          a priority-101 constructor plus synchronous entry guard). Explicit
+          `LUROS_OBF_STR("…")` / `LUROS_OBF_NSSTR("…")` calls remain supported
+          for inline on-demand stack/TLS decryption of extra-sensitive secrets
+          (no concatenation or \\(…) interpolation). With `stringEncryption` off,
+          `LUROS_OBF_STR("x")` compiles to `"x"`.
         - `objcHeaderMap`: a project header injected with `-include` into every
           Objective-C and Objective-C++ file, to rename internal classes and
           selectors with `#define`s. Keep system classes, delegates,
           `tweakFilter.classes` and string literals used with KVC out of it.
-        - `autoObjCRename`: scans the product's Objective-C headers and sources
-          and writes a randomized `#define` map (classes, protocols and
-          distinctive selectors of eight characters or more), injected the same
-          way. `objcExclude` lists names it must keep. The mapping is written to
+        - `autoObjCRename`: scans project-implemented Objective-C classes,
+          protocols and distinctive selectors of eight characters or more and
+          writes a randomized `#define` map injected via `-include`, while
+          automatically protecting Apple SDK framework symbols, `Info.plist` /
+          resource plist classes, `tweakFilter.classes`, Swift bridging headers,
+          property names and unimplemented external `@interface` declarations.
+          `objcExclude` lists extra names to preserve. The mapping is written to
           the build folder as `<product>-objc-map.json`; keep it with the dSYM
           so a crash report can be read. Like `stringEncryption` it disables
           compile reuse.

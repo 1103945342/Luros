@@ -499,7 +499,7 @@ public struct ProjectCheck: Sendable {
             if !(obf.objcExclude ?? []).isEmpty, obf.autoObjCRename != true {
                 add(
                     "project.obfuscation.objcExcludeUnused",
-                    .warning,
+                    .note,
                     "objcExclude is set without autoObjCRename: true",
                     field: "\(baseField)/objcExclude",
                 )

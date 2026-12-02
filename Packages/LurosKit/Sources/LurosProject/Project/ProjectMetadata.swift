@@ -60,13 +60,14 @@ public enum ProjectMetadata {
         return ProjectRenameResponse(projectID: projectID, displayName: request.displayName, changed: true)
     }
 
-    /// The Distribute page's obfuscation quick switch. Only the preset members
-    /// of `configurations.<configuration>.obfuscation` are touched, so a
-    /// hand-written symbol map, exclusions or pass plugins survive it. The
-    /// build description's digest moves with the result, which Confirm mode
-    /// then asks about at the next build, as with any other description edit.
+    /// The Distribute page's obfuscation quick switch. Writes only the preset
+    /// members matching what the project compiles (`deadStrip` and
+    /// `stringEncryption` for every project; `stripAll` on app/executable
+    /// products; `autoObjCRename` on Objective-C; `hideInlines`/`cxxObfusheader`
+    /// on C++ / C++ interop; `swiftReflection: "none"` on Swift), so a
+    /// hand-written symbol map, exclusions or pass plugins survive it.
     private static let obfuscationPresetMembers = [
-        "deadStrip", "hideInlines", "swiftReflection", "cxxObfusheader", "stringEncryption",
+        "deadStrip", "hideInlines", "swiftReflection", "stripAll", "cxxObfusheader", "stringEncryption", "autoObjCRename",
     ]
 
     public static func obfuscation(
@@ -96,13 +97,25 @@ public enum ProjectMetadata {
         else {
             throw LurosError(.badRequest, "The project manifest has no \(configurationName.rawValue) configuration.")
         }
+        let parsedProject = try? ProjectDocument(document: .object(document))
         var obfuscation = configuration["obfuscation"]?.objectValue ?? JSONObject()
         if request.enabled {
+            let capabilities = obfuscationCapabilities(for: parsedProject, root: URL(fileURLWithPath: root))
             obfuscation["deadStrip"] = .bool(true)
-            obfuscation["hideInlines"] = .bool(true)
-            obfuscation["swiftReflection"] = .string("none")
-            obfuscation["cxxObfusheader"] = .bool(true)
             obfuscation["stringEncryption"] = .bool(true)
+            if capabilities.hasAppOrExecutable {
+                obfuscation["stripAll"] = .bool(true)
+            }
+            if capabilities.usesObjC {
+                obfuscation["autoObjCRename"] = .bool(true)
+            }
+            if capabilities.usesCXX {
+                obfuscation["hideInlines"] = .bool(true)
+                obfuscation["cxxObfusheader"] = .bool(true)
+            }
+            if capabilities.usesSwift {
+                obfuscation["swiftReflection"] = .string("none")
+            }
         } else {
             for member in obfuscationPresetMembers {
                 obfuscation[member] = nil
@@ -114,14 +127,49 @@ public enum ProjectMetadata {
         guard try file.replace(with: ProjectManifestFormat.data(.object(document)), ownerRequired: false) else {
             throw LurosError(.conflict, "The project changed while its obfuscation was being set. Try again.")
         }
+        let updatedProject = try? ProjectDocument(document: .object(document))
+        let isActive = updatedProject?.configuration(configurationName).obfuscation?.isActive ?? !obfuscation.isEmpty
         let digests = try? ApprovalDigests.compute(projectAt: URL(fileURLWithPath: root))
         return ProjectConfigureObfuscationResponse(
             projectID: projectID,
             configuration: request.configuration,
-            enabled: !obfuscation.isEmpty,
+            enabled: isActive,
             descriptionDigests: digests.map {
                 DescriptionDigests(build: $0.build.digest, packaging: $0.packaging.digest)
             },
         )
+    }
+
+    private static func obfuscationCapabilities(
+        for project: ProjectDocument?,
+        root: URL,
+    ) -> (hasAppOrExecutable: Bool, usesObjC: Bool, usesCXX: Bool, usesSwift: Bool) {
+        guard let project else { return (false, false, false, false) }
+        let hasAppOrExecutable = project.products.contains { $0.type == .app || $0.type == .executable }
+        var usesObjC = false
+        var usesCXX = (project.swiftModules ?? []).contains { $0.cxxInterop == true }
+        var usesSwift = !(project.swiftModules ?? []).isEmpty
+        var anySourceFound = false
+        for product in project.products {
+            if product.cxxInterop == true {
+                usesCXX = true
+            }
+            let matches = (try? ProjectGlob.expand(product.sources, in: root)) ?? []
+            for match in matches {
+                guard let language = SourceLanguage(path: match.relative) else { continue }
+                anySourceFound = true
+                if language.isObjC { usesObjC = true }
+                if language.isCXX { usesCXX = true }
+                if language == .swift { usesSwift = true }
+            }
+        }
+        if !anySourceFound {
+            switch project.language {
+            case .c: break
+            case .objc: usesObjC = true
+            case .swift: usesSwift = true
+            }
+        }
+        return (hasAppOrExecutable, usesObjC, usesCXX, usesSwift)
     }
 }

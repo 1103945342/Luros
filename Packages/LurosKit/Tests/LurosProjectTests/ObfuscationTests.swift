@@ -206,7 +206,7 @@ final class ObfuscationTests: XCTestCase {
             return XCTFail("missing Release configuration")
         }
         release["obfuscation"] = .object(JSONObject([
-            ("autoObjCRename", .bool(true)),
+            ("objcHeaderMap", .string("Sources/Rename.h")),
             ("objcExclude", .array([.string("KeepMe")])),
         ]))
         configs["Release"] = .object(release)
@@ -223,8 +223,11 @@ final class ObfuscationTests: XCTestCase {
         let afterOn = try StrictJSON.parse(contentsOf: manifestURL)
         let obfOn = try XCTUnwrap(afterOn["configurations"]?["Release"]?["obfuscation"])
         XCTAssertEqual(obfOn["deadStrip"]?.boolValue, true)
-        XCTAssertEqual(obfOn["swiftReflection"]?.stringValue, "none")
-        XCTAssertEqual(obfOn["autoObjCRename"]?.boolValue, true)
+        XCTAssertEqual(obfOn["stripAll"]?.boolValue, true)
+        XCTAssertEqual(obfOn["stringEncryption"]?.boolValue, true)
+        XCTAssertNil(obfOn["swiftReflection"], "pure C project omits swiftReflection")
+        XCTAssertNil(obfOn["autoObjCRename"], "pure C project omits autoObjCRename")
+        XCTAssertEqual(obfOn["objcHeaderMap"]?.stringValue, "Sources/Rename.h")
 
         let disabled = try ProjectMetadata.obfuscation(
             .init(projectID: created.projectID, configuration: .release, enabled: false),
@@ -234,8 +237,59 @@ final class ObfuscationTests: XCTestCase {
         let afterOff = try StrictJSON.parse(contentsOf: manifestURL)
         let obfOff = try XCTUnwrap(afterOff["configurations"]?["Release"]?["obfuscation"])
         XCTAssertNil(obfOff["deadStrip"])
+        XCTAssertNil(obfOff["stripAll"])
         XCTAssertNil(obfOff["stringEncryption"])
-        XCTAssertEqual(obfOff["autoObjCRename"]?.boolValue, true)
+        XCTAssertEqual(obfOff["objcHeaderMap"]?.stringValue, "Sources/Rename.h")
         XCTAssertEqual(obfOff["objcExclude"]?.arrayValue?.first?.stringValue, "KeepMe")
+    }
+
+    func testQuickSwitchSelectsObjCAndSwiftFeaturesPerProject() throws {
+        let home = try scratchDirectory("luros-obf-langs")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = DataFolder(home: home.path)
+        try FileManager.default.createDirectory(at: folder.root, withIntermediateDirectories: true)
+        let store = ProjectStore(dataFolder: folder)
+        let catalog = ExtensionCatalog(directory: Repository.extensions)
+
+        let tweak = try store.create(
+            templateID: "com.fluoxetine.luros.dev.tweak/objc-hook",
+            name: "HookTweak",
+            values: [:],
+            catalog: catalog,
+            registry: sampleRegistry(),
+        )
+        let tweakOn = try ProjectMetadata.obfuscation(
+            .init(projectID: tweak.projectID, configuration: .release, enabled: true),
+            in: folder,
+        )
+        XCTAssertTrue(tweakOn.enabled)
+        let tweakDoc = try StrictJSON.parse(contentsOf: tweak.root.appendingPathComponent(ProjectStore.projectFileName))
+        let tweakObf = try XCTUnwrap(tweakDoc["configurations"]?["Release"]?["obfuscation"])
+        XCTAssertEqual(tweakObf["deadStrip"]?.boolValue, true)
+        XCTAssertEqual(tweakObf["stringEncryption"]?.boolValue, true)
+        XCTAssertEqual(tweakObf["autoObjCRename"]?.boolValue, true)
+        XCTAssertNil(tweakObf["stripAll"], "tweak dylib must not set stripAll")
+        XCTAssertNil(tweakObf["swiftReflection"])
+        XCTAssertNil(tweakObf["cxxObfusheader"])
+
+        let swiftApp = try store.create(
+            templateID: "com.fluoxetine.luros.dev.app/uikit-swift",
+            name: "SwiftApp",
+            values: [:],
+            catalog: catalog,
+            registry: sampleRegistry(),
+        )
+        let swiftOn = try ProjectMetadata.obfuscation(
+            .init(projectID: swiftApp.projectID, configuration: .release, enabled: true),
+            in: folder,
+        )
+        XCTAssertTrue(swiftOn.enabled)
+        let swiftDoc = try StrictJSON.parse(contentsOf: swiftApp.root.appendingPathComponent(ProjectStore.projectFileName))
+        let swiftObf = try XCTUnwrap(swiftDoc["configurations"]?["Release"]?["obfuscation"])
+        XCTAssertEqual(swiftObf["deadStrip"]?.boolValue, true)
+        XCTAssertEqual(swiftObf["stripAll"]?.boolValue, true)
+        XCTAssertEqual(swiftObf["stringEncryption"]?.boolValue, true)
+        XCTAssertEqual(swiftObf["swiftReflection"]?.stringValue, "none")
+        XCTAssertNil(swiftObf["autoObjCRename"])
     }
 }

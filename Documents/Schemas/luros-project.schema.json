@@ -333,7 +333,7 @@
           "type": "boolean"
         },
         "stringEncryption": {
-          "description": "Encrypt LUROS_OBF_STR(\"...\") and LUROS_OBF_NSSTR(\"...\") literals in staged temporary sources for C, Objective-C, C++, Objective-C++ and Swift.",
+          "description": "Encrypt string literals at LLVM IR level across C, Objective-C, C++, Objective-C++ and Swift with no source edits required, plus inline stack/TLS encryption for explicit LUROS_OBF_STR(\"...\") and LUROS_OBF_NSSTR(\"...\") calls.",
           "type": "boolean"
         },
         "objcHeaderMap": {
@@ -341,7 +341,7 @@
           "$ref": "#/$defs/relativePath"
         },
         "autoObjCRename": {
-          "description": "Scan project Objective-C headers and sources at build time to generate a randomized #define symbol map header injected via -include.",
+          "description": "Scan project-implemented Objective-C classes, protocols and selectors (excluding SDK symbols, info/resource plists and unimplemented declarations) to generate a randomized #define symbol map header injected via -include.",
           "type": "boolean"
         },
         "objcExclude": {

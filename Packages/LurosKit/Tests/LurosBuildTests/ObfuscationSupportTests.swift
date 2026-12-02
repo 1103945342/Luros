@@ -149,6 +149,7 @@ final class ObfuscationSupportTests: XCTestCase {
         let scratch = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("luros-objcmap-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: scratch.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: scratch.appendingPathComponent("Resources"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
         let root = URL(fileURLWithPath: CanonicalPath.resolve(scratch.path)!)
 
@@ -157,11 +158,31 @@ final class ObfuscationSupportTests: XCTestCase {
         @protocol SecretProtocol <NSObject>
         - (void)performSecretOperation;
         @end
+        @interface PrivateAppleClass : NSObject
+        - (void)privateAppleSelector:(id)arg;
+        @end
         @interface SecretManager : NSObject <SecretProtocol>
         @property (nonatomic, copy) NSString *keptProp;
+        @property (nonatomic, getter=isSpecialCustomState) BOOL special;
         - (void)handleInternalCommand:(id)cmd;
         @end
+        @interface PrefsDetailController : NSObject
+        - (void)openCustomDonationPage:(id)sender;
+        @end
+        @interface CustomSceneDelegate : NSObject
+        @end
+        @interface BridgedObjCClass : NSObject
+        - (void)performBridgedAction;
+        @end
         @interface HookedTarget : NSObject
+        @end
+        """
+        let bridgedHeader = """
+        #import "BridgedOnly.h"
+        """
+        let bridgedOnly = """
+        @interface BridgedObjCClass : NSObject
+        - (void)performBridgedAction;
         @end
         """
         let impl = """
@@ -169,28 +190,60 @@ final class ObfuscationSupportTests: XCTestCase {
         @implementation SecretManager
         - (void)performSecretOperation {}
         - (void)handleInternalCommand:(id)cmd {}
+        - (BOOL)isSpecialCustomState { return YES; }
+        @end
+        @implementation PrefsDetailController
+        - (void)openCustomDonationPage:(id)sender {}
+        @end
+        @implementation CustomSceneDelegate
+        @end
+        @implementation BridgedObjCClass
+        - (void)performBridgedAction {}
         @end
         """
         let headerURL = root.appendingPathComponent("Sources/SecretManager.h")
+        let bridgeURL = root.appendingPathComponent("Sources/Bridge.h")
+        let bridgedOnlyURL = root.appendingPathComponent("Sources/BridgedOnly.h")
         let implURL = root.appendingPathComponent("Sources/SecretManager.m")
+        let infoPlistURL = root.appendingPathComponent("Info.plist")
+        let rootPlistURL = root.appendingPathComponent("Resources/Root.plist")
         try Data(header.utf8).write(to: headerURL)
+        try Data(bridgedHeader.utf8).write(to: bridgeURL)
+        try Data(bridgedOnly.utf8).write(to: bridgedOnlyURL)
         try Data(impl.utf8).write(to: implURL)
+        let infoPlist = try PropertyListSerialization.data(
+            fromPropertyList: ["UISceneDelegateClassName": "CustomSceneDelegate"],
+            format: .xml,
+            options: 0
+        )
+        try infoPlist.write(to: infoPlistURL)
+        let rootPlist = try PropertyListSerialization.data(
+            fromPropertyList: ["items": [["detail": "PrefsDetailController", "action": "openCustomDonationPage:"]]],
+            format: .xml,
+            options: 0
+        )
+        try rootPlist.write(to: rootPlistURL)
 
-        let product = ProjectDocument.Product(
-            id: "tweak",
-            type: .dylib,
-            name: "Tweak",
-            sources: ["Sources/*.m"],
+        let product = try JSONDecoder().decode(
+            ProjectDocument.Product.self,
+            from: Data(#"{"id":"tweak","type":"dylib","name":"Tweak","sources":["Sources/*.m"],"infoPlist":"Info.plist"}"#.utf8)
+        )
+        let tweakFilter = try JSONDecoder().decode(
+            ProjectDocument.TweakFilter.self,
+            from: Data(#"{"dylib":"tweak","classes":["HookedTarget"]}"#.utf8)
         )
         let outDir = root.appendingPathComponent("work/obfuscation")
         let generated = try ObfuscationSupport.generateObjCMap(
             product: product,
             objcFiles: [(full: implURL.path, relative: "Sources/SecretManager.m")],
             projectRoot: root,
-            tweakFilter: ProjectDocument.TweakFilter(dylib: "tweak", classes: ["HookedTarget"]),
+            tweakFilter: tweakFilter,
             swiftHeaderPath: nil,
             excludes: ["performSecretOperation"],
             outputDirectory: outDir,
+            resourcePlistPaths: [rootPlistURL.path],
+            bridgingHeaderPath: bridgeURL.path,
+            headerSearchPaths: [root.appendingPathComponent("Sources").path]
         )
         let mapHeader = try String(contentsOfFile: generated.headerPath, encoding: .utf8)
         XCTAssertTrue(mapHeader.contains("#define SecretManager _l_"), mapHeader)
@@ -198,8 +251,66 @@ final class ObfuscationSupportTests: XCTestCase {
         XCTAssertTrue(mapHeader.contains("#define handleInternalCommand _l_"), mapHeader)
         XCTAssertFalse(mapHeader.contains("ForwardOnly"), mapHeader)
         XCTAssertFalse(mapHeader.contains("ForwardOnl"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("PrivateAppleClass"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("privateAppleSelector"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("isSpecialCustomState"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("PrefsDetailController"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("openCustomDonationPage"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("CustomSceneDelegate"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("BridgedObjCClass"), mapHeader)
+        XCTAssertFalse(mapHeader.contains("performBridgedAction"), mapHeader)
         XCTAssertFalse(mapHeader.contains("HookedTarget"), mapHeader)
         XCTAssertFalse(mapHeader.contains("performSecretOperation"), mapHeader)
         XCTAssertFalse(mapHeader.contains("keptProp"), mapHeader)
+    }
+
+    func testRewriteLLVMIREncryptsStringsAndPreservesProtectedSections() throws {
+        let ir = """
+        @.str = private unnamed_addr constant [12 x i8] c"ink.prepare\\00", section "__TEXT,__cstring,cstring_literals", align 1
+        @.str.18.SWIFT_PLAIN_SECRET = private unnamed_addr constant [19 x i8] c"SWIFT_PLAIN_SECRET\\00"
+        @"\\01LOS_LOG0" = internal constant [9 x i8] c"log %d\\0A\\00", section "__TEXT,__oslogstring,cstring_literals", align 1
+        @".str.20.SWIFT_LOGGER_FMT %ld" = private unnamed_addr constant [21 x i8] c"SWIFT_LOGGER_FMT %ld\\00"
+        @.str.21._TtC3app11AppDelegate = private unnamed_addr constant [22 x i8] c"_TtC3app11AppDelegate\\00"
+        @_DATA__TtC3app11AppDelegate = internal constant { ptr } { ptr @.str.21._TtC3app11AppDelegate }, section "__DATA, __objc_data", align 8
+        @_ZTS9CustomErr = private unnamed_addr constant [11 x i8] c"9CustomErr\\00"
+        @_ZTI9CustomErr = constant { ptr, ptr } { ptr null, ptr @_ZTS9CustomErr }, align 8
+        @0 = private constant [9 x i8] c"RawValue\\00", section "__TEXT,__swift5_reflstr, regular"
+        @.str.rel = private unnamed_addr constant [10 x i8] c"REL_VALUE\\00"
+        @reltab = constant i32 trunc (i64 sub (i64 ptrtoint (ptr @.str.rel to i64), i64 ptrtoint (ptr @reltab to i64)) to i32)
+
+        define ptr @get_secret() #0 {
+        entry:
+          %x = alloca i64, align 8
+          ret ptr @.str
+        }
+
+        define ptr @get_swift() {
+          call void @_os_log_impl(ptr null, ptr null, i8 0, ptr @".str.20.SWIFT_LOGGER_FMT %ld", ptr null, i32 0)
+          ret ptr @.str.18.SWIFT_PLAIN_SECRET
+        }
+
+        attributes #0 = { nounwind memory(none) readnone speculatable nosync }
+        """
+        let (rewritten, count) = try ObfuscationSupport.rewriteLLVMIR(in: ir, randomBytes: key)
+        XCTAssertEqual(count, 2, rewritten)
+        XCTAssertFalse(rewritten.contains("ink.prepare"), rewritten)
+        XCTAssertFalse(rewritten.contains("SWIFT_PLAIN_SECRET"), rewritten)
+        XCTAssertTrue(rewritten.contains("__TEXT,__oslogstring"), rewritten)
+        XCTAssertTrue(rewritten.contains("SWIFT_LOGGER_FMT"), rewritten)
+        XCTAssertTrue(rewritten.contains("_TtC3app11AppDelegate"), rewritten)
+        XCTAssertTrue(rewritten.contains("9CustomErr"), rewritten)
+        XCTAssertTrue(rewritten.contains("__TEXT,__swift5_reflstr"), rewritten)
+        XCTAssertTrue(rewritten.contains("REL_VALUE"), rewritten)
+        XCTAssertTrue(rewritten.contains("cmpxchg ptr"), rewritten)
+        XCTAssertTrue(rewritten.contains("store atomic i8 2"), rewritten)
+        XCTAssertTrue(rewritten.contains("load volatile i8"), rewritten)
+        XCTAssertTrue(rewritten.contains("store volatile i8"), rewritten)
+        XCTAssertTrue(rewritten.contains("@llvm.global_ctors"), rewritten)
+        XCTAssertTrue(rewritten.contains("{ i32, ptr, ptr } { i32 101, ptr @__luros_str_decrypt_"), rewritten)
+        XCTAssertTrue(rewritten.contains("call void @__luros_str_decrypt_"), rewritten)
+        XCTAssertFalse(rewritten.contains("memory(none)"), rewritten)
+        XCTAssertFalse(rewritten.contains("readnone"), rewritten)
+        XCTAssertFalse(rewritten.contains("speculatable"), rewritten)
+        XCTAssertFalse(rewritten.contains("nosync"), rewritten)
     }
 }

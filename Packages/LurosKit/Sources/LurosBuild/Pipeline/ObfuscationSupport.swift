@@ -511,6 +511,419 @@ enum ObfuscationSupport {
         return bytes
     }
 
+    // MARK: - LLVM IR automatic string encryption
+
+    /// Rewrites an LLVM IR `.ll` file in place to encrypt private/internal
+    /// unnamed_addr constant string globals (across C, C++, ObjC, ObjC++, and Swift)
+    /// and decrypt them once at startup via a priority-101 `@llvm.global_ctors`
+    /// entry and synchronous function-entry guard.
+    @discardableResult
+    static func rewriteLLVMIR(
+        at path: String,
+        randomBytes: (Int) -> [UInt8] = defaultRandomBytes
+    ) throws -> Int {
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        let (rewritten, count) = try rewriteLLVMIR(in: text, randomBytes: randomBytes)
+        if count > 0 {
+            try Data(rewritten.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+        return count
+    }
+
+    static func rewriteLLVMIR(
+        in text: String,
+        randomBytes: (Int) -> [UInt8] = defaultRandomBytes
+    ) throws -> (text: String, count: Int) {
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" }).map(String.init)
+
+        // Collect globals that must remain plaintext in read-only __TEXT:
+        // 1. Globals referenced by 32-bit PC-relative trunc(sub(ptrtoint...)) expressions
+        // 2. Objective-C runtime metadata strings referenced by __objc_* sections (e.g. Swift @objc classes/protocols/methods)
+        // 3. Swift metadata/reflection/const tables (__swift5_*, __constg_swiftt, llvm.metadata, __TEXT,__const)
+        // 4. C++ RTTI type names referenced by @_ZTI*
+        // 5. os_log / signpost format strings passed to @_os_log_* / @_os_signpost_* / Swift os._os_log_*
+        var protectedGlobals: Set<String> = []
+        var inFunc = false
+        for line in lines {
+            if line.hasPrefix("define ") {
+                inFunc = true
+                continue
+            }
+            if line == "}" {
+                inFunc = false
+                continue
+            }
+            if !inFunc {
+                guard line.hasPrefix("@"), let eqIdx = line.firstIndex(of: "=") else { continue }
+                let lhs = String(line[..<eqIdx]).trimmingCharacters(in: .whitespaces)
+                let rhs = String(line[line.index(after: eqIdx)...])
+                let section = sectionName(in: rhs) ?? ""
+                let isProtectedSection = section.contains("__objc_")
+                    || section.contains("__swift5_")
+                    || section.contains("__constg_swiftt")
+                    || section == "llvm.metadata"
+                    || section.hasPrefix("__TEXT,__const")
+                let isRelativePtr = rhs.contains("trunc") && rhs.contains("ptrtoint")
+                let isRTTI = lhs.hasPrefix("@_ZTI") || lhs.hasPrefix("@\"_ZTI")
+                if isProtectedSection || isRelativePtr || isRTTI {
+                    collectLLVMGlobalRefs(in: rhs, into: &protectedGlobals)
+                }
+            } else {
+                if line.contains("@_os_log_")
+                    || line.contains("@_os_signpost_")
+                    || line.contains("@\"$s2os0A4_log")
+                {
+                    collectLLVMGlobalRefs(in: line, into: &protectedGlobals)
+                }
+            }
+        }
+
+        guard let globalRegex = try? NSRegularExpression(
+            pattern: #"^(@(?:"[^"]+"|[A-Za-z0-9_$.-]+))\s*=\s*(?:private|internal)\s+(?:local_)?unnamed_addr\s+constant\s+\[(\d+)\s+x\s+i8\]\s+c"([^"]*)"(.*)$"#
+        ),
+            let sectionRegex = try? NSRegularExpression(pattern: #"section\s+"([^"]+)""#)
+        else {
+            return (text, 0)
+        }
+
+        struct EncryptedGlobal {
+            var name: String
+            var encryptedLength: Int
+            var key: [UInt8]
+        }
+
+        var entries: [EncryptedGlobal] = []
+        var renameMap: [String: String] = [:]
+        var usedNames: Set<String> = []
+        for line in lines where line.hasPrefix("@") {
+            if let eq = line.firstIndex(of: "=") {
+                usedNames.insert(String(line[..<eq]).trimmingCharacters(in: .whitespaces))
+            }
+        }
+
+        var nextIndex = 0
+        func nextGlobalName(prefix: String) -> String {
+            while true {
+                let candidate = "\(prefix)\(nextIndex)"
+                nextIndex += 1
+                if usedNames.insert(candidate).inserted {
+                    return candidate
+                }
+            }
+        }
+
+        var newLines: [String] = []
+        newLines.reserveCapacity(lines.count + 32)
+        for line in lines {
+            let ns = line as NSString
+            let fullRange = NSRange(location: 0, length: ns.length)
+            if let match = globalRegex.firstMatch(in: line, range: fullRange) {
+                let gname = ns.substring(with: match.range(at: 1))
+                let length = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                let body = ns.substring(with: match.range(at: 3))
+                let tail = ns.substring(with: match.range(at: 4))
+
+                let tailNS = tail as NSString
+                if let secMatch = sectionRegex.firstMatch(in: tail, range: NSRange(location: 0, length: tailNS.length)) {
+                    let section = tailNS.substring(with: secMatch.range(at: 1))
+                    if !section.hasPrefix("__TEXT,__cstring") {
+                        newLines.append(line)
+                        continue
+                    }
+                }
+                if protectedGlobals.contains(gname)
+                    || gname.hasPrefix("@_ZTS")
+                    || gname.hasPrefix("@\"_ZTS")
+                {
+                    newLines.append(line)
+                    continue
+                }
+                guard let raw = parseLLVMBytes(body), raw.count == length else {
+                    newLines.append(line)
+                    continue
+                }
+                let encLen = (length > 0 && raw[length - 1] == 0) ? (length - 1) : length
+                guard encLen >= 4 else {
+                    newLines.append(line)
+                    continue
+                }
+
+                let keyLength = min(max(4, encLen), 16)
+                let key = randomBytes(keyLength)
+                var enc = raw
+                for k in 0 ..< encLen {
+                    enc[k] ^= key[k % key.count]
+                }
+                let newName = nextGlobalName(prefix: "@__luros_s_")
+                if newName != gname {
+                    renameMap[gname] = newName
+                }
+                let cleanTail = tail.replacingOccurrences(
+                    of: #",\s*section\s+"[^"]+""#,
+                    with: "",
+                    options: .regularExpression
+                )
+                newLines.append("\(newName) = private global [\(length) x i8] c\"\(formatLLVMBytes(enc))\"\(cleanTail)")
+                entries.append(EncryptedGlobal(name: newName, encryptedLength: encLen, key: key))
+                continue
+            }
+            newLines.append(line)
+        }
+
+        guard !entries.isEmpty else { return (text, 0) }
+
+        var rewritten = newLines.joined(separator: "\n")
+        if !renameMap.isEmpty {
+            rewritten = replaceLLVMGlobalIdentifiers(in: rewritten, map: renameMap)
+        }
+
+        let decryptName = nextGlobalName(prefix: "@__luros_str_decrypt_")
+        let doneName = nextGlobalName(prefix: "@__luros_str_done_")
+
+        // Strip memory/readnone/readonly attributes from attribute groups and inject
+        // a fast-path decrypt call at synchronous function entries so cross-TU
+        // constructors and +load never observe encrypted bytes before global_ctors.
+        let rewrittenLines = rewritten.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" }).map(String.init)
+        var processedLines: [String] = []
+        processedLines.reserveCapacity(rewrittenLines.count + 64)
+        var i = 0
+        while i < rewrittenLines.count {
+            var line = rewrittenLines[i]
+            if line.hasPrefix("attributes #") {
+                line = line.replacingOccurrences(of: #"\bmemory\([^)]*\)"#, with: "", options: .regularExpression)
+                line = line.replacingOccurrences(
+                    of: #"\b(?:readnone|readonly|argmemonly|inaccessiblememonly|inaccessiblemem_or_argmemonly|speculatable|nosync)\b"#,
+                    with: "",
+                    options: .regularExpression
+                )
+                processedLines.append(line)
+                i += 1
+                continue
+            }
+            if line.hasPrefix("define "),
+               !line.contains("available_externally"),
+               !line.contains("naked")
+            {
+                var funcLines = [line]
+                var j = i + 1
+                while j < rewrittenLines.count {
+                    funcLines.append(rewrittenLines[j])
+                    if rewrittenLines[j] == "}" {
+                        break
+                    }
+                    j += 1
+                }
+                let body = funcLines.joined(separator: "\n")
+                if !body.contains("llvm.coro.id"), !body.contains("\(decryptName)(") {
+                    var braceIndex = 0
+                    while braceIndex < funcLines.count,
+                          !funcLines[braceIndex].trimmingCharacters(in: .whitespaces).hasSuffix("{")
+                    {
+                        braceIndex += 1
+                    }
+                    if braceIndex + 1 < funcLines.count {
+                        var insertIndex = braceIndex + 1
+                        if funcLines[insertIndex].range(of: #"^(?:"[^"]+"|[A-Za-z0-9_$.-]+):\s*(?:;.*)?$"#, options: .regularExpression) != nil {
+                            insertIndex += 1
+                        }
+                        while insertIndex < funcLines.count,
+                              funcLines[insertIndex].range(of: #"^\s*(?:%[^\s=]+\s*=\s*)?alloca\b"#, options: .regularExpression) != nil
+                        {
+                            insertIndex += 1
+                        }
+                        funcLines.insert("  call void \(decryptName)()", at: insertIndex)
+                    }
+                }
+                processedLines.append(contentsOf: funcLines)
+                i = j + 1
+                continue
+            }
+            processedLines.append(line)
+            i += 1
+        }
+
+        var outText = processedLines.joined(separator: "\n")
+        if !outText.hasSuffix("\n") { outText.append("\n") }
+
+        var ctorLines = ["", "; Luros automatic IR string decryptor"]
+        var decodeStmts: [String] = []
+        for (idx, item) in entries.enumerated() {
+            let kname = nextGlobalName(prefix: "@__luros_k_")
+            ctorLines.append("\(kname) = private constant [\(item.key.count) x i8] c\"\(formatLLVMBytes(item.key))\", align 1")
+            decodeStmts.append("""
+              br label %loop.\(idx)
+            loop.\(idx):
+              %i.\(idx) = phi i64 [ 0, %entry_\(idx) ], [ %next.\(idx), %body.\(idx) ]
+              %cmp.\(idx) = icmp ult i64 %i.\(idx), \(item.encryptedLength)
+              br i1 %cmp.\(idx), label %body.\(idx), label %done.\(idx)
+            body.\(idx):
+              %rem.\(idx) = urem i64 %i.\(idx), \(item.key.count)
+              %kp.\(idx) = getelementptr inbounds [\(item.key.count) x i8], ptr \(kname), i64 0, i64 %rem.\(idx)
+              %kv.\(idx) = load i8, ptr %kp.\(idx), align 1
+              %sp.\(idx) = getelementptr inbounds [\(item.encryptedLength) x i8], ptr \(item.name), i64 0, i64 %i.\(idx)
+              %sv.\(idx) = load volatile i8, ptr %sp.\(idx), align 1
+              %dec.\(idx) = xor i8 %sv.\(idx), %kv.\(idx)
+              store volatile i8 %dec.\(idx), ptr %sp.\(idx), align 1
+              %next.\(idx) = add nuw nsw i64 %i.\(idx), 1
+              br label %loop.\(idx)
+            done.\(idx):
+              br label %entry_\(idx + 1)
+            entry_\(idx + 1):
+            """)
+        }
+
+        ctorLines += [
+            "\(doneName) = internal global i8 0, align 1",
+            "define internal void \(decryptName)() noinline nounwind {",
+            "entry:",
+            "  %st = load atomic i8, ptr \(doneName) acquire, align 1",
+            "  %ready = icmp eq i8 %st, 2",
+            "  br i1 %ready, label %exit, label %try_claim",
+            "try_claim:",
+            "  %claim = cmpxchg ptr \(doneName), i8 0, i8 1 seq_cst acquire",
+            "  %won = extractvalue { i8, i1 } %claim, 1",
+            "  br i1 %won, label %entry_0, label %wait_loop",
+            "wait_loop:",
+            "  %cur = load atomic i8, ptr \(doneName) acquire, align 1",
+            "  %done = icmp eq i8 %cur, 2",
+            "  br i1 %done, label %exit, label %wait_loop",
+            "entry_0:",
+        ]
+        ctorLines.append(contentsOf: decodeStmts)
+        ctorLines += [
+            "  store atomic i8 2, ptr \(doneName) release, align 1",
+            "  br label %exit",
+            "exit:",
+            "  ret void",
+            "}",
+        ]
+
+        let newElem = "{ i32, ptr, ptr } { i32 101, ptr \(decryptName), ptr null }"
+        if let ctorsRegex = try? NSRegularExpression(
+            pattern: #"@llvm\.global_ctors\s*=\s*appending\s+global\s+\[(\d+)\s+x\s+\{\s*i32,\s*ptr,\s*ptr\s*\}\]\s*(?:zeroinitializer|\[(.*?)\])"#,
+            options: [.dotMatchesLineSeparators]
+        ) {
+            let outNS = outText as NSString
+            if let match = ctorsRegex.firstMatch(in: outText, range: NSRange(location: 0, length: outNS.length)) {
+                let oldCount = Int(outNS.substring(with: match.range(at: 1))) ?? 0
+                let inner = match.range(at: 2).location == NSNotFound
+                    ? ""
+                    : outNS.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let joined = inner.isEmpty ? newElem : "\(inner), \(newElem)"
+                let replacement = "@llvm.global_ctors = appending global [\(oldCount + 1) x { i32, ptr, ptr }] [\(joined)]"
+                outText = outNS.replacingCharacters(in: match.range, with: replacement)
+            } else {
+                ctorLines.append("@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [\(newElem)]")
+            }
+        } else {
+            ctorLines.append("@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [\(newElem)]")
+        }
+
+        return (outText + ctorLines.joined(separator: "\n") + "\n", entries.count)
+    }
+
+    private static func sectionName(in tail: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"section\s+"([^"]+)""#) else { return nil }
+        let ns = tail as NSString
+        guard let match = regex.firstMatch(in: tail, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        return ns.substring(with: match.range(at: 1))
+    }
+
+    private static func collectLLVMGlobalRefs(in line: String, into set: inout Set<String>) {
+        if let regex = try? NSRegularExpression(pattern: #"(@(?:"[^"]+"|[A-Za-z0-9_$.-]+))"#) {
+            let ns = line as NSString
+            for match in regex.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
+                set.insert(ns.substring(with: match.range(at: 1)))
+            }
+        }
+    }
+
+    private static func parseLLVMBytes(_ text: String) -> [UInt8]? {
+        let scalars = Array(text.unicodeScalars)
+        var out: [UInt8] = []
+        out.reserveCapacity(scalars.count)
+        var i = 0
+        while i < scalars.count {
+            let c = scalars[i]
+            if c == "\\", i + 2 < scalars.count, isHex(scalars[i + 1]), isHex(scalars[i + 2]) {
+                let hex = String(scalars[i + 1]) + String(scalars[i + 2])
+                guard let byte = UInt8(hex, radix: 16) else { return nil }
+                out.append(byte)
+                i += 3
+                continue
+            }
+            guard c.isASCII else { return nil }
+            out.append(UInt8(c.value))
+            i += 1
+        }
+        return out
+    }
+
+    private static func formatLLVMBytes(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "\\%02X", $0) }.joined()
+    }
+
+    private static func replaceLLVMGlobalIdentifiers(in text: String, map: [String: String]) -> String {
+        func isLLVMIdent(_ b: UInt8) -> Bool {
+            (b >= 65 && b <= 90)
+                || (b >= 97 && b <= 122)
+                || (b >= 48 && b <= 57)
+                || b == 95 || b == 36 || b == 46 || b == 45 // _ $ . -
+        }
+
+        let bytes = Array(text.utf8)
+        let count = bytes.count
+        var out: [UInt8] = []
+        out.reserveCapacity(count)
+        var i = 0
+        while i < count {
+            let b = bytes[i]
+            if b == 34 { // '"' string literal outside `@"..."` global name: leave untouched
+                out.append(b)
+                i += 1
+                while i < count {
+                    let s = bytes[i]
+                    out.append(s)
+                    i += 1
+                    if s == 92, i < count { // '\\'
+                        out.append(bytes[i])
+                        i += 1
+                        continue
+                    }
+                    if s == 34 { break }
+                }
+                continue
+            }
+            if b == 64 { // '@'
+                var j = i + 1
+                if j < count, bytes[j] == 34 { // @"..."
+                    j += 1
+                    while j < count {
+                        if bytes[j] == 92, j + 1 < count { j += 2; continue }
+                        if bytes[j] == 34 { j += 1; break }
+                        j += 1
+                    }
+                } else {
+                    while j < count, isLLVMIdent(bytes[j]) { j += 1 }
+                }
+                if let ident = String(bytes: bytes[i ..< j], encoding: .utf8),
+                   let replacement = map[ident]
+                {
+                    out.append(contentsOf: replacement.utf8)
+                } else {
+                    out.append(contentsOf: bytes[i ..< j])
+                }
+                i = j
+                continue
+            }
+            out.append(b)
+            i += 1
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     // MARK: - Automatic Objective-C symbol renaming
 
     /// Scans project Objective-C headers and implementations and emits a
@@ -522,7 +935,14 @@ enum ObfuscationSupport {
         tweakFilter: ProjectDocument.TweakFilter?,
         swiftHeaderPath: String?,
         excludes: [String],
-        outputDirectory: URL
+        outputDirectory: URL,
+        sdkPath: String? = nil,
+        frameworks: [String] = [],
+        supportIncludes: [String] = [],
+        resourcePlistPaths: [String] = [],
+        symbolCacheDirectory: URL? = nil,
+        bridgingHeaderPath: String? = nil,
+        headerSearchPaths: [String] = []
     ) throws -> AutoObjCMap {
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
 
@@ -559,7 +979,7 @@ enum ObfuscationSupport {
             }
         }
 
-        var classes: Set<String> = []
+        var implementedClasses: Set<String> = []
         var protocols: Set<String> = []
         var selectors: Set<String> = []
         var protected: Set<String> = defaultObjCProtectedSymbols
@@ -569,27 +989,64 @@ enum ObfuscationSupport {
         }
         if let infoPlist = product.infoPlist,
            let plistData = try? ProjectFiles.read(infoPlist, in: projectRoot),
-           let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
+           let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil)
         {
             collectPlistProtectedClasses(plist, into: &protected)
         }
-        if let swiftHeaderPath, let swiftHeader = try? String(contentsOfFile: swiftHeaderPath, encoding: .utf8) {
-            collectHeaderIdentifiers(swiftHeader, into: &protected)
+        for plistPath in resourcePlistPaths {
+            if let plistData = try? Data(contentsOf: URL(fileURLWithPath: plistPath)),
+               let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil)
+            {
+                collectPlistProtectedClasses(plist, into: &protected)
+            }
+        }
+        if let swiftHeaderPath, let swiftHeader = try? Data(contentsOf: URL(fileURLWithPath: swiftHeaderPath)) {
+            collectASCIIIdentifiers(in: swiftHeader, into: &protected)
+        }
+        if let bridgingHeaderPath {
+            collectBridgedHeaderIdentifiers(
+                startingAt: bridgingHeaderPath,
+                searchPaths: headerSearchPaths,
+                into: &protected
+            )
+        }
+        if let sdkPath {
+            let frameworkList = Array(Set(["Foundation", "UIKit", "CoreFoundation", "CoreGraphics", "QuartzCore"] + frameworks)).sorted()
+            for fw in frameworkList {
+                collectSDKFrameworkSymbols(
+                    framework: fw,
+                    sdkPath: sdkPath,
+                    cacheDirectory: symbolCacheDirectory,
+                    into: &protected
+                )
+            }
+        }
+        for includeDir in supportIncludes {
+            collectDirectoryHeaderIdentifiers(at: includeDir, into: &protected)
         }
 
-        for path in scanFiles {
-            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
-            // Protect symbols referenced inside Objective-C string literals (KVC, NSClassFromString, etc.).
-            collectObjCStringLiterals(text, into: &protected)
-            // Protect property names (and their synthesized setters) unless explicitly safe.
-            collectPropertyNames(text, into: &protected)
-            // Collect @interface ClassName (: Superclass | <...>) — skip categories `@interface Foo (Cat)`.
-            collectDeclaredTypes(text, classes: &classes, protocols: &protocols)
-            // Collect distinctive method selector labels from @interface / @protocol / @implementation.
-            collectMethodSelectors(text, into: &selectors)
+        // First pass: find classes actually implemented by this project (never rename
+        // unimplemented Apple/private classes declared in tweak headers).
+        let implTexts: [(path: String, text: String, cleaned: String)] = scanFiles.compactMap { path in
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+            let cleaned = stripCommentsAndStrings(text)
+            return (path, text, cleaned)
+        }
+        for item in implTexts {
+            collectImplementedClasses(item.cleaned, into: &implementedClasses)
+            collectProtocols(item.cleaned, into: &protocols)
+            collectObjCStringLiterals(item.text, into: &protected)
+            collectPropertyNames(item.cleaned, into: &protected)
+        }
+        for item in implTexts {
+            collectScopedMethodSelectors(
+                item.cleaned,
+                implementedClasses: implementedClasses,
+                into: &selectors
+            )
         }
 
-        let filteredClasses = classes.subtracting(protected).sorted()
+        let filteredClasses = implementedClasses.subtracting(protected).sorted()
         let filteredProtocols = protocols.subtracting(protected).sorted()
         let filteredSelectors = selectors.filter { token in
             !protected.contains(token) && isSafeAutoRenameSelector(token)
@@ -647,30 +1104,134 @@ enum ObfuscationSupport {
         return AutoObjCMap(headerPath: headerPath, mapPath: mapPath, count: total)
     }
 
-    private static func collectPlistProtectedClasses(_ plist: [String: Any], into set: inout Set<String>) {
-        for key in ["NSPrincipalClass", "NSExtensionPrincipalClass", "WKExtensionDelegateClassName"] {
-            if let value = plist[key] as? String, !value.isEmpty {
-                set.insert(value)
+    private static func collectPlistProtectedClasses(_ plist: Any, into set: inout Set<String>) {
+        let classKeys: Set<String> = [
+            "NSPrincipalClass", "NSExtensionPrincipalClass", "WKExtensionDelegateClassName",
+            "UISceneDelegateClassName",
+            "detail", "cellClass", "controller", "customController", "class", "PSControllerClass",
+            "action", "buttonAction", "get", "set",
+        ]
+        func walk(_ node: Any) {
+            if let dict = node as? [String: Any] {
+                for (key, value) in dict {
+                    if classKeys.contains(key), let str = value as? String, !str.isEmpty {
+                        set.insert(str)
+                        for part in str.split(whereSeparator: { $0 == ":" || $0 == "." }) where !part.isEmpty {
+                            set.insert(String(part))
+                        }
+                    } else {
+                        walk(value)
+                    }
+                }
+            } else if let array = node as? [Any] {
+                for item in array {
+                    walk(item)
+                }
             }
         }
-        if let ext = plist["NSExtension"] as? [String: Any],
-           let value = ext["NSExtensionPrincipalClass"] as? String, !value.isEmpty
-        {
-            set.insert(value)
+        walk(plist)
+    }
+
+    private static func collectSDKFrameworkSymbols(
+        framework: String,
+        sdkPath: String,
+        cacheDirectory: URL?,
+        into set: inout Set<String>
+    ) {
+        let headersDir = sdkPath + "/System/Library/Frameworks/\(framework).framework/Headers"
+        guard FileManager.default.fileExists(atPath: headersDir) else { return }
+        if let cacheDirectory {
+            let cacheFile = cacheDirectory.appendingPathComponent("\(framework).txt")
+            if let cached = try? String(contentsOf: cacheFile, encoding: .utf8) {
+                for line in cached.split(separator: "\n") {
+                    set.insert(String(line))
+                }
+                return
+            }
+            var fwSymbols: Set<String> = []
+            collectDirectoryHeaderIdentifiers(at: headersDir, into: &fwSymbols)
+            set.formUnion(fwSymbols)
+            try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            try? Data((fwSymbols.sorted().joined(separator: "\n") + "\n").utf8).write(to: cacheFile, options: .atomic)
+        } else {
+            collectDirectoryHeaderIdentifiers(at: headersDir, into: &set)
         }
     }
 
-    private static func collectHeaderIdentifiers(_ text: String, into set: inout Set<String>) {
-        if let regex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#) {
+    private static func collectBridgedHeaderIdentifiers(
+        startingAt entryPath: String,
+        searchPaths: [String],
+        into set: inout Set<String>
+    ) {
+        guard let importRegex = try? NSRegularExpression(pattern: #"#\s*(?:import|include)\s+"([^"]+)""#) else {
+            return
+        }
+        var queue: [String] = [entryPath]
+        var visited: Set<String> = []
+        while let current = queue.first {
+            queue.removeFirst()
+            let canonical = CanonicalPath.resolve(current) ?? current
+            guard visited.insert(canonical).inserted,
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: canonical))
+            else { continue }
+            collectASCIIIdentifiers(in: data, into: &set)
+            guard let text = String(data: data, encoding: .utf8) else { continue }
             let ns = text as NSString
-            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                set.insert(ns.substring(with: match.range))
+            let parent = (canonical as NSString).deletingLastPathComponent
+            let candidates = [parent] + searchPaths
+            for match in importRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let included = ns.substring(with: match.range(at: 1))
+                for dir in candidates {
+                    let probe = (dir as NSString).appendingPathComponent(included)
+                    if FileManager.default.fileExists(atPath: probe) {
+                        queue.append(probe)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private static func collectDirectoryHeaderIdentifiers(at directory: String, into set: inout Set<String>) {
+        guard let enumerator = FileManager.default.enumerator(atPath: directory) else { return }
+        for case let relative as String in enumerator {
+            let ext = (relative as NSString).pathExtension.lowercased()
+            guard ext == "h" || ext == "hh" || ext == "hpp" else { continue }
+            let full = directory + "/" + relative
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: full)) {
+                collectASCIIIdentifiers(in: data, into: &set)
+            }
+        }
+    }
+
+    private static func collectASCIIIdentifiers(in data: Data, into set: inout Set<String>) {
+        func isStart(_ b: UInt8) -> Bool {
+            (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        }
+        func isCont(_ b: UInt8) -> Bool {
+            isStart(b) || (b >= 48 && b <= 57)
+        }
+        data.withUnsafeBytes { raw in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            let n = raw.count
+            var i = 0
+            while i < n {
+                if isStart(ptr[i]) {
+                    var j = i + 1
+                    while j < n, isCont(ptr[j]) { j += 1 }
+                    if j - i >= 2, let ident = String(bytes: UnsafeBufferPointer(start: ptr + i, count: j - i), encoding: .utf8) {
+                        set.insert(ident)
+                    }
+                    i = j
+                } else {
+                    i += 1
+                }
             }
         }
     }
 
     private static func collectObjCStringLiterals(_ text: String, into set: inout Set<String>) {
-        if let regex = try? NSRegularExpression(pattern: #"@\"([A-Za-z_][A-Za-z0-9_:]*)\""#) {
+        if let regex = try? NSRegularExpression(pattern: #"@?\"([A-Za-z_][A-Za-z0-9_:]*)\""#) {
             let ns = text as NSString
             for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
                 let raw = ns.substring(with: match.range(at: 1))
@@ -682,11 +1243,11 @@ enum ObfuscationSupport {
         }
     }
 
-    private static func collectPropertyNames(_ text: String, into set: inout Set<String>) {
-        let cleaned = stripCommentsAndStrings(text)
+    private static func collectPropertyNames(_ cleaned: String, into set: inout Set<String>) {
+        let ns = cleaned as NSString
+        let range = NSRange(location: 0, length: ns.length)
         if let regex = try? NSRegularExpression(pattern: #"@property\b[^;]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*;"#) {
-            let ns = cleaned as NSString
-            for match in regex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length)) {
+            for match in regex.matches(in: cleaned, range: range) {
                 let name = ns.substring(with: match.range(at: 1))
                 set.insert(name)
                 if let first = name.first {
@@ -694,21 +1255,86 @@ enum ObfuscationSupport {
                 }
             }
         }
+        if let accessorRegex = try? NSRegularExpression(pattern: #"@property\b[^;]*?\b(?:getter|setter)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)"#) {
+            for match in accessorRegex.matches(in: cleaned, range: range) {
+                set.insert(ns.substring(with: match.range(at: 1)))
+            }
+        }
     }
 
-    private static func collectDeclaredTypes(_ text: String, classes: inout Set<String>, protocols: inout Set<String>) {
-        let cleaned = stripCommentsAndStrings(text)
+    private static func collectImplementedClasses(_ cleaned: String, into classes: inout Set<String>) {
         let ns = cleaned as NSString
-        if let classRegex = try? NSRegularExpression(pattern: #"@interface\s+([A-Za-z_][A-Za-z0-9_]*)\b\s*(?::|<|\{)"#) {
-            for match in classRegex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length)) {
+        if let implRegex = try? NSRegularExpression(pattern: #"@implementation\s+([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()"#) {
+            for match in implRegex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length)) {
                 classes.insert(ns.substring(with: match.range(at: 1)))
             }
         }
+    }
+
+    private static func collectProtocols(_ cleaned: String, into protocols: inout Set<String>) {
+        let ns = cleaned as NSString
         if let protoRegex = try? NSRegularExpression(pattern: #"@protocol\s+([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*[,;(])"#) {
             for match in protoRegex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length)) {
                 protocols.insert(ns.substring(with: match.range(at: 1)))
             }
         }
+    }
+
+    /// Collects selectors only inside `@protocol` blocks, `@implementation` blocks of
+    /// project-implemented classes, or `@interface` blocks of project-implemented classes,
+    /// leaving unimplemented private/Apple class headers untouched.
+    private static func collectScopedMethodSelectors(
+        _ cleaned: String,
+        implementedClasses: Set<String>,
+        into selectors: inout Set<String>
+    ) {
+        let ns = cleaned as NSString
+        let scopeRegex = try? NSRegularExpression(
+            pattern: #"@(interface|implementation|protocol)\s+([A-Za-z_][A-Za-z0-9_]*)\b(\s*\()?|\@end\b"#
+        )
+        let matches = scopeRegex?.matches(in: cleaned, range: NSRange(location: 0, length: ns.length)) ?? []
+        var activeRanges: [NSRange] = []
+        var activeStart: Int?
+        for match in matches {
+            let token = ns.substring(with: match.range)
+            if token == "@end" {
+                if let start = activeStart, match.range.location > start {
+                    activeRanges.append(NSRange(location: start, length: match.range.location - start))
+                }
+                activeStart = nil
+                continue
+            }
+            let kind = ns.substring(with: match.range(at: 1))
+            let name = ns.substring(with: match.range(at: 2))
+            let isCategory = match.range(at: 3).location != NSNotFound
+            let shouldCollect: Bool = switch kind {
+            case "protocol":
+                // Skip forward declarations `@protocol Foo;`
+                !isForwardProtocol(ns, after: match.range)
+            case "implementation", "interface":
+                !isCategory ? implementedClasses.contains(name) : implementedClasses.contains(name)
+            default:
+                false
+            }
+            if shouldCollect {
+                activeStart = match.range.location + match.range.length
+            } else {
+                activeStart = nil
+            }
+        }
+        for range in activeRanges {
+            collectMethodSelectors(ns.substring(with: range), into: &selectors)
+        }
+    }
+
+    private static func isForwardProtocol(_ ns: NSString, after range: NSRange) -> Bool {
+        var idx = range.location + range.length
+        while idx < ns.length {
+            let ch = ns.character(at: idx)
+            if ch == 32 || ch == 9 || ch == 10 || ch == 13 { idx += 1; continue }
+            return ch == 59 || ch == 44 // ';' or ','
+        }
+        return false
     }
 
     private static func collectMethodSelectors(_ text: String, into selectors: inout Set<String>) {
