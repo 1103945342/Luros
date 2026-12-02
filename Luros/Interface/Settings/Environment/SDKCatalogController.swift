@@ -289,46 +289,39 @@ final class SDKCatalogController: TableController {
 
 extension SDKCatalogController: UIDocumentPickerDelegate {
     /// An archive goes to the host as a descriptor; a folder cannot, so it
-    /// is copied into the inbox first and imported from there. Coordinates the
-    /// read off the main thread so iCloud Drive items download before opening.
+    /// is copied into the inbox first and imported from there.
     @objc dynamic func documentPicker(_: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        let effectiveName = FileBrowserListing.iCloudPlaceholderTargetName(for: url.lastPathComponent)
-            ?? url.lastPathComponent
         // an SDK exported by Luros is a transfer file, not an archive to unpack
-        if TransferKind(fileName: effectiveName) != nil {
+        if TransferKind(fileName: url.lastPathComponent) != nil {
             TransferOpener.open(url, from: self, pushingOnto: navigationController)
             return
         }
-        let inboxURL = inbox
-        view.isUserInteractionEnabled = false
-        Task { [weak self] in
-            do {
-                let prepared: (SDKSource, [OwnedDescriptor]) = try await SecurityScopedFileReader.coordinateRead(at: url) { local in
-                    if (try? local.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                        let name = local.lastPathComponent
-                        let target = inboxURL.appendingPathComponent(name, isDirectory: true)
-                        try? FileManager.default.createDirectory(at: inboxURL, withIntermediateDirectories: false)
-                        if !FileManager.default.fileExists(atPath: target.path) {
-                            try FileManager.default.copyItem(at: local, to: target)
-                        }
-                        return (.inbox(path: name), [])
-                    }
-                    let descriptor = open(local.path, O_RDONLY | O_CLOEXEC)
-                    guard descriptor >= 0 else {
-                        let reason = String(cString: strerror(errno))
-                        throw LurosError(.badRequest, String(localized: "Unable to read the file: \(reason)"))
-                    }
-                    return (.file(DescriptorSlot(index: 0)), [OwnedDescriptor(adopting: descriptor)])
-                }
-                guard let self else { return }
-                view.isUserInteractionEnabled = true
-                importSDK(prepared.0, descriptors: prepared.1)
-            } catch {
-                guard let self else { return }
-                view.isUserInteractionEnabled = true
-                presentNotice(title: "Unable to Import", message: error.readableMessage)
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped {
+                url.stopAccessingSecurityScopedResource()
             }
         }
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+            let target = inbox.appendingPathComponent(url.lastPathComponent, isDirectory: true)
+            do {
+                try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: false)
+                if !FileManager.default.fileExists(atPath: target.path) {
+                    try FileManager.default.copyItem(at: url, to: target)
+                }
+                importSDK(.inbox(path: url.lastPathComponent))
+            } catch {
+                presentNotice(title: "Unable to Import", message: error.readableMessage)
+            }
+            return
+        }
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let reason = String(cString: strerror(errno))
+            presentNotice(title: "Unable to Import", message: String(localized: "Unable to read the file: \(reason)"))
+            return
+        }
+        importSDK(.file(DescriptorSlot(index: 0)), descriptors: [OwnedDescriptor(adopting: descriptor)])
     }
 }

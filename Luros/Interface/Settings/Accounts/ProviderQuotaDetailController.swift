@@ -24,8 +24,8 @@ final class ProviderQuotaDetailController: TableController {
         case cooldown
         case errorSummary
         case noQuotaData
-        case balance(String)
-        case window(String)
+        case balance(String, Int)
+        case window(String, Int)
         case refresh
         case openBilling
         case editAccount
@@ -43,8 +43,8 @@ final class ProviderQuotaDetailController: TableController {
         case cooldown(String)
         case errorSummary(String)
         case noQuotaData
-        case balance(AgentQuotaBalance)
-        case window(AgentQuotaWindow)
+        case balance(AgentQuotaBalance, occurrence: Int)
+        case window(AgentQuotaWindow, occurrence: Int)
         case refresh(Bool)
         case openBilling
         case editAccount(Bool)
@@ -62,8 +62,8 @@ final class ProviderQuotaDetailController: TableController {
             case .cooldown: .cooldown
             case .errorSummary: .errorSummary
             case .noQuotaData: .noQuotaData
-            case let .balance(balance): .balance(balance.id)
-            case let .window(window): .window(window.id)
+            case let .balance(balance, occurrence): .balance(balance.id, occurrence)
+            case let .window(window, occurrence): .window(window.id, occurrence)
             case .refresh: .refresh
             case .openBilling: .openBilling
             case .editAccount: .editAccount
@@ -282,10 +282,20 @@ final class ProviderQuotaDetailController: TableController {
         sections.append((.overview, overviewRows))
 
         if let balances = snapshot?.balances, !balances.isEmpty {
-            sections.append((.balances, balances.map(Row.balance)))
+            var occurrences: [String: Int] = [:]
+            sections.append((.balances, balances.map { balance in
+                let occurrence = occurrences[balance.id, default: 0]
+                occurrences[balance.id] = occurrence + 1
+                return .balance(balance, occurrence: occurrence)
+            }))
         }
         if let windows = snapshot?.windows, !windows.isEmpty {
-            sections.append((.windows, windows.map(Row.window)))
+            var occurrences: [String: Int] = [:]
+            sections.append((.windows, windows.map { window in
+                let occurrence = occurrences[window.id, default: 0]
+                occurrences[window.id] = occurrence + 1
+                return .window(window, occurrence: occurrence)
+            }))
         }
 
         var actionRows: [Row] = []
@@ -350,9 +360,9 @@ final class ProviderQuotaDetailController: TableController {
             cell.contentConfiguration = content
             cell.selectionStyle = .none
             return cell
-        case let .balance(balance):
+        case let .balance(balance, _):
             return balanceCell(balance)
-        case let .window(window):
+        case let .window(window, _):
             return QuotaWindowCell(window: window)
         case let .refresh(isRefreshing):
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)

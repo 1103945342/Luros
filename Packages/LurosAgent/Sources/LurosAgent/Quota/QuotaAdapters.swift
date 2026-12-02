@@ -627,14 +627,15 @@ public enum QuotaAdapters {
             throw QuotaAdapterError.undecodable
         }
 
-        var windows: [AgentQuotaWindow] = []
-        var rateLimitReached = false
-        if let rateLimit = (root["rate_limit"] as? [String: Any]) ?? (root["rateLimits"] as? [String: Any]) {
-            if boolValue(rateLimit["limit_reached"]) == true || boolValue(rateLimit["allowed"]) == false {
-                rateLimitReached = true
-            }
-            windows.append(contentsOf: parseCodexRateLimit(rateLimit, prefixID: nil, prefixName: nil, now: now))
-        }
+        let rateLimit = (root["rate_limit"] as? [String: Any]) ?? (root["rateLimits"] as? [String: Any])
+        let primaryWindows = rateLimit.map {
+            parseCodexRateLimit($0, prefixID: nil, prefixName: nil, now: now)
+        } ?? []
+        let rateLimitReached = rateLimit.map {
+            (boolValue($0["limit_reached"]) ?? boolValue($0["limitReached"])) == true
+                || boolValue($0["allowed"]) == false
+        } ?? false
+        var windows = primaryWindows
         if let codeReview = root["code_review_rate_limit"] as? [String: Any] {
             windows.append(contentsOf: parseCodexRateLimit(codeReview, prefixID: "code_review", prefixName: "Code Review", now: now))
         }
@@ -649,7 +650,6 @@ public enum QuotaAdapters {
 
         let planName = (root["plan_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let isWorkspacePlan = isCodexWorkspacePlan(planName)
-        let effectiveAccountId = sanitizedCodexAccountID(root["account_id"] as? String) ?? sanitizedCodexAccountID(accountId)
 
         var spendControlReached = false
         var hasIndividualSpendLimit = false
@@ -683,16 +683,16 @@ public enum QuotaAdapters {
         let shouldFetchWorkspaceBalance = creditBalance == nil && !unlimited && (hasCredits || isWorkspacePlan)
         let shouldFetchMonthlyUsage = !hasIndividualSpendLimit && isWorkspacePlan
 
-        if let safeAccountId = effectiveAccountId, shouldFetchWorkspaceBalance || shouldFetchMonthlyUsage {
+        if shouldFetchWorkspaceBalance || shouldFetchMonthlyUsage {
             async let fetchedBalance = fetchCodexWorkspaceRemainingBalance(
                 enabled: shouldFetchWorkspaceBalance,
-                accountId: safeAccountId,
+                accountId: accountId,
                 accessToken: credentials.access,
                 transport: transport,
             )
             async let fetchedMonthly = fetchCodexWorkspaceMonthlyUsage(
                 enabled: shouldFetchMonthlyUsage,
-                accountId: safeAccountId,
+                accountId: accountId,
                 accessToken: credentials.access,
                 transport: transport,
             )
@@ -705,6 +705,7 @@ public enum QuotaAdapters {
                 if let limit = monthlyUsage.limit, limit >= 0 {
                     let used = monthlyUsage.used.map { max(0, $0) }
                     let remaining = used.map { max(0, limit - $0) }
+                    let capped = spendControlReached || limit == 0 || remaining == 0
                     if limit > 0, let used {
                         let usedPercent = spendControlReached
                             ? Decimal(100)
@@ -715,14 +716,14 @@ public enum QuotaAdapters {
                             usedPercent: usedPercent,
                             windowSeconds: nil,
                             resetsAt: nil,
-                            status: spendControlReached ? "reached" : nil,
+                            status: capped ? "reached" : nil,
                         ))
                     }
                     balances.append(AgentQuotaBalance(
                         id: "codex-spend-control",
                         currency: nil,
                         unitLabel: monthlyUsage.unitLabel,
-                        isAvailable: !spendControlReached && (remaining ?? limit) > 0,
+                        isAvailable: !capped,
                         total: limit,
                         used: used,
                         remaining: remaining,
@@ -740,25 +741,23 @@ public enum QuotaAdapters {
             }
         }
 
+        let creditsAvailable = !overageLimitReached && (unlimited || (creditBalance.map { $0 > 0 } ?? hasCredits))
         if hasCredits || unlimited || creditBalance != nil {
-            let creditsAvailable = unlimited || (creditBalance.map { $0 > 0 } ?? (hasCredits && !overageLimitReached))
-            let useCreditUnit = isWorkspacePlan || (credits != nil && creditBalance != nil && !unlimited && hasCredits)
             balances.append(AgentQuotaBalance(
                 id: "codex-credits",
-                currency: useCreditUnit ? nil : "USD",
-                unitLabel: useCreditUnit ? "credits" : nil,
+                currency: isWorkspacePlan ? nil : "USD",
+                unitLabel: isWorkspacePlan ? "credits" : nil,
                 isAvailable: creditsAvailable,
                 total: creditBalance,
                 remaining: creditBalance,
-                isUnlimited: unlimited,
+                isUnlimited: unlimited && !overageLimitReached,
             ))
         }
 
         let reachedKind = (root["rate_limit_reached_type"] as? [String: Any])?["type"] as? String
         let hasReachedType = reachedKind != nil && reachedKind != "unknown"
-        let hasAvailableCredits = balances.contains { $0.isAvailable || $0.isUnlimited }
-        let windowsExhausted = windows.contains { $0.usedPercent >= 100 }
-        let exhausted = spendControlReached || hasReachedType || ((rateLimitReached || windowsExhausted) && !hasAvailableCredits)
+        let primaryWindowsExhausted = primaryWindows.contains { $0.usedPercent >= 100 }
+        let exhausted = spendControlReached || hasReachedType || ((rateLimitReached || primaryWindowsExhausted) && !creditsAvailable)
         let hasQuotaFigures = !windows.isEmpty || !balances.isEmpty
         let status: AgentQuotaStatus = if exhausted {
             .exhausted
@@ -805,10 +804,10 @@ public enum QuotaAdapters {
     }
 
     private static func resolveCodexAccountID(credentials: OAuthCredentials) -> String? {
-        if case let .string(stored)? = credentials.extras["accountId"], !stored.isEmpty {
-            return stored
+        if case let .string(stored)? = credentials.extras["accountId"], let id = sanitizedCodexAccountID(stored) {
+            return id
         }
-        if let claimed = OpenAICodexOAuthProvider.extractAccountId(fromJWT: credentials.access), !claimed.isEmpty {
+        if let claimed = sanitizedCodexAccountID(OpenAICodexOAuthProvider.extractAccountId(fromJWT: credentials.access)) {
             return claimed
         }
         return extractFallbackCodexAccountID(fromJWT: credentials.access)
@@ -825,39 +824,20 @@ public enum QuotaAdapters {
         guard let data = Data(base64Encoded: base64),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
-        if let direct = obj["https://api.openai.com/auth/account_id"] as? String, !direct.isEmpty {
-            return direct
-        }
-        if let direct = obj["account_id"] as? String, !direct.isEmpty {
-            return direct
-        }
-        if let auth = obj["https://api.openai.com/auth"] as? [String: Any] {
-            if let id = auth["chatgpt_account_id"] as? String, !id.isEmpty {
-                return id
-            }
-            if let orgs = auth["organizations"] as? [[String: Any]] {
-                if let preferred = orgs.first(where: { boolValue($0["is_default"]) == true }),
-                   let id = preferred["id"] as? String, !id.isEmpty
-                {
-                    return id
-                }
-                if let first = orgs.first?["id"] as? String, !first.isEmpty {
-                    return first
-                }
-            }
-        }
-        return nil
+        return sanitizedCodexAccountID(obj["https://api.openai.com/auth/account_id"] as? String)
+            ?? sanitizedCodexAccountID(obj["account_id"] as? String)
     }
 
     private static func sanitizedCodexAccountID(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
+              !trimmed.hasPrefix("org-"),
               trimmed.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") })
         else { return nil }
         return trimmed
     }
 
-    private static func isCodexWorkspacePlan(_ planName: String?) -> Bool {
+    static func isCodexWorkspacePlan(_ planName: String?) -> Bool {
         guard let lower = planName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !lower.isEmpty
         else { return false }
@@ -952,6 +932,7 @@ public enum QuotaAdapters {
         let resetAt = dateFromUnix(detail["reset_at"])
             ?? intValue(detail["reset_after_seconds"]).flatMap { $0 >= 0 ? now.addingTimeInterval(TimeInterval($0)) : nil }
 
+        let capped = reached || (remaining ?? limit).map { $0 <= 0 } == true || computedUsedPercent == 100
         let window = computedUsedPercent.map { pct in
             AgentQuotaWindow(
                 id: "spendControl",
@@ -959,7 +940,7 @@ public enum QuotaAdapters {
                 usedPercent: pct,
                 windowSeconds: nil,
                 resetsAt: resetAt,
-                status: reached ? "reached" : nil,
+                status: capped ? "reached" : nil,
             )
         }
         let balance: AgentQuotaBalance? = if limit != nil || used != nil || remaining != nil {
@@ -967,7 +948,7 @@ public enum QuotaAdapters {
                 id: "codex-spend-control",
                 currency: nil,
                 unitLabel: unitLabel,
-                isAvailable: !reached && ((remaining ?? 1) > 0),
+                isAvailable: !capped,
                 total: limit,
                 used: used,
                 remaining: remaining,
@@ -991,16 +972,19 @@ public enum QuotaAdapters {
         ]
         for (slot, obj) in slots {
             guard let obj else { continue }
-            let used = decimalValue(obj["used_percent"] ?? obj["usedPercent"])
-                ?? decimalValue(obj["remaining_percent"] ?? obj["remainingPercent"]).map { Decimal(100) - $0 }
+            let remaining = decimalValue(obj["remaining_percent"]) ?? decimalValue(obj["remainingPercent"])
+            let used = decimalValue(obj["used_percent"])
+                ?? decimalValue(obj["usedPercent"])
+                ?? remaining.map { Decimal(100) - $0 }
             guard let used else { continue }
+            let minutes = intValue(obj["window_duration_mins"]) ?? intValue(obj["windowDurationMins"])
             let seconds = intValue(obj["limit_window_seconds"])
-                ?? intValue(obj["window_duration_mins"] ?? obj["windowDurationMins"]).map { $0 * 60 }
+                ?? minutes.flatMap { (0...(Int.max / 60)).contains($0) ? $0 * 60 : nil }
             if let seconds, seconds <= 0 { continue }
-            let resetAt = dateFromUnix(obj["reset_at"] ?? obj["resetsAt"])
-                ?? intValue(obj["reset_after_seconds"] ?? obj["resetAfterSeconds"]).flatMap {
-                    $0 >= 0 ? now.addingTimeInterval(TimeInterval($0)) : nil
-                }
+            let resetAfter = intValue(obj["reset_after_seconds"]) ?? intValue(obj["resetAfterSeconds"])
+            let resetAt = dateFromUnix(obj["reset_at"])
+                ?? dateFromUnix(obj["resetsAt"])
+                ?? resetAfter.flatMap { $0 >= 0 ? now.addingTimeInterval(TimeInterval($0)) : nil }
             let id: String
             let label: String
             if let prefixID {

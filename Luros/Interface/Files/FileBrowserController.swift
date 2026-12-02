@@ -699,39 +699,27 @@ final class FileBrowserController: UIViewController {
             return
         }
         let url = entry.url
-        let name = entry.displayName
+        let name = entry.name
         // Read first to tell text by its contents rather than by its
         // extension: source files without a registered UTI still use the
         // editor, while images, audio and documents go to Quick Look.
         Task { [weak self] in
-            let targetURL: URL
-            if entry.isCloudPlaceholder {
-                do {
-                    targetURL = try await SecurityScopedFileReader.materializeIfCloudPlaceholder(at: url)
-                    self?.load()
-                } catch {
-                    self?.presentNotice(title: "Unable to Open File", message: error.readableMessage)
-                    return
-                }
-            } else {
-                targetURL = url
-            }
             let isText = (try? await Task.detached(priority: .userInitiated) {
-                try ProjectFileContent.read(at: targetURL)
+                try ProjectFileContent.read(at: url)
             }.value) != nil
             guard let self else { return }
             guard isText else {
-                guard QLPreviewController.canPreview(targetURL as NSURL) else {
+                guard QLPreviewController.canPreview(url as NSURL) else {
                     presentNotice(
                         title: "Unable to Open File",
-                        message: FileBrowserListing.openReason(for: targetURL).errorDescription ?? ""
+                        message: FileBrowserListing.openReason(for: url).errorDescription ?? ""
                     )
                     return
                 }
-                present(ProjectFilePreviewController(url: targetURL), animated: true)
+                present(ProjectFilePreviewController(url: url), animated: true)
                 return
             }
-            guard let editor = await FileEditorController.prepare(url: targetURL, relativePath: name, line: nil) else {
+            guard let editor = await FileEditorController.prepare(url: url, relativePath: name, line: nil) else {
                 presentNotice(title: "Unable to Open File", message: String(localized: "The file could not be read."))
                 return
             }
@@ -739,7 +727,7 @@ final class FileBrowserController: UIViewController {
             // record is shown, and not written, wherever the link led. The
             // guard holds the policy and the file as they were, not this page,
             // so closing the browser does not open the file for writing.
-            let writeGuard = FileBrowserWriteGuard(url: targetURL, policy: policy)
+            let writeGuard = FileBrowserWriteGuard(url: url, policy: policy)
             editor.writeRefusal = { writeGuard.refusal() }
             // Asked again inside the editor's write, next to the file.
             editor.writeGuard = { writeGuard.refusal() }
@@ -892,7 +880,6 @@ final class FileBrowserController: UIViewController {
         case .projects: String(localized: "Projects")
         case .home: String(localized: "Mobile Home")
         case .documents: String(localized: "Documents")
-        case .iCloudDrive: String(localized: "iCloud Drive")
         case .bootstrap: String(localized: "Jailbreak Root")
         case .device: String(localized: "This Device")
         }
@@ -905,7 +892,6 @@ final class FileBrowserController: UIViewController {
         case .projects: "folder"
         case .home: "house"
         case .documents: "folder"
-        case .iCloudDrive: "icloud"
         case .bootstrap: "wrench.and.screwdriver"
         case .device: "iphone"
         }
@@ -924,7 +910,7 @@ extension FileBrowserController: UITableViewDataSource {
         guard rows.indices.contains(indexPath.row) else { return cell }
         let entry = rows[indexPath.row]
         var content = cell.defaultContentConfiguration()
-        content.text = entry.displayName
+        content.text = entry.name
         content.secondaryText = subtitle(for: entry)
         content.image = UIImage(systemName: symbol(for: entry))
         content.imageProperties.maximumSize = CGSize(width: 22, height: 22)
@@ -936,13 +922,10 @@ extension FileBrowserController: UITableViewDataSource {
     }
 
     private func symbol(for entry: FileBrowserEntry) -> String {
-        if entry.isCloudPlaceholder {
-            return "icloud.and.arrow.down"
-        }
         switch entry.kind {
-        case .directory: return "folder"
-        case .file: return "doc.text"
-        case .link(_): return "link"
+        case .directory: "folder"
+        case .file: "doc.text"
+        case .link(_): "link"
         }
     }
 
@@ -950,9 +933,6 @@ extension FileBrowserController: UITableViewDataSource {
     /// elsewhere, and how large a file is. A folder that is none of those says
     /// nothing more.
     private func subtitle(for entry: FileBrowserEntry) -> String? {
-        if entry.isCloudPlaceholder {
-            return String(localized: "In iCloud")
-        }
         if case .record = accessByPath[entry.url.path] ?? policy.access(to: entry.url) {
             return String(localized: "Managed elsewhere")
         }
