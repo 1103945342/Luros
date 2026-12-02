@@ -385,6 +385,11 @@ public actor QuotaCoordinator {
 
             let status: AgentQuotaStatus = isPermanent ? .circuitBroken : .cooldown
             let summary = errorSummary(for: error)
+            let planName: String? = if case let .usageNotReported(planName) = error {
+                planName ?? existing?.snapshot.planName
+            } else {
+                existing?.snapshot.planName
+            }
             let fallbackKind: AgentQuotaPoolKind = QuotaPoolIdentity.isOAuthSubscription(account.provider) && !account.usesAPIKey
                 ? .window
                 : .balance
@@ -402,7 +407,7 @@ public actor QuotaCoordinator {
                 status: status,
                 balances: existing?.snapshot.balances ?? [],
                 windows: existing?.snapshot.windows ?? [],
-                planName: existing?.snapshot.planName,
+                planName: planName,
                 relayKind: existing?.snapshot.relayKind,
                 billingURL: existing?.snapshot.billingURL ?? QuotaPoolIdentity.billingURL(for: account.provider, baseURL: baseURL),
                 updatedAt: existing?.snapshot.updatedAt ?? now,
@@ -482,6 +487,7 @@ public actor QuotaCoordinator {
         case let .httpStatus(_, summary): summary
         case .undecodable: "Response format could not be parsed."
         case .missingAccountIdentifier: "Missing ChatGPT account identifier."
+        case .usageNotReported: "The provider returned no usage windows or credit balances."
         case .relayProbeExhausted: "No supported billing/usage endpoint detected; paused for 24h."
         }
     }

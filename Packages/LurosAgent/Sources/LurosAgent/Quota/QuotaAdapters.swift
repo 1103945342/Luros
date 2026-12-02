@@ -78,6 +78,7 @@ public enum QuotaAdapterError: Error, Sendable {
     case httpStatus(Int, summary: String)
     case undecodable
     case missingAccountIdentifier
+    case usageNotReported(planName: String?)
     case relayProbeExhausted
 
     public var isPermanentEndpointFailure: Bool {
@@ -658,13 +659,13 @@ public enum QuotaAdapters {
         if let spendControl = root["spend_control"] as? [String: Any] {
             spendControlReached = boolValue(spendControl["reached"]) == true
             if let individual = spendControl["individual_limit"] as? [String: Any] {
-                hasIndividualSpendLimit = true
                 let parsed = parseCodexSpendControlLimit(
                     individual,
                     reached: spendControlReached,
                     unitLabel: "credits",
                     now: now,
                 )
+                hasIndividualSpendLimit = parsed.window != nil || parsed.balance != nil
                 if let window = parsed.window {
                     windows.append(window)
                 }
@@ -702,25 +703,27 @@ public enum QuotaAdapters {
                 creditBalance = workspaceBalance
             }
             if let monthlyUsage {
-                if let limit = monthlyUsage.limit, limit > 0 {
-                    let used = max(0, monthlyUsage.used ?? 0)
-                    let remaining = max(0, limit - used)
-                    let usedPercent = spendControlReached
-                        ? Decimal(100)
-                        : min(Decimal(100), max(Decimal(0), (used / limit) * Decimal(100)))
-                    windows.append(AgentQuotaWindow(
-                        id: "spendControl",
-                        label: "Monthly Spend Limit",
-                        usedPercent: usedPercent,
-                        windowSeconds: nil,
-                        resetsAt: nil,
-                        status: spendControlReached ? "reached" : nil,
-                    ))
+                if let limit = monthlyUsage.limit, limit >= 0 {
+                    let used = monthlyUsage.used.map { max(0, $0) }
+                    let remaining = used.map { max(0, limit - $0) }
+                    if limit > 0, let used {
+                        let usedPercent = spendControlReached
+                            ? Decimal(100)
+                            : min(Decimal(100), (used / limit) * Decimal(100))
+                        windows.append(AgentQuotaWindow(
+                            id: "spendControl",
+                            label: "Monthly Spend Limit",
+                            usedPercent: usedPercent,
+                            windowSeconds: nil,
+                            resetsAt: nil,
+                            status: spendControlReached ? "reached" : nil,
+                        ))
+                    }
                     balances.append(AgentQuotaBalance(
                         id: "codex-spend-control",
                         currency: nil,
                         unitLabel: monthlyUsage.unitLabel,
-                        isAvailable: !spendControlReached && remaining > 0,
+                        isAvailable: !spendControlReached && (remaining ?? limit) > 0,
                         total: limit,
                         used: used,
                         remaining: remaining,
@@ -757,6 +760,9 @@ public enum QuotaAdapters {
         let hasAvailableCredits = balances.contains { $0.isAvailable || $0.isUnlimited }
         let windowsExhausted = windows.contains { $0.usedPercent >= 100 }
         let exhausted = spendControlReached || hasReachedType || ((rateLimitReached || windowsExhausted) && !hasAvailableCredits)
+        if !exhausted, windows.isEmpty, balances.isEmpty {
+            throw QuotaAdapterError.usageNotReported(planName: planName)
+        }
         let poolKind: AgentQuotaPoolKind = (windows.isEmpty && !balances.isEmpty) ? .balance : .window
 
         return AgentQuotaSnapshot(
@@ -877,12 +883,12 @@ public enum QuotaAdapters {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
         let nested = root["data"] as? [String: Any]
-        return decimalValue(
-            root["balance"]
-                ?? root["remaining_balance"]
-                ?? nested?["balance"]
-                ?? nested?["remaining_balance"],
-        )
+        return [
+            root["balance"],
+            root["remaining_balance"],
+            nested?["balance"],
+            nested?["remaining_balance"],
+        ].lazy.compactMap(decimalValue).first
     }
 
     private static func fetchCodexWorkspaceMonthlyUsage(
@@ -1774,8 +1780,8 @@ public enum QuotaAdapters {
 
     public static func decimalValue(_ value: Any?) -> Decimal? {
         guard let value, !(value is NSNull) else { return nil }
-        if value is Bool { return nil }
         if let number = value as? NSNumber {
+            // NSNumber can bridge numeric 0 and 1 to Bool. Check the JSON value's actual type.
             if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
             let decimal = number.decimalValue
             return decimal.isNaN ? nil : decimal

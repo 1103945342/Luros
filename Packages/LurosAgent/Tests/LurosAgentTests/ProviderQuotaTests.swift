@@ -391,8 +391,8 @@ struct ProviderQuotaTests {
             {
               "plan_type": "pro",
               "rate_limit": {
-                "primary_window": {"used_percent": 18, "limit_window_seconds": 18000, "reset_at": 1800000000},
-                "secondary_window": {"used_percent": 44, "limit_window_seconds": 604800, "reset_at": 1800500000}
+                "primary_window": {"used_percent": 0, "limit_window_seconds": 18000, "reset_at": 1800000000},
+                "secondary_window": {"used_percent": 1, "limit_window_seconds": 604800, "reset_at": 1800500000}
               }
             }
             """
@@ -415,10 +415,12 @@ struct ProviderQuotaTests {
         )
         #expect(res.snapshot.planName == "pro")
         #expect(res.snapshot.windows.count == 2)
-        #expect(res.snapshot.windows[0].id == "fiveHour")
-        #expect(res.snapshot.windows[0].usedPercent == Decimal(18))
-        #expect(res.snapshot.windows[1].id == "sevenDay")
-        #expect(res.snapshot.windows[1].usedPercent == Decimal(44))
+        let primary = try #require(res.snapshot.windows.first { $0.id == "fiveHour" })
+        let secondary = try #require(res.snapshot.windows.first { $0.id == "sevenDay" })
+        #expect(primary.usedPercent == Decimal(0))
+        #expect(secondary.usedPercent == Decimal(1))
+        #expect(QuotaAdapters.decimalValue(NSNumber(value: false)) == nil)
+        #expect(QuotaAdapters.decimalValue(NSNumber(value: true)) == nil)
     }
 
     @Test
@@ -444,19 +446,19 @@ struct ProviderQuotaTests {
                   },
                   "spend_control": {
                     "reached": false,
-                    "individual_limit": null
+                    "individual_limit": {}
                   }
                 }
                 """
                 return (200, [:], Data(body.utf8))
             case "/backend-api/accounts/team-ws-1/remaining_balance":
-                return (200, [:], Data(#"{"balance": "3200.5"}"#.utf8))
+                return (200, [:], Data(#"{"balance": null, "data": {"remaining_balance": "3200.5"}}"#.utf8))
             case "/backend-api/accounts/team-ws-1/spend-controls/current-user/monthly-usage":
                 let body = """
                 {
                   "balance_unit": "credit",
                   "effective_monthly_limit": {"limit": 7000, "enforcement_mode": "HARD_CAP"},
-                  "current_month_usage": 1750
+                  "current_month_usage": 0
                 }
                 """
                 return (200, [:], Data(body.utf8))
@@ -482,12 +484,12 @@ struct ProviderQuotaTests {
         #expect(res.snapshot.planName == "team")
         #expect(res.snapshot.status == .available)
         let spendWindow = try #require(res.snapshot.windows.first { $0.id == "spendControl" })
-        #expect(spendWindow.usedPercent == Decimal(25))
+        #expect(spendWindow.usedPercent == Decimal(0))
         let spendBalance = try #require(res.snapshot.balances.first { $0.id == "codex-spend-control" })
         #expect(spendBalance.unitLabel == "credits")
         #expect(spendBalance.total == Decimal(7000))
-        #expect(spendBalance.used == Decimal(1750))
-        #expect(spendBalance.remaining == Decimal(5250))
+        #expect(spendBalance.used == Decimal(0))
+        #expect(spendBalance.remaining == Decimal(7000))
         let creditBalance = try #require(res.snapshot.balances.first { $0.id == "codex-credits" })
         #expect(creditBalance.unitLabel == "credits")
         #expect(creditBalance.remaining == Decimal(string: "3200.5"))
@@ -550,6 +552,46 @@ struct ProviderQuotaTests {
         #expect(spendWindow.usedPercent == Decimal(32))
         let spendBalance = try #require(res.snapshot.balances.first { $0.id == "codex-spend-control" })
         #expect(spendBalance.remaining == Decimal(17000))
+    }
+
+    @Test
+    func `Empty Codex Team refresh retains the last usage figures and timestamp`() async throws {
+        let store = QuotaCacheStore(dataRoot: try makeTempRoot())
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let previous = AgentQuotaSnapshot(
+            poolID: "oauth:openai-codex",
+            provider: .openAICodex,
+            kind: .window,
+            source: .activeAPI,
+            status: .available,
+            windows: [AgentQuotaWindow(id: "fiveHour", label: "5-Hour Window", usedPercent: 25)],
+            updatedAt: now.addingTimeInterval(-60),
+        )
+        store.upsertPool(PersistedQuotaPool(poolID: previous.poolID, snapshot: previous))
+        let transport = StubQuotaTransport { req in
+            if req.url?.path == "/backend-api/wham/usage" {
+                return (200, [:], Data(#"{"plan_type":"team","rate_limit":null}"#.utf8))
+            }
+            return (404, [:], Data())
+        }
+        let account = QuotaAccountDescriptor(
+            provider: .openAICodex,
+            storeID: "openai-codex",
+            accountLabel: nil,
+            credentials: OAuthCredentials(
+                access: "tok", refresh: "r", expires: .max, extras: ["accountId": .string("team-ws-empty")],
+            ),
+            usesAPIKey: false,
+        )
+        let coordinator = QuotaCoordinator(store: store, transport: transport, clock: { now })
+
+        let snapshot = await coordinator.snapshot(for: account, mode: .manualRefresh, foreground: true, force: true)
+
+        #expect(snapshot.planName == "team")
+        #expect(snapshot.status == .cooldown)
+        #expect(snapshot.windows == previous.windows)
+        #expect(snapshot.updatedAt == previous.updatedAt)
+        #expect(store.pool(for: previous.poolID)?.snapshot.windows == previous.windows)
     }
 
     @Test
