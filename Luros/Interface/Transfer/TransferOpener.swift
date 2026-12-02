@@ -52,53 +52,32 @@ enum TransferOpener {
 
     /// From a picker: pushed onto `navigation` when the picker's page is in
     /// one already (Settings is a sheet), else as a sheet of its own.
-    /// Coordinates off the main thread so iCloud Drive files can download first.
     static func open(
         _ url: URL,
         from presenter: UIViewController,
         pushingOnto navigation: UINavigationController? = nil,
     ) {
-        let effectiveName = FileBrowserListing.iCloudPlaceholderTargetName(for: url.lastPathComponent)
-            ?? url.lastPathComponent
-        guard let kind = TransferKind(fileName: effectiveName) else {
-            presenter.presentNotice(
-                title: "Not an Luros File",
-                message: "Luros opens toolchains (.apetc), SDKs (.apesdk) and projects (.apeproj).",
-            )
+        let file: TransferFile
+        switch Self.file(at: url) {
+        case let .success(opened):
+            file = opened
+        case let .failure(problem):
+            switch problem {
+            case .unknownKind:
+                presenter.presentNotice(
+                    title: "Not an Luros File",
+                    message: "Luros opens toolchains (.apetc), SDKs (.apesdk) and projects (.apeproj).",
+                )
+            case let .unreadable(reason):
+                presenter.presentNotice(title: "Unable to Open", message: reason)
+            }
             return
         }
-        Task { @MainActor [weak presenter, weak navigation] in
-            let opened: Result<TransferFile, Problem>
-            do {
-                let descriptor = try await SecurityScopedFileReader.coordinateRead(at: url) { local in
-                    try Self.openDescriptor(at: local)
-                }
-                opened = .success(TransferFile(descriptor: descriptor, fileName: effectiveName, kind: kind))
-            } catch let problem as Problem {
-                opened = .failure(problem)
-            } catch {
-                opened = .failure(.unreadable(error.readableMessage))
-            }
-            guard let presenter else { return }
-            switch opened {
-            case let .success(file):
-                let page = TransferImportController(file: file)
-                if let navigation {
-                    navigation.pushViewController(page, animated: true)
-                } else {
-                    presenter.presentPageAsFormSheet(page)
-                }
-            case let .failure(problem):
-                switch problem {
-                case .unknownKind:
-                    presenter.presentNotice(
-                        title: "Not an Luros File",
-                        message: "Luros opens toolchains (.apetc), SDKs (.apesdk) and projects (.apeproj).",
-                    )
-                case let .unreadable(reason):
-                    presenter.presentNotice(title: "Unable to Open", message: reason)
-                }
-            }
+        let page = TransferImportController(file: file)
+        if let navigation {
+            navigation.pushViewController(page, animated: true)
+        } else {
+            presenter.presentPageAsFormSheet(page)
         }
     }
 
@@ -110,8 +89,7 @@ enum TransferOpener {
     /// Opens the file read-only while its security scope lasts. Only a
     /// regular file of one of the three kinds is taken.
     static func file(at url: URL) -> Result<TransferFile, Problem> {
-        let fileName = FileBrowserListing.iCloudPlaceholderTargetName(for: url.lastPathComponent)
-            ?? url.lastPathComponent
+        let fileName = url.lastPathComponent
         guard let kind = TransferKind(fileName: fileName) else { return .failure(.unknownKind) }
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
@@ -119,29 +97,18 @@ enum TransferOpener {
                 url.stopAccessingSecurityScopedResource()
             }
         }
-        do {
-            let owned = try openDescriptor(at: SecurityScopedFileReader.resolvedURL(for: url))
-            return .success(TransferFile(descriptor: owned, fileName: fileName, kind: kind))
-        } catch let problem as Problem {
-            return .failure(problem)
-        } catch {
-            return .failure(.unreadable(error.localizedDescription))
-        }
-    }
-
-    private nonisolated static func openDescriptor(at url: URL) throws -> OwnedDescriptor {
         let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else {
             let reason = String(cString: strerror(errno))
-            throw Problem.unreadable(String(localized: "Unable to read the file: \(reason)"))
+            return .failure(.unreadable(String(localized: "Unable to read the file: \(reason)")))
         }
         let owned = OwnedDescriptor(adopting: descriptor)
         var metadata = stat()
         guard fstat(descriptor, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
-            throw Problem.unreadable(
+            return .failure(.unreadable(
                 String(localized: "This item is not a file. Choose a toolchain, SDK or project file."),
-            )
+            ))
         }
-        return owned
+        return .success(TransferFile(descriptor: owned, fileName: fileName, kind: kind))
     }
 }

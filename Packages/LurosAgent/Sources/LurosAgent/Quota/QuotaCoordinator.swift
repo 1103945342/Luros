@@ -85,7 +85,6 @@ public actor QuotaCoordinator {
         mode: AgentQuotaFetchMode,
         foreground: Bool,
         force: Bool,
-        bypassDebounce: Bool = false,
     ) async -> AgentQuotaSnapshot {
         let now = clock()
         let poolID = QuotaPoolIdentity.poolID(
@@ -133,7 +132,7 @@ public actor QuotaCoordinator {
         // Gating checks (only when endpoint didn't change)
         if !endpointChanged, let existing {
             if mode == .manualRefresh {
-                if !bypassDebounce, let lastManual = existing.lastManualRefreshAt {
+                if let lastManual = existing.lastManualRefreshAt {
                     let debounceUntil = lastManual.addingTimeInterval(Self.manualDebounceInterval)
                     if now < debounceUntil {
                         return projectedSnapshot(
@@ -346,19 +345,7 @@ public actor QuotaCoordinator {
                 store.storeRelayProbe(endpointKey: key, kind: probeKind, now: now)
             }
             var snap = result.snapshot
-            // An empty but successful HTTP reply should follow the normal refresh interval.
-            // Keep the last reported figures and their timestamp visible while retrying.
-            if account.provider == .openAICodex, !account.usesAPIKey,
-               snap.status == .error, let last = existing?.snapshot,
-               !last.windows.isEmpty || !last.balances.isEmpty
-            {
-                snap.kind = last.kind
-                snap.source = last.source
-                snap.windows = last.windows
-                snap.balances = last.balances
-                snap.planName = snap.planName ?? last.planName
-                snap.updatedAt = last.updatedAt
-            }
+            let emptyCodexRefresh = account.provider == .openAICodex && !account.usesAPIKey && snap.status == .error
             snap.nextAllowedAt = nil
             let activeManualDebounce = existing?.lastManualRefreshAt.flatMap { last -> Date? in
                 let until = last.addingTimeInterval(Self.manualDebounceInterval)
@@ -376,7 +363,11 @@ public actor QuotaCoordinator {
                 cooldownUntil: nil,
                 circuitBrokenUntil: nil,
             )
-            store.upsertPool(pool, secretToScrub: account.credentials.access)
+            store.upsertPool(
+                pool,
+                secretToScrub: account.credentials.access,
+                preserveUsageOnEmptyRefresh: emptyCodexRefresh,
+            )
             return store.pool(for: poolID)?.snapshot ?? snap
         } catch let error as QuotaAdapterError {
             if case .relayProbeExhausted = error, let endpointKey {

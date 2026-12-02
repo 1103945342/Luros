@@ -392,39 +392,12 @@ public actor AccountDesk {
         }
 
         let coordinator = quotaCoordinator(for: dataRoot)
-        var snapshots = await coordinator.snapshots(
+        let snapshots = await coordinator.snapshots(
             for: descriptors,
             mode: request.mode,
             foreground: request.foreground,
             force: request.force,
         )
-        if request.mode != .cachedOnly {
-            for index in descriptors.indices where index < snapshots.count {
-                let descriptor = descriptors[index]
-                let snap = snapshots[index]
-                guard !descriptor.usesAPIKey,
-                      !descriptor.credentials.refresh.isEmpty,
-                      snap.status == .cooldown,
-                      snap.errorSummary == "Authentication rejected (401/403)."
-                else { continue }
-                let renewed = await refreshedCredentials(
-                    for: descriptor.provider,
-                    accountID: descriptor.storeID,
-                    credentials: descriptor.credentials,
-                    force: true,
-                )
-                guard renewed.access != descriptor.credentials.access else { continue }
-                var retried = descriptor
-                retried.credentials = renewed
-                snapshots[index] = await coordinator.snapshot(
-                    for: retried,
-                    mode: .manualRefresh,
-                    foreground: request.foreground,
-                    force: true,
-                    bypassDebounce: true,
-                )
-            }
-        }
         return AgentProviderQuotaResponse(quotas: snapshots)
     }
 

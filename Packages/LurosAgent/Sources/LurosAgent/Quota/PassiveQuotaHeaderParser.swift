@@ -178,7 +178,7 @@ public enum PassiveQuotaHeaderParser {
                 continue
             }
             let minutes = codex["\(prefix)-window-minutes"].flatMap(Int.init)
-            let seconds = minutes.flatMap { $0 > 0 ? $0 * 60 : nil }
+            let seconds = minutes.flatMap { (1...(Int.max / 60)).contains($0) ? $0 * 60 : nil }
             let resetAt = parseResetDate(
                 codex["\(prefix)-reset-at"],
                 afterSeconds: codex["\(prefix)-reset-after-seconds"],
@@ -204,12 +204,9 @@ public enum PassiveQuotaHeaderParser {
         let overageLimitReached = codex["x-codex-credits-overage-limit-reached"]?.lowercased() == "true"
         let creditBalance = codex["x-codex-credits-balance"].flatMap(QuotaDecimalCoding.parse)
         let planName = codex["x-codex-plan-type"].flatMap { $0.isEmpty ? nil : $0 }
-        let isWorkspacePlan = planName.map { lower in
-            let p = lower.lowercased()
-            return p.contains("team") || p.contains("business") || p.contains("enterprise") || p.contains("edu") || p.contains("workspace")
-        } ?? false
+        let isWorkspacePlan = QuotaAdapters.isCodexWorkspacePlan(planName)
         if hasCredits || unlimited || creditBalance != nil {
-            let isAvailable = unlimited || (creditBalance.map { $0 > 0 } ?? (hasCredits && !overageLimitReached))
+            let isAvailable = !overageLimitReached && (unlimited || (creditBalance.map { $0 > 0 } ?? hasCredits))
             balances.append(AgentQuotaBalance(
                 id: "codex-credits",
                 currency: isWorkspacePlan ? nil : "USD",
@@ -217,7 +214,7 @@ public enum PassiveQuotaHeaderParser {
                 isAvailable: isAvailable,
                 total: creditBalance,
                 remaining: creditBalance,
-                isUnlimited: unlimited,
+                isUnlimited: unlimited && !overageLimitReached,
             ))
         }
 

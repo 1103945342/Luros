@@ -393,7 +393,8 @@ struct ProviderQuotaTests {
               "rate_limit": {
                 "primary_window": {"used_percent": 0, "limit_window_seconds": 18000, "reset_at": 1800000000},
                 "secondary_window": {"used_percent": 1, "limit_window_seconds": 604800, "reset_at": 1800500000}
-              }
+              },
+              "credits": {"has_credits": true, "balance": "5.50"}
             }
             """
             return (200, [:], Data(body.utf8))
@@ -419,6 +420,7 @@ struct ProviderQuotaTests {
         let secondary = try #require(res.snapshot.windows.first { $0.id == "sevenDay" })
         #expect(primary.usedPercent == Decimal(0))
         #expect(secondary.usedPercent == Decimal(1))
+        #expect(res.snapshot.balances.first?.currency == "USD")
         #expect(QuotaAdapters.decimalValue(NSNumber(value: false)) == nil)
         #expect(QuotaAdapters.decimalValue(NSNumber(value: true)) == nil)
     }
@@ -426,12 +428,13 @@ struct ProviderQuotaTests {
     @Test
     func `Codex Team workspace resolves remaining balance and monthly spend limit when WHAM omits them`() async throws {
         let transport = StubQuotaTransport { req in
+            #expect(req.value(forHTTPHeaderField: "ChatGPT-Account-Id") == "team-ws-1")
             switch req.url?.path {
             case "/backend-api/wham/usage":
                 let body = """
                 {
                   "plan_type": "team",
-                  "account_id": "team-ws-1",
+                  "account_id": "another-workspace",
                   "rate_limit": {
                     "allowed": true,
                     "limit_reached": false,
@@ -470,7 +473,7 @@ struct ProviderQuotaTests {
             access: "codex-team-jwt",
             refresh: "r",
             expires: .max,
-            extras: ["accountId": .string("team-ws-1")],
+            extras: ["accountId": .string("  team-ws-1  ")],
         )
         let res = try await QuotaAdapters.query(
             provider: .openAICodex,
@@ -554,6 +557,117 @@ struct ProviderQuotaTests {
         #expect(spendBalance.remaining == Decimal(17000))
     }
 
+    @Test(arguments: [false, true])
+    func `Codex separates primary exhaustion from Code Review and monthly usage`(mainExhausted: Bool) async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let transport = StubQuotaTransport { req in
+            switch req.url?.path {
+            case "/backend-api/wham/usage":
+                let body = """
+                {
+                  "plan_type": "team",
+                  "rateLimits": {
+                    "limit_reached": null,
+                    "limitReached": \(mainExhausted),
+                    "primary": {
+                      "used_percent": null, "usedPercent": 42,
+                      "window_duration_mins": null, "windowDurationMins": 300,
+                      "reset_at": null, "resetsAt": 1800003600
+                    }
+                  },
+                  "code_review_rate_limit": {"primary_window": {"used_percent": 100}},
+                  "credits": {"has_credits": false, "balance": 0}
+                }
+                """
+                return (200, [:], Data(body.utf8))
+            case "/backend-api/accounts/team-ws/spend-controls/current-user/monthly-usage":
+                let body = mainExhausted
+                    ? #"{"current_month_usage":100}"#
+                    : #"{"effective_monthly_limit":{"limit":100},"current_month_usage":100}"#
+                return (200, [:], Data(body.utf8))
+            default:
+                return (404, [:], Data())
+            }
+        }
+        let snapshot = try await QuotaAdapters.query(
+            provider: .openAICodex,
+            poolID: "oauth:openai-codex",
+            accountLabel: nil,
+            credentials: OAuthCredentials(
+                access: "tok", refresh: "r", expires: .max, extras: ["accountId": .string("team-ws")],
+            ),
+            usesAPIKey: false,
+            cachedRelayProbe: nil,
+            transport: transport,
+            now: now,
+        ).snapshot
+        #expect(snapshot.status == (mainExhausted ? .exhausted : .available))
+        let primary = try #require(snapshot.windows.first { $0.id == "fiveHour" })
+        #expect(primary.usedPercent == Decimal(42))
+        #expect(primary.resetsAt == now.addingTimeInterval(3600))
+        let spendBalance = try #require(snapshot.balances.first {
+            $0.id == (mainExhausted ? "codex-monthly-usage" : "codex-spend-control")
+        })
+        #expect(spendBalance.isUnlimited == mainExhausted)
+        #expect(spendBalance.isAvailable == mainExhausted)
+
+        let store = QuotaCacheStore(dataRoot: try makeTempRoot())
+        store.upsertPool(PersistedQuotaPool(poolID: snapshot.poolID, snapshot: snapshot))
+        let merged = store.mergePassiveUpdate(
+            poolID: snapshot.poolID,
+            provider: .openAICodex,
+            accountLabel: nil,
+            windows: mainExhausted ? [] : [primary],
+            balances: [],
+            planName: "team",
+            isExhausted: false,
+        )
+        #expect(merged.snapshot.status == snapshot.status)
+    }
+
+    @Test
+    func `Codex credit cap overrides a positive credit balance`() async throws {
+        let transport = StubQuotaTransport { req in
+            guard req.url?.path == "/backend-api/wham/usage" else { return (404, [:], Data()) }
+            let body = """
+            {
+              "plan_type": "team",
+              "rate_limit": {"limit_reached": true},
+              "credits": {"has_credits": true, "balance": 25, "overage_limit_reached": true}
+            }
+            """
+            return (200, [:], Data(body.utf8))
+        }
+        let snapshot = try await QuotaAdapters.query(
+            provider: .openAICodex,
+            poolID: "oauth:openai-codex",
+            accountLabel: nil,
+            credentials: OAuthCredentials(
+                access: "tok", refresh: "r", expires: .max, extras: ["accountId": .string("team-ws-cap")],
+            ),
+            usesAPIKey: false,
+            cachedRelayProbe: nil,
+            transport: transport,
+        ).snapshot
+
+        #expect(snapshot.status == .exhausted)
+        let credit = try #require(snapshot.balances.first { $0.id == "codex-credits" })
+        #expect(credit.remaining == Decimal(25))
+        #expect(!credit.isAvailable)
+
+        let headers = PassiveQuotaHeaderParser.parse(
+            storeID: "openai-codex",
+            statusCode: 429,
+            headers: [
+                "x-codex-credits-has-credits": "true",
+                "x-codex-credits-balance": "25",
+                "x-codex-credits-overage-limit-reached": "true",
+            ],
+        )
+        #expect(headers?.isExhausted == true)
+        #expect(headers?.balances.first?.isAvailable == false)
+    }
+
     @Test
     func `Empty Codex Team refresh retains the last usage figures and timestamp`() async throws {
         let store = QuotaCacheStore(dataRoot: try makeTempRoot())
@@ -613,6 +727,46 @@ struct ProviderQuotaTests {
         #expect(refreshed.status == .available)
         #expect(refreshed.windows.first?.usedPercent == Decimal(1))
         #expect(refreshed.updatedAt == nextCheck)
+    }
+
+    @Test
+    func `Empty active Codex refresh keeps usage observed during the request`() async throws {
+        let store = QuotaCacheStore(dataRoot: try makeTempRoot())
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let observedAt = now.addingTimeInterval(1)
+        let window = AgentQuotaWindow(id: "fiveHour", label: "5-Hour Window", usedPercent: 73)
+        let poolID = "oauth:openai-codex"
+        let transport = StubQuotaTransport { req in
+            guard req.url?.path == "/backend-api/wham/usage" else { return (404, [:], Data()) }
+            store.mergePassiveUpdate(
+                poolID: poolID,
+                provider: .openAICodex,
+                accountLabel: nil,
+                windows: [window],
+                balances: [],
+                planName: "team",
+                isExhausted: false,
+                now: observedAt,
+            )
+            return (200, [:], Data(#"{"plan_type":"team","rate_limit":null}"#.utf8))
+        }
+        let account = QuotaAccountDescriptor(
+            provider: .openAICodex,
+            storeID: "openai-codex",
+            accountLabel: nil,
+            credentials: OAuthCredentials(
+                access: "tok", refresh: "r", expires: .max, extras: ["accountId": .string("team-ws")],
+            ),
+            usesAPIKey: false,
+        )
+        let coordinator = QuotaCoordinator(store: store, transport: transport, clock: { now })
+
+        let snapshot = await coordinator.snapshot(for: account, mode: .manualRefresh, foreground: true, force: true)
+
+        #expect(snapshot.status == .available)
+        #expect(snapshot.windows == [window])
+        #expect(snapshot.updatedAt == observedAt)
+        #expect(snapshot.errorSummary == nil)
     }
 
     @Test
