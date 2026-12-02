@@ -588,10 +588,31 @@ struct ProviderQuotaTests {
         let snapshot = await coordinator.snapshot(for: account, mode: .manualRefresh, foreground: true, force: true)
 
         #expect(snapshot.planName == "team")
-        #expect(snapshot.status == .cooldown)
+        #expect(snapshot.status == .error)
         #expect(snapshot.windows == previous.windows)
         #expect(snapshot.updatedAt == previous.updatedAt)
+        #expect(snapshot.cooldownUntil == nil)
         #expect(store.pool(for: previous.poolID)?.snapshot.windows == previous.windows)
+
+        let nextCheck = now.addingTimeInterval(QuotaCoordinator.foregroundSubscriptionInterval + 1)
+        let refreshedTransport = StubQuotaTransport { req in
+            guard req.url?.path == "/backend-api/wham/usage" else { return (404, [:], Data()) }
+            let body = """
+            {
+              "plan_type": "team",
+              "rate_limit": {
+                "primary_window": {"used_percent": 1, "limit_window_seconds": 18000}
+              }
+            }
+            """
+            return (200, [:], Data(body.utf8))
+        }
+        let nextCoordinator = QuotaCoordinator(store: store, transport: refreshedTransport, clock: { nextCheck })
+        let refreshed = await nextCoordinator.snapshot(for: account, mode: .attentionGated, foreground: true, force: false)
+
+        #expect(refreshed.status == .available)
+        #expect(refreshed.windows.first?.usedPercent == Decimal(1))
+        #expect(refreshed.updatedAt == nextCheck)
     }
 
     @Test

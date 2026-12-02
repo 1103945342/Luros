@@ -78,7 +78,6 @@ public enum QuotaAdapterError: Error, Sendable {
     case httpStatus(Int, summary: String)
     case undecodable
     case missingAccountIdentifier
-    case usageNotReported(planName: String?)
     case relayProbeExhausted
 
     public var isPermanentEndpointFailure: Bool {
@@ -760,8 +759,11 @@ public enum QuotaAdapters {
         let hasAvailableCredits = balances.contains { $0.isAvailable || $0.isUnlimited }
         let windowsExhausted = windows.contains { $0.usedPercent >= 100 }
         let exhausted = spendControlReached || hasReachedType || ((rateLimitReached || windowsExhausted) && !hasAvailableCredits)
-        if !exhausted, windows.isEmpty, balances.isEmpty {
-            throw QuotaAdapterError.usageNotReported(planName: planName)
+        let hasQuotaFigures = !windows.isEmpty || !balances.isEmpty
+        let status: AgentQuotaStatus = if exhausted {
+            .exhausted
+        } else {
+            hasQuotaFigures ? .available : .error
         }
         let poolKind: AgentQuotaPoolKind = (windows.isEmpty && !balances.isEmpty) ? .balance : .window
 
@@ -771,12 +773,13 @@ public enum QuotaAdapters {
             accountLabel: accountLabel,
             kind: poolKind,
             source: .activeAPI,
-            status: exhausted ? .exhausted : .available,
+            status: status,
             balances: balances,
             windows: windows,
             planName: planName,
             billingURL: QuotaPoolIdentity.billingURL(for: provider),
             updatedAt: now,
+            errorSummary: status == .error ? "The provider returned no usage windows or credit balances." : nil,
         )
     }
 
