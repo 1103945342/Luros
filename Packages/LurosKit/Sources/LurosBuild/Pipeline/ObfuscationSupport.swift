@@ -523,15 +523,21 @@ enum ObfuscationSupport {
         var changed: Bool { strings > 0 || opaqueBranches > 0 || substitutions > 0 }
     }
 
-    /// Rewrites an LLVM IR `.ll` file in place: string encryption first, then
-    /// the configuration's control-flow obfuscation.
+    /// Rewrites an LLVM IR `.ll` file in place: string encryption first (when
+    /// requested), then the configuration's control-flow obfuscation.
     static func rewriteLLVMIR(
         at path: String,
+        encryptStrings: Bool = true,
         randomBytes: (Int) -> [UInt8] = defaultRandomBytes,
         options: IRControlFlowOptions = .none
     ) throws -> IRObfuscationReport {
         let text = try String(contentsOfFile: path, encoding: .utf8)
-        let report = try rewriteIRStage(in: text, randomBytes: randomBytes, options: options)
+        let report = try rewriteIRStage(
+            in: text,
+            encryptStrings: encryptStrings,
+            randomBytes: randomBytes,
+            options: options
+        )
         if report.changed {
             try Data(report.text.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
         }
@@ -541,10 +547,13 @@ enum ObfuscationSupport {
     /// String encryption followed by control-flow obfuscation, one module.
     static func rewriteIRStage(
         in text: String,
+        encryptStrings: Bool = true,
         randomBytes: (Int) -> [UInt8] = defaultRandomBytes,
         options: IRControlFlowOptions = .none
     ) throws -> IRObfuscationReport {
-        let (encrypted, strings) = try rewriteLLVMIR(in: text, randomBytes: randomBytes)
+        let (encrypted, strings) = encryptStrings
+            ? try rewriteLLVMIR(in: text, randomBytes: randomBytes)
+            : (text, 0)
         let control = obfuscateIR(in: encrypted, options: options, randomBytes: randomBytes)
         return IRObfuscationReport(
             text: control.text,

@@ -449,4 +449,74 @@ final class ObfuscationSupportTests: XCTestCase {
         XCTAssertEqual(report.text, Self.controlFlowIR)
         XCTAssertFalse(report.changed)
     }
+
+    func testControlFlowWithoutStringEncryptionLeavesStringsPlaintext() throws {
+        let ir = """
+        @.str = private unnamed_addr constant [6 x i8] c"hello\\00", align 1
+        define i32 @f(i32 %a, i32 %b) {
+        entry:
+          %s = add i32 %a, %b
+          br label %done
+        done:
+          %p = phi i32 [ %s, %entry ]
+          ret i32 %p
+        }
+        """
+        let options = ObfuscationSupport.IRControlFlowOptions(
+            bogusControlFlow: true,
+            instructionSubstitution: true
+        )
+        let report = try ObfuscationSupport.rewriteIRStage(
+            in: ir,
+            encryptStrings: false,
+            randomBytes: controlFlowKey(3),
+            options: options
+        )
+        XCTAssertEqual(report.strings, 0)
+        XCTAssertTrue(report.text.contains(#"c"hello\00""#), report.text)
+        XCTAssertFalse(report.text.contains("store volatile"), report.text)
+    }
+
+    func testAssignedInvokeAndOversizedMulShiftAreSkipped() throws {
+        let invokeIR = """
+        declare i32 @g()
+        define i32 @f() personality ptr null {
+        entry:
+          %v = invoke i32 @g() to label %ok unwind label %bad
+        ok:
+          ret i32 %v
+        bad:
+          %lp = landingpad { ptr, i32 } cleanup
+          ret i32 0
+        }
+        """
+        let options = ObfuscationSupport.IRControlFlowOptions(
+            bogusControlFlow: true,
+            instructionSubstitution: true
+        )
+        let invokeReport = try ObfuscationSupport.rewriteIRStage(
+            in: invokeIR,
+            encryptStrings: false,
+            randomBytes: controlFlowKey(2),
+            options: options
+        )
+        XCTAssertEqual(invokeReport.text, invokeIR)
+
+        let mulIR = """
+        define i8 @m(i8 %x) {
+        entry:
+          %r = mul i8 %x, 255
+          ret i8 %r
+        }
+        """
+        for seed in 1 ... 12 {
+            let mulReport = try ObfuscationSupport.rewriteIRStage(
+                in: mulIR,
+                encryptStrings: false,
+                randomBytes: controlFlowKey(seed),
+                options: ObfuscationSupport.IRControlFlowOptions(instructionSubstitution: true)
+            )
+            XCTAssertFalse(mulReport.text.contains("shl i8"), mulReport.text)
+        }
+    }
 }

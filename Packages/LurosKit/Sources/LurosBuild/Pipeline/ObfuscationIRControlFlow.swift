@@ -159,19 +159,48 @@ extension ObfuscationSupport {
 
     /// A function whose edges a rewrite cannot reason about is left whole.
     private static func obfuscatable(_ body: [String]) -> Bool {
-        let refused = [
-            "landingpad", "invoke ", "catchswitch", "cleanuppad", "catchpad",
-            "musttail", "llvm.coro.", "presplitcoroutine",
+        let refusedOps = [
+            "landingpad", "invoke", "catchswitch", "cleanuppad", "catchpad", "musttail",
         ]
         for line in body {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, !trimmed.hasPrefix(";") else { continue }
-            if line.contains("naked") || line.contains("available_externally") { return false }
-            for token in refused where trimmed.hasPrefix(token) || trimmed.contains(" @\(token)") {
-                return false
+            let code = stripComment(trimmed)
+            if code.contains("naked") || code.contains("available_externally") { return false }
+            if code.contains("llvm.coro.") || code.contains("presplitcoroutine") { return false }
+            let rhs: Substring
+            if let eq = code.range(of: " = ") {
+                rhs = code[eq.upperBound...].drop(while: { $0 == " " || $0 == "\t" })
+            } else {
+                rhs = code[...]
+            }
+            for op in refusedOps {
+                if rhs == op || rhs.hasPrefix(op + " ") || rhs.hasPrefix("tail " + op + " ") {
+                    return false
+                }
             }
         }
         return true
+    }
+
+    private static func stripComment(_ line: String) -> String {
+        var inString = false
+        var escaped = false
+        for idx in line.indices {
+            let c = line[idx]
+            if escaped {
+                escaped = false
+                continue
+            }
+            if inString {
+                if c == "\\" { escaped = true }
+                else if c == "\"" { inString = false }
+            } else {
+                if c == "\"" { inString = true }
+                else if c == ";" { return String(line[..<idx]).trimmingCharacters(in: .whitespaces) }
+            }
+        }
+        return line
     }
 
     private static func parseBlocks(_ body: [String]) -> [IRBlock] {
@@ -238,14 +267,17 @@ extension ObfuscationSupport {
             counter += 1
             let k = counter
             let bogusLabel = "luros.obf.\(k)"
-            let mask = random.int(1 ... 0x3FF) | 1
-            let want = random.int(0 ... mask) & mask
             let last = blocks[item.block].instructions.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })!
             let successor = item.target
+            // Read-only volatile load with an always-false algebraic predicate
+            // `(x * (x + 1)) & 1 != 0`: never folds, never mutates shared state
+            // across threads, and never executes the bogus arm at run time.
             blocks[item.block].instructions[last] = """
               %luros.opaque.\(k) = load volatile i32, ptr \(opaqueGlobalName), align 4
-              %luros.bits.\(k) = and i32 %luros.opaque.\(k), \(mask)
-              %luros.take.\(k) = icmp eq i32 %luros.bits.\(k), \(want)
+              %luros.next.\(k) = add i32 %luros.opaque.\(k), 1
+              %luros.prod.\(k) = mul i32 %luros.opaque.\(k), %luros.next.\(k)
+              %luros.odd.\(k) = and i32 %luros.prod.\(k), 1
+              %luros.take.\(k) = icmp ne i32 %luros.odd.\(k), 0
               br i1 %luros.take.\(k), label %\(bogusLabel), label %\(successor)
             """
             if let label = blocks[item.block].label {
@@ -261,7 +293,6 @@ extension ObfuscationSupport {
                 instructions: [
                     "  %luros.junk.\(k) = load volatile i32, ptr \(opaqueGlobalName), align 4",
                     "  %luros.junk2.\(k) = xor i32 %luros.junk.\(k), \(random.int(1 ... 0xFFFF))",
-                    "  store volatile i32 %luros.junk2.\(k), ptr \(opaqueGlobalName), align 4",
                     "  br label %\(successor)",
                 ]
             ))
@@ -295,6 +326,7 @@ extension ObfuscationSupport {
         var out = instructions
         for (index, line) in instructions.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix(";") { continue }
             guard trimmed.contains("= phi ") else { break }
             guard let updated = duplicatingPhi(line, predecessor: predecessor, newPredecessor: newPredecessor) else {
                 continue
@@ -383,8 +415,8 @@ extension ObfuscationSupport {
         random: inout IRRandom,
         counter: inout Int
     ) -> [String]? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.hasPrefix(";"), !trimmed.hasPrefix("!"), !trimmed.hasPrefix("%luros."),
+        let trimmed = stripComment(line.trimmingCharacters(in: .whitespaces))
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("!"), !trimmed.hasPrefix("%luros."),
               let eq = trimmed.range(of: " = ")
         else { return nil }
         let resultName = String(trimmed[..<eq.lowerBound]).trimmingCharacters(in: .whitespaces)
@@ -475,6 +507,13 @@ extension ObfuscationSupport {
             let constantText = lhsConstant ? lhs : (rhsConstant ? rhs : "")
             let other = lhsConstant ? rhs : lhs
             guard let value = Int64(constantText), value > 1, value <= 0xFFFF else { return nil }
+            let bitWidth: Int = switch type {
+            case "i8": 8
+            case "i16": 16
+            case "i32": 32
+            case "i64": 64
+            default: 0
+            }
             if value & (value - 1) == 0 {
                 // a power of two is one shift, which obfuscates nothing
                 return nil
@@ -483,13 +522,14 @@ extension ObfuscationSupport {
             // a * (2^k - 1) = (a << k) - a
             if (value + 1) & value == 0 {
                 let k = Int64.bitWidth - (value + 1).leadingZeroBitCount - 1
+                guard k < bitWidth else { return nil }
                 let s = name("shl")
                 out.append("  \(s) = shl \(type) \(other), \(k)")
                 out.append("  \(resultName) = sub \(type) \(s), \(other)\(metadata)")
                 return out
             }
             let bits = (0 ..< 16).filter { value & (1 << Int64($0)) != 0 }
-            guard (2 ... 3).contains(bits.count) else { return nil }
+            guard (2 ... 3).contains(bits.count), bits.allSatisfy({ $0 < bitWidth }) else { return nil }
             var accumulated: String?
             for (index, bit) in bits.enumerated() {
                 let shifted: String

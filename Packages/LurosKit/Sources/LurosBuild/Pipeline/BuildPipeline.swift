@@ -614,7 +614,11 @@ public final class BuildPipeline: @unchecked Sendable {
                 let started = Date()
                 try execute(tool("swiftc"), argv, label: "swiftc")
                 if rewritesIR {
-                    let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
+                    let report = try ObfuscationSupport.rewriteLLVMIR(
+                        at: irFile,
+                        encryptStrings: obfuscation?.stringEncryption == true,
+                        options: irControlFlow
+                    )
                     let irLevel = ["0", "1", "2", "3", "s", "z"].contains(configuration.optimization) ? configuration.optimization : "2"
                     try execute(
                         tool("clang"),
@@ -964,7 +968,11 @@ public final class BuildPipeline: @unchecked Sendable {
                     let started = Date()
                     try execute(tool("swiftc"), argv, label: "swiftc")
                     if rewritesIR {
-                        let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
+                        let report = try ObfuscationSupport.rewriteLLVMIR(
+                        at: irFile,
+                        encryptStrings: obfuscation?.stringEncryption == true,
+                        options: irControlFlow
+                    )
                         let irLevel = ["0", "1", "2", "3", "s", "z"].contains(configuration.optimization) ? configuration.optimization : "2"
                         try execute(
                             tool("clang"),
@@ -1084,7 +1092,11 @@ public final class BuildPipeline: @unchecked Sendable {
                     let started = Date()
                     try execute(tool("clang"), argv, label: "clang")
                     if rewritesIR {
-                        let report = try ObfuscationSupport.rewriteLLVMIR(at: irFile, options: irControlFlow)
+                        let report = try ObfuscationSupport.rewriteLLVMIR(
+                        at: irFile,
+                        encryptStrings: obfuscation?.stringEncryption == true,
+                        options: irControlFlow
+                    )
                         try execute(
                             tool("clang"),
                             targetFlags(arch) + ["-O\(configuration.optimization)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],

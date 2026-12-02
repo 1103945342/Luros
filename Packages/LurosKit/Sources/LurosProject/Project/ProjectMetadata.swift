@@ -140,11 +140,15 @@ public enum ProjectMetadata {
             }
         }
         if let members = request.members {
+            let capabilities = obfuscationCapabilities(for: parsedProject, root: URL(fileURLWithPath: root))
             for (member, wanted) in members.sorted(by: { $0.key < $1.key }) {
                 guard obfuscationToggleMembers.contains(member) else {
                     throw LurosError(.badRequest, "There is no obfuscation option named \(member).")
                 }
                 if wanted {
+                    if member == "stripAll", !capabilities.hasAppOrExecutable {
+                        continue
+                    }
                     obfuscation[member] = member == "swiftReflection" ? .string("none") : .bool(true)
                 } else {
                     obfuscation[member] = nil
