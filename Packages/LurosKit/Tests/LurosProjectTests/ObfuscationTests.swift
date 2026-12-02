@@ -227,8 +227,6 @@ final class ObfuscationTests: XCTestCase {
         XCTAssertEqual(obfOn["stringEncryption"]?.boolValue, true)
         XCTAssertEqual(obfOn["bogusControlFlow"]?.boolValue, true, "the preset adds the IR control flow")
         XCTAssertEqual(obfOn["instructionSubstitution"]?.boolValue, true)
-        XCTAssertEqual(obfOn["controlFlowFlattening"]?.boolValue, true)
-        XCTAssertEqual(obfOn["indirectBranches"]?.boolValue, true)
         XCTAssertNil(obfOn["swiftReflection"], "pure C project omits swiftReflection")
         XCTAssertNil(obfOn["autoObjCRename"], "pure C project omits autoObjCRename")
         XCTAssertEqual(obfOn["objcHeaderMap"]?.stringValue, "Sources/Rename.h")
@@ -245,8 +243,6 @@ final class ObfuscationTests: XCTestCase {
         XCTAssertNil(obfOff["stringEncryption"])
         XCTAssertNil(obfOff["bogusControlFlow"])
         XCTAssertNil(obfOff["instructionSubstitution"])
-        XCTAssertNil(obfOff["controlFlowFlattening"])
-        XCTAssertNil(obfOff["indirectBranches"])
         XCTAssertEqual(obfOff["objcHeaderMap"]?.stringValue, "Sources/Rename.h")
         XCTAssertEqual(obfOff["objcExclude"]?.arrayValue?.first?.stringValue, "KeepMe")
     }

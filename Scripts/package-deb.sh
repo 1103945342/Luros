@@ -77,19 +77,6 @@ for worker in "${workers[@]}"; do
     [[ -x "$workers_dir/$worker" ]] || { echo "error: worker binary is missing: $worker" >&2; exit 66; }
     [[ -f "$packaging_root/Workers/$worker.entitlements" ]] || { echo "error: Packaging/Workers/$worker.entitlements is missing" >&2; exit 66; }
 done
-# Prebuilt OLLVM optimizer committed at Vendor/bin/ollvm-opt (or overridden via
-# LUROS_OLLVM_OPT), installed right beside luros-build at
-# <prefix>/usr/libexec/luros/ollvm-opt. Never compiled during normal builds.
-ollvm_opt="${LUROS_OLLVM_OPT:-}"
-if [[ -z "$ollvm_opt" && -x "$repository_root/Vendor/bin/ollvm-opt" ]]; then
-    ollvm_opt="$repository_root/Vendor/bin/ollvm-opt"
-elif [[ -z "$ollvm_opt" && -x "$workers_dir/ollvm-opt" ]]; then
-    ollvm_opt="$workers_dir/ollvm-opt"
-fi
-if [[ -n "$ollvm_opt" ]]; then
-    [[ -x "$ollvm_opt" ]] || { echo "error: LUROS_OLLVM_OPT is not executable: $ollvm_opt" >&2; exit 66; }
-    [[ -f "$packaging_root/Workers/ollvm-opt.entitlements" ]] || { echo "error: Packaging/Workers/ollvm-opt.entitlements is missing" >&2; exit 66; }
-fi
 swift_toolchain_lib="$(dirname "$(xcrun --sdk iphoneos --find swiftc)")/../lib"
 runtime_library_source() {
     local library="$1" candidates
@@ -148,9 +135,6 @@ native_binaries=("$daemon_binary" "$app_bundle/$app_executable" "$app_bundle/Plu
 for worker in "${workers[@]}"; do
     native_binaries+=("$workers_dir/$worker")
 done
-if [[ -n "$ollvm_opt" ]]; then
-    native_binaries+=("$ollvm_opt")
-fi
 for native_binary in "${native_binaries[@]}"; do
     if otool -L "$native_binary" | grep -q 'libvroot'; then
         echo "error: $(basename "$native_binary") links libvroot; native binaries resolve physical paths themselves" >&2
@@ -326,10 +310,6 @@ for worker in "${workers[@]}"; do
     /usr/bin/ditto "$workers_dir/$worker" "$installed_workers/$worker"
     chmod 0755 "$installed_workers/$worker"
 done
-if [[ -n "$ollvm_opt" ]]; then
-    /usr/bin/ditto "$ollvm_opt" "$installed_workers/ollvm-opt"
-    chmod 0755 "$installed_workers/ollvm-opt"
-fi
 for resource in "${worker_resources[@]}"; do
     /usr/bin/ditto "$workers_dir/$resource" "$installed_workers/$resource"
     chmod -R u=rwX,go=rX "$installed_workers/$resource"
@@ -389,10 +369,6 @@ for worker in "${workers[@]}"; do
     strip_and_check_private_paths "$installed_workers/$worker"
     ldid -S"$packaging_root/Workers/$worker.entitlements" -Cadhoc "$installed_workers/$worker"
 done
-if [[ -n "$ollvm_opt" ]]; then
-    strip_and_check_private_paths "$installed_workers/ollvm-opt"
-    ldid -S"$packaging_root/Workers/ollvm-opt.entitlements" -Cadhoc "$installed_workers/ollvm-opt"
-fi
 # Apple's signature on the toolchain's copy is refused outside the system,
 # like the app's embedded Swift libraries above.
 for library in "${worker_runtime_libraries[@]}"; do
@@ -545,17 +521,6 @@ for worker in "${workers[@]}"; do
     require_absent "$worker_signed_entitlements" com.apple.private.usernotifications.bundle-identifiers "$worker"
     require_absent "$worker_signed_entitlements" com.apple.security.exception.mach-lookup.global-name "$worker"
 done
-if [[ -n "$ollvm_opt" ]]; then
-    ollvm_signed_entitlements="$scratch/ollvm-opt-entitlements.plist"
-    ldid -e "$installed_workers/ollvm-opt" >"$ollvm_signed_entitlements"
-    for key in platform-application com.apple.private.security.no-sandbox; do
-        require_true "$ollvm_signed_entitlements" "$key"
-    done
-    require_absent "$ollvm_signed_entitlements" com.fluoxetine.luros.client ollvm-opt
-    require_absent "$ollvm_signed_entitlements" wiki.qaq.irisin.client ollvm-opt
-    require_absent "$ollvm_signed_entitlements" com.apple.private.usernotifications.bundle-identifiers ollvm-opt
-    require_absent "$ollvm_signed_entitlements" com.apple.security.exception.mach-lookup.global-name ollvm-opt
-fi
 
 installed_size="$(du -sk "$installed_root/Applications" "$installed_root/usr" "$installed_root/Library" | awk '{total += $1} END {print total}')"
 sed \
@@ -640,9 +605,6 @@ grep -F ".$install_prefix/usr/libexec/lurosd" <<<"$contents" >/dev/null
 for worker in "${workers[@]}"; do
     grep -F ".$install_prefix/usr/libexec/luros/$worker" <<<"$contents" >/dev/null
 done
-if [[ -n "$ollvm_opt" ]]; then
-    grep -F ".$install_prefix/usr/libexec/luros/ollvm-opt" <<<"$contents" >/dev/null
-fi
 for resource in "${worker_resources[@]}"; do
     grep -F ".$install_prefix/usr/libexec/luros/$resource/Info.plist" <<<"$contents" >/dev/null
 done

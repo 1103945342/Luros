@@ -136,12 +136,6 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
         /// Equivalent mixed boolean-arithmetic forms for integer `add`, `sub`,
         /// `xor`, `or`, `and` and multiplies by a constant, at the IR level.
         public var instructionSubstitution: Bool?
-        /// OLLVM control-flow flattening (`luros-split,luros-fla`) via the
-        /// bundled `ollvm-opt` tool.
-        public var controlFlowFlattening: Bool?
-        /// OLLVM indirect branches (`luros-ibr`) via the bundled `ollvm-opt`
-        /// tool.
-        public var indirectBranches: Bool?
         public var objcHeaderMap: String?
         public var autoObjCRename: Bool?
         public var objcExclude: [String]?
@@ -157,8 +151,6 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
             stringEncryption: Bool? = nil,
             bogusControlFlow: Bool? = nil,
             instructionSubstitution: Bool? = nil,
-            controlFlowFlattening: Bool? = nil,
-            indirectBranches: Bool? = nil,
             objcHeaderMap: String? = nil,
             autoObjCRename: Bool? = nil,
             objcExclude: [String]? = nil,
@@ -173,8 +165,6 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
             self.stringEncryption = stringEncryption
             self.bogusControlFlow = bogusControlFlow
             self.instructionSubstitution = instructionSubstitution
-            self.controlFlowFlattening = controlFlowFlattening
-            self.indirectBranches = indirectBranches
             self.objcHeaderMap = objcHeaderMap
             self.autoObjCRename = autoObjCRename
             self.objcExclude = objcExclude
@@ -191,8 +181,6 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
                 || stringEncryption == true
                 || bogusControlFlow == true
                 || instructionSubstitution == true
-                || controlFlowFlattening == true
-                || indirectBranches == true
                 || objcHeaderMap != nil
                 || autoObjCRename == true
                 || !(clangPassPlugins ?? []).isEmpty

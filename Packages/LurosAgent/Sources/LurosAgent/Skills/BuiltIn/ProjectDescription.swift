@@ -127,15 +127,6 @@ extension BuiltInSkills {
           (`-Xclang -disable-llvm-passes`) so the identities are not folded
           back; code generation stays at the configuration's optimisation.
           Both options disable compile reuse, as their output is randomised.
-        - `controlFlowFlattening`: flattens function control flow into a
-          randomized switch dispatcher using Luros's bundled `ollvm-opt`
-          (`luros-split,luros-fla`).
-        - `indirectBranches`: replaces direct branches with per-function jump
-          table `indirectbr` instructions using Luros's bundled `ollvm-opt`
-          (`luros-ibr`). When `ollvm-opt` is present beside `luros-build`,
-          `bogusControlFlow` (`luros-bcf`) and `instructionSubstitution`
-          (`luros-sub`) also run through it; otherwise they fall back to the
-          built-in IR rewriter.
         - `clangPassPlugins` / `swiftPassPlugins`: project-relative LLVM pass
           plugin files, given to `clang` as `-fpass-plugin=` and to Swift as
           `-load-pass-plugin=`. They are compiler plugins, never shipped inside

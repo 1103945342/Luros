@@ -344,14 +344,6 @@
           "description": "With no source edits, rewrite integer add, sub, xor, or, and and multiplies by a constant in the project's LLVM IR as equivalent mixed boolean-arithmetic expressions. The rewritten IR is recompiled with the IR pipeline off, which leaves code generation at the configuration's own optimisation.",
           "type": "boolean"
         },
-        "controlFlowFlattening": {
-          "description": "Flatten function control flow into a randomized switch dispatcher via Luros's bundled ollvm-opt (luros-split,luros-fla) across C, Objective-C, C++, Objective-C++ and Swift LLVM IR.",
-          "type": "boolean"
-        },
-        "indirectBranches": {
-          "description": "Replace direct branches with per-function jump-table indirectbr instructions via Luros's bundled ollvm-opt (luros-ibr) across C, Objective-C, C++, Objective-C++ and Swift LLVM IR.",
-          "type": "boolean"
-        },
         "objcHeaderMap": {
           "description": "Project-relative header injected via -include for Objective-C and Objective-C++ files to rename internal symbols.",
           "$ref": "#/$defs/relativePath"

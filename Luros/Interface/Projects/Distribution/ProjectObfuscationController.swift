@@ -42,8 +42,7 @@ final class ProjectObfuscationController: TableController {
 
     /// The options this page writes, in the order it lists them.
     private static let optionNames = [
-        "stringEncryption", "controlFlowFlattening", "bogusControlFlow",
-        "instructionSubstitution", "indirectBranches",
+        "stringEncryption", "bogusControlFlow", "instructionSubstitution",
         "autoObjCRename", "deadStrip", "stripAll", "hideInlines",
         "cxxObfusheader", "swiftReflection",
     ]
@@ -51,8 +50,7 @@ final class ProjectObfuscationController: TableController {
     /// The members the preset always writes; the first row shows on only
     /// when all of them are.
     private static let presetNames = [
-        "deadStrip", "stringEncryption", "controlFlowFlattening",
-        "bogusControlFlow", "instructionSubstitution", "indirectBranches",
+        "deadStrip", "stringEncryption", "bogusControlFlow", "instructionSubstitution",
     ]
 
     init(projectName: String, configuration: BuildConfiguration) {
@@ -125,10 +123,8 @@ final class ProjectObfuscationController: TableController {
     private static func title(of member: String) -> String {
         switch member {
         case "stringEncryption": String(localized: "String Encryption")
-        case "controlFlowFlattening": String(localized: "Control Flow Flattening")
         case "bogusControlFlow": String(localized: "Opaque Branches")
         case "instructionSubstitution": String(localized: "Instruction Substitution")
-        case "indirectBranches": String(localized: "Indirect Branches")
         case "autoObjCRename": String(localized: "Rename Objective-C Symbols")
         case "deadStrip": String(localized: "Strip Unused Code")
         case "stripAll": String(localized: "Strip All Symbols")
