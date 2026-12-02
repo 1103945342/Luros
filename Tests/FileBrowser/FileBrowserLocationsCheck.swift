@@ -58,5 +58,14 @@ func checkFileBrowserLocations() throws {
         inside.contains { $0.name == .bootstrap && $0.location.path == canonical(root) },
         "a bootstrap install offers its root: \(inside.map(\.location.path))"
     )
+    precondition(
+        FileBrowserListing.iCloudPlaceholderTargetName(for: ".archive.zip.icloud") == "archive.zip",
+        "an iCloud placeholder resolves to its real file name"
+    )
+    precondition(
+        FileBrowserListing.iCloudPlaceholderTargetName(for: "normal.icloud") == nil
+            && FileBrowserListing.iCloudPlaceholderTargetName(for: "..icloud") == nil,
+        "ordinary files and malformed dot names are not mistaken for iCloud placeholders"
+    )
     print("ok: the bootstrap root is read from the bundle's own path, and the menu offers only places that are there")
 }

@@ -594,30 +594,49 @@ public enum QuotaAdapters {
         transport: any QuotaHTTPTransport,
         now: Date,
     ) async throws -> AgentQuotaSnapshot {
-        let accountId: String
-        if case let .string(stored)? = credentials.extras["accountId"], !stored.isEmpty {
-            accountId = stored
-        } else if let claimed = OpenAICodexOAuthProvider.extractAccountId(fromJWT: credentials.access) {
-            accountId = claimed
-        } else {
+        guard let accountId = resolveCodexAccountID(credentials: credentials) else {
             throw QuotaAdapterError.missingAccountIdentifier
         }
-        var req = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!)
-        req.httpMethod = "GET"
-        req.setValue("Bearer \(credentials.access)", forHTTPHeaderField: "Authorization")
-        req.setValue("codex_cli_rs", forHTTPHeaderField: "User-Agent")
-        req.setValue("codex_cli_rs", forHTTPHeaderField: "Originator")
-        req.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-Id")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let data = try await sendChecked(req, transport: transport)
+        let usageEndpoints = [
+            "https://chatgpt.com/backend-api/wham/usage",
+            "https://chatgpt.com/backend-api/codex/usage",
+        ]
+        var responseData: Data?
+        var lastError: Error?
+        for endpoint in usageEndpoints {
+            let req = makeCodexRequest(
+                url: URL(string: endpoint)!,
+                accessToken: credentials.access,
+                accountId: accountId,
+            )
+            do {
+                responseData = try await sendChecked(req, transport: transport)
+                break
+            } catch let error as QuotaAdapterError where error.isPermanentEndpointFailure {
+                lastError = error
+                continue
+            } catch {
+                throw error
+            }
+        }
+        guard let data = responseData else {
+            throw lastError ?? QuotaAdapterError.invalidResponse
+        }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw QuotaAdapterError.undecodable
         }
 
         var windows: [AgentQuotaWindow] = []
-        if let rateLimit = root["rate_limit"] as? [String: Any] {
-            windows.append(contentsOf: parseCodexRateLimit(rateLimit, prefixID: nil, prefixName: nil))
+        var rateLimitReached = false
+        if let rateLimit = (root["rate_limit"] as? [String: Any]) ?? (root["rateLimits"] as? [String: Any]) {
+            if boolValue(rateLimit["limit_reached"]) == true || boolValue(rateLimit["allowed"]) == false {
+                rateLimitReached = true
+            }
+            windows.append(contentsOf: parseCodexRateLimit(rateLimit, prefixID: nil, prefixName: nil, now: now))
+        }
+        if let codeReview = root["code_review_rate_limit"] as? [String: Any] {
+            windows.append(contentsOf: parseCodexRateLimit(codeReview, prefixID: "code_review", prefixName: "Code Review", now: now))
         }
         for item in root["additional_rate_limits"] as? [[String: Any]] ?? [] {
             let feature = (item["metered_feature"] as? String) ?? (item["limit_name"] as? String)
@@ -625,58 +644,363 @@ public enum QuotaAdapters {
                   let limit = item["rate_limit"] as? [String: Any]
             else { continue }
             let name = item["limit_name"] as? String ?? feature
-            windows.append(contentsOf: parseCodexRateLimit(limit, prefixID: feature, prefixName: name))
-        }
-
-        var balances: [AgentQuotaBalance] = []
-        if let credits = root["credits"] as? [String: Any] {
-            let hasCredits = boolValue(credits["has_credits"]) ?? false
-            let unlimited = boolValue(credits["unlimited"]) ?? false
-            let balance = decimalValue(credits["balance"])
-            if hasCredits || unlimited || balance != nil {
-                balances.append(AgentQuotaBalance(
-                    id: "codex-credits",
-                    currency: "USD",
-                    isAvailable: unlimited || ((balance ?? 0) > 0),
-                    total: balance,
-                    remaining: balance,
-                    isUnlimited: unlimited,
-                ))
-            }
+            windows.append(contentsOf: parseCodexRateLimit(limit, prefixID: feature, prefixName: name, now: now))
         }
 
         let planName = (root["plan_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let exhausted = windows.contains { $0.usedPercent >= 100 } && !(balances.contains { $0.isAvailable || $0.isUnlimited })
+        let isWorkspacePlan = isCodexWorkspacePlan(planName)
+        let effectiveAccountId = sanitizedCodexAccountID(root["account_id"] as? String) ?? sanitizedCodexAccountID(accountId)
+
+        var spendControlReached = false
+        var hasIndividualSpendLimit = false
+        var balances: [AgentQuotaBalance] = []
+
+        if let spendControl = root["spend_control"] as? [String: Any] {
+            spendControlReached = boolValue(spendControl["reached"]) == true
+            if let individual = spendControl["individual_limit"] as? [String: Any] {
+                let parsed = parseCodexSpendControlLimit(
+                    individual,
+                    reached: spendControlReached,
+                    unitLabel: "credits",
+                    now: now,
+                )
+                hasIndividualSpendLimit = parsed.window != nil || parsed.balance != nil
+                if let window = parsed.window {
+                    windows.append(window)
+                }
+                if let balance = parsed.balance {
+                    balances.append(balance)
+                }
+            }
+        }
+
+        let credits = root["credits"] as? [String: Any]
+        let hasCredits = credits.flatMap { boolValue($0["has_credits"]) } ?? false
+        let unlimited = credits.flatMap { boolValue($0["unlimited"]) } ?? false
+        let overageLimitReached = credits.flatMap { boolValue($0["overage_limit_reached"]) } ?? false
+        var creditBalance = credits.flatMap { decimalValue($0["balance"]) }
+
+        let shouldFetchWorkspaceBalance = creditBalance == nil && !unlimited && (hasCredits || isWorkspacePlan)
+        let shouldFetchMonthlyUsage = !hasIndividualSpendLimit && isWorkspacePlan
+
+        if let safeAccountId = effectiveAccountId, shouldFetchWorkspaceBalance || shouldFetchMonthlyUsage {
+            async let fetchedBalance = fetchCodexWorkspaceRemainingBalance(
+                enabled: shouldFetchWorkspaceBalance,
+                accountId: safeAccountId,
+                accessToken: credentials.access,
+                transport: transport,
+            )
+            async let fetchedMonthly = fetchCodexWorkspaceMonthlyUsage(
+                enabled: shouldFetchMonthlyUsage,
+                accountId: safeAccountId,
+                accessToken: credentials.access,
+                transport: transport,
+            )
+            let (workspaceBalance, monthlyUsage) = await (fetchedBalance, fetchedMonthly)
+
+            if let workspaceBalance {
+                creditBalance = workspaceBalance
+            }
+            if let monthlyUsage {
+                if let limit = monthlyUsage.limit, limit >= 0 {
+                    let used = monthlyUsage.used.map { max(0, $0) }
+                    let remaining = used.map { max(0, limit - $0) }
+                    if limit > 0, let used {
+                        let usedPercent = spendControlReached
+                            ? Decimal(100)
+                            : min(Decimal(100), (used / limit) * Decimal(100))
+                        windows.append(AgentQuotaWindow(
+                            id: "spendControl",
+                            label: "Monthly Spend Limit",
+                            usedPercent: usedPercent,
+                            windowSeconds: nil,
+                            resetsAt: nil,
+                            status: spendControlReached ? "reached" : nil,
+                        ))
+                    }
+                    balances.append(AgentQuotaBalance(
+                        id: "codex-spend-control",
+                        currency: nil,
+                        unitLabel: monthlyUsage.unitLabel,
+                        isAvailable: !spendControlReached && (remaining ?? limit) > 0,
+                        total: limit,
+                        used: used,
+                        remaining: remaining,
+                    ))
+                } else if let used = monthlyUsage.used {
+                    balances.append(AgentQuotaBalance(
+                        id: "codex-monthly-usage",
+                        currency: nil,
+                        unitLabel: monthlyUsage.unitLabel,
+                        isAvailable: !spendControlReached,
+                        used: used,
+                        isUnlimited: true,
+                    ))
+                }
+            }
+        }
+
+        if hasCredits || unlimited || creditBalance != nil {
+            let creditsAvailable = unlimited || (creditBalance.map { $0 > 0 } ?? (hasCredits && !overageLimitReached))
+            let useCreditUnit = isWorkspacePlan || (credits != nil && creditBalance != nil && !unlimited && hasCredits)
+            balances.append(AgentQuotaBalance(
+                id: "codex-credits",
+                currency: useCreditUnit ? nil : "USD",
+                unitLabel: useCreditUnit ? "credits" : nil,
+                isAvailable: creditsAvailable,
+                total: creditBalance,
+                remaining: creditBalance,
+                isUnlimited: unlimited,
+            ))
+        }
+
+        let reachedKind = (root["rate_limit_reached_type"] as? [String: Any])?["type"] as? String
+        let hasReachedType = reachedKind != nil && reachedKind != "unknown"
+        let hasAvailableCredits = balances.contains { $0.isAvailable || $0.isUnlimited }
+        let windowsExhausted = windows.contains { $0.usedPercent >= 100 }
+        let exhausted = spendControlReached || hasReachedType || ((rateLimitReached || windowsExhausted) && !hasAvailableCredits)
+        let hasQuotaFigures = !windows.isEmpty || !balances.isEmpty
+        let status: AgentQuotaStatus = if exhausted {
+            .exhausted
+        } else {
+            hasQuotaFigures ? .available : .error
+        }
+        let poolKind: AgentQuotaPoolKind = (windows.isEmpty && !balances.isEmpty) ? .balance : .window
+
         return AgentQuotaSnapshot(
             poolID: poolID,
             provider: provider,
             accountLabel: accountLabel,
-            kind: .window,
+            kind: poolKind,
             source: .activeAPI,
-            status: exhausted ? .exhausted : .available,
+            status: status,
             balances: balances,
             windows: windows,
             planName: planName,
             billingURL: QuotaPoolIdentity.billingURL(for: provider),
             updatedAt: now,
+            errorSummary: status == .error ? "The provider returned no usage windows or credit balances." : nil,
         )
+    }
+
+    private struct CodexMonthlyUsage: Sendable {
+        var unitLabel: String
+        var limit: Decimal?
+        var used: Decimal?
+    }
+
+    private static func makeCodexRequest(
+        url: URL,
+        accessToken: String,
+        accountId: String,
+    ) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("codex_cli_rs", forHTTPHeaderField: "User-Agent")
+        req.setValue("codex_cli_rs", forHTTPHeaderField: "Originator")
+        req.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-Id")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    private static func resolveCodexAccountID(credentials: OAuthCredentials) -> String? {
+        if case let .string(stored)? = credentials.extras["accountId"], !stored.isEmpty {
+            return stored
+        }
+        if let claimed = OpenAICodexOAuthProvider.extractAccountId(fromJWT: credentials.access), !claimed.isEmpty {
+            return claimed
+        }
+        return extractFallbackCodexAccountID(fromJWT: credentials.access)
+    }
+
+    private static func extractFallbackCodexAccountID(fromJWT token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var padded = String(parts[1])
+        while padded.count % 4 != 0 { padded.append("=") }
+        let base64 = padded
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        guard let data = Data(base64Encoded: base64),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        if let direct = obj["https://api.openai.com/auth/account_id"] as? String, !direct.isEmpty {
+            return direct
+        }
+        if let direct = obj["account_id"] as? String, !direct.isEmpty {
+            return direct
+        }
+        if let auth = obj["https://api.openai.com/auth"] as? [String: Any] {
+            if let id = auth["chatgpt_account_id"] as? String, !id.isEmpty {
+                return id
+            }
+            if let orgs = auth["organizations"] as? [[String: Any]] {
+                if let preferred = orgs.first(where: { boolValue($0["is_default"]) == true }),
+                   let id = preferred["id"] as? String, !id.isEmpty
+                {
+                    return id
+                }
+                if let first = orgs.first?["id"] as? String, !first.isEmpty {
+                    return first
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func sanitizedCodexAccountID(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") })
+        else { return nil }
+        return trimmed
+    }
+
+    private static func isCodexWorkspacePlan(_ planName: String?) -> Bool {
+        guard let lower = planName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !lower.isEmpty
+        else { return false }
+        if [
+            "team", "business", "enterprise", "education", "edu", "edu_plus", "edu_pro",
+            "free_workspace", "ent26", "quorum", "k12", "sci", "sci_plus",
+        ].contains(lower) {
+            return true
+        }
+        return lower.contains("team") || lower.contains("business") || lower.contains("enterprise") || lower.contains("workspace")
+    }
+
+    private static func fetchCodexWorkspaceRemainingBalance(
+        enabled: Bool,
+        accountId: String,
+        accessToken: String,
+        transport: any QuotaHTTPTransport,
+    ) async -> Decimal? {
+        guard enabled,
+              let url = URL(string: "https://chatgpt.com/backend-api/accounts/\(accountId)/remaining_balance")
+        else {
+            return nil
+        }
+        let req = makeCodexRequest(url: url, accessToken: accessToken, accountId: accountId)
+        guard case let .success(data) = await tryOptionalSend(req, transport: transport),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let nested = root["data"] as? [String: Any]
+        return [
+            root["balance"],
+            root["remaining_balance"],
+            nested?["balance"],
+            nested?["remaining_balance"],
+        ].lazy.compactMap(decimalValue).first
+    }
+
+    private static func fetchCodexWorkspaceMonthlyUsage(
+        enabled: Bool,
+        accountId: String,
+        accessToken: String,
+        transport: any QuotaHTTPTransport,
+    ) async -> CodexMonthlyUsage? {
+        guard enabled,
+              let url = URL(
+                  string: "https://chatgpt.com/backend-api/accounts/\(accountId)/spend-controls/current-user/monthly-usage?supports_usage_limit_modes=true",
+              )
+        else {
+            return nil
+        }
+        let req = makeCodexRequest(url: url, accessToken: accessToken, accountId: accountId)
+        guard case let .success(data) = await tryOptionalSend(req, transport: transport),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let rawUnit = (root["balance_unit"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let unitLabel: String = if let rawUnit, !rawUnit.isEmpty, rawUnit != "credit", rawUnit != "credits" {
+            rawUnit
+        } else {
+            "credits"
+        }
+        let effective = root["effective_monthly_limit"] as? [String: Any]
+        let limit = effective.flatMap { decimalValue($0["limit"]) }
+        let used = decimalValue(root["current_month_usage"])
+        guard limit != nil || used != nil else { return nil }
+        return CodexMonthlyUsage(unitLabel: unitLabel, limit: limit, used: used)
+    }
+
+    private static func parseCodexSpendControlLimit(
+        _ detail: [String: Any],
+        reached: Bool,
+        unitLabel: String,
+        now: Date,
+    ) -> (window: AgentQuotaWindow?, balance: AgentQuotaBalance?) {
+        let limit = decimalValue(detail["limit"])
+        let used = decimalValue(detail["used"])
+        let remaining = decimalValue(detail["remaining"]) ?? limit.flatMap { l in used.map { max(0, l - $0) } }
+        let rawUsedPercent = decimalValue(detail["used_percent"])
+        let rawRemainingPercent = decimalValue(detail["remaining_percent"])
+
+        let computedUsedPercent: Decimal?
+        if reached {
+            computedUsedPercent = Decimal(100)
+        } else if let limit, limit > 0, let used {
+            computedUsedPercent = min(Decimal(100), max(Decimal(0), (used / limit) * Decimal(100)))
+        } else if let rawUsedPercent {
+            computedUsedPercent = min(Decimal(100), max(Decimal(0), rawUsedPercent))
+        } else if let rawRemainingPercent {
+            computedUsedPercent = min(Decimal(100), max(Decimal(0), Decimal(100) - rawRemainingPercent))
+        } else {
+            computedUsedPercent = nil
+        }
+
+        let resetAt = dateFromUnix(detail["reset_at"])
+            ?? intValue(detail["reset_after_seconds"]).flatMap { $0 >= 0 ? now.addingTimeInterval(TimeInterval($0)) : nil }
+
+        let window = computedUsedPercent.map { pct in
+            AgentQuotaWindow(
+                id: "spendControl",
+                label: "Monthly Spend Limit",
+                usedPercent: pct,
+                windowSeconds: nil,
+                resetsAt: resetAt,
+                status: reached ? "reached" : nil,
+            )
+        }
+        let balance: AgentQuotaBalance? = if limit != nil || used != nil || remaining != nil {
+            AgentQuotaBalance(
+                id: "codex-spend-control",
+                currency: nil,
+                unitLabel: unitLabel,
+                isAvailable: !reached && ((remaining ?? 1) > 0),
+                total: limit,
+                used: used,
+                remaining: remaining,
+            )
+        } else {
+            nil
+        }
+        return (window, balance)
     }
 
     private static func parseCodexRateLimit(
         _ limit: [String: Any],
         prefixID: String?,
         prefixName: String?,
+        now: Date,
     ) -> [AgentQuotaWindow] {
         var result: [AgentQuotaWindow] = []
         let slots: [(String, [String: Any]?)] = [
-            ("primary", limit["primary_window"] as? [String: Any]),
-            ("secondary", limit["secondary_window"] as? [String: Any]),
+            ("primary", (limit["primary_window"] as? [String: Any]) ?? (limit["primary"] as? [String: Any])),
+            ("secondary", (limit["secondary_window"] as? [String: Any]) ?? (limit["secondary"] as? [String: Any])),
         ]
         for (slot, obj) in slots {
-            guard let obj, let used = decimalValue(obj["used_percent"]) else { continue }
+            guard let obj else { continue }
+            let used = decimalValue(obj["used_percent"] ?? obj["usedPercent"])
+                ?? decimalValue(obj["remaining_percent"] ?? obj["remainingPercent"]).map { Decimal(100) - $0 }
+            guard let used else { continue }
             let seconds = intValue(obj["limit_window_seconds"])
+                ?? intValue(obj["window_duration_mins"] ?? obj["windowDurationMins"]).map { $0 * 60 }
             if let seconds, seconds <= 0 { continue }
-            let resetAt = dateFromUnix(obj["reset_at"])
+            let resetAt = dateFromUnix(obj["reset_at"] ?? obj["resetsAt"])
+                ?? intValue(obj["reset_after_seconds"] ?? obj["resetAfterSeconds"]).flatMap {
+                    $0 >= 0 ? now.addingTimeInterval(TimeInterval($0)) : nil
+                }
             let id: String
             let label: String
             if let prefixID {
@@ -1459,8 +1783,8 @@ public enum QuotaAdapters {
 
     public static func decimalValue(_ value: Any?) -> Decimal? {
         guard let value, !(value is NSNull) else { return nil }
-        if value is Bool { return nil }
         if let number = value as? NSNumber {
+            // NSNumber can bridge numeric 0 and 1 to Bool. Check the JSON value's actual type.
             if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
             let decimal = number.decimalValue
             return decimal.isNaN ? nil : decimal

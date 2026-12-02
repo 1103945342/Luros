@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// One place the Locations menu offers.
@@ -9,6 +10,7 @@ struct FileBrowserPlace: Equatable {
         case projects
         case home
         case documents
+        case iCloudDrive
         case bootstrap
         case device
     }
@@ -39,9 +41,29 @@ enum FileBrowserLocations {
         return String(prefix.dropLast())
     }
 
+    /// System iCloud Drive directory (`/var/mobile/Library/Mobile Documents/com~apple~CloudDocs`,
+    /// falling back to `/var/mobile/Library/Mobile Documents`). Always lives in the system
+    /// mobile home rather than inside a roothide bootstrap root.
+    static func iCloudDriveDirectory() -> URL? {
+        let candidates = [
+            "/var/mobile/Library/Mobile Documents/com~apple~CloudDocs",
+            "/var/mobile/Library/Mobile Documents",
+        ]
+        for path in candidates {
+            if let location = FileBrowserLocation(path: path) {
+                var metadata = stat()
+                if stat(location.path, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFDIR {
+                    return location.url
+                }
+            }
+        }
+        return nil
+    }
+
     /// The places the menu lists, in its order: the project it was opened
-    /// from, the app's folders, mobile's home, the bootstrap, the device. A
-    /// place that is not there is left out rather than shown and failing.
+    /// from, the app's folders, mobile's home, iCloud Drive, the bootstrap,
+    /// and the device. A place that is not there is left out rather than shown
+    /// and failing.
     static func all(projectRoot: URL?, dataFolder: URL?, bundlePath: String) -> [FileBrowserPlace] {
         var places: [FileBrowserPlace] = []
         if let projectRoot, let location = FileBrowserLocation(url: projectRoot) {
@@ -61,6 +83,9 @@ enum FileBrowserLocations {
             if let location = FileBrowserLocation(url: documents) {
                 places.append(FileBrowserPlace(name: .documents, location: location))
             }
+        }
+        if let iCloudURL = iCloudDriveDirectory(), let location = FileBrowserLocation(url: iCloudURL) {
+            places.append(FileBrowserPlace(name: .iCloudDrive, location: location))
         }
         if let root = bootstrapRoot(bundlePath: bundlePath), let location = FileBrowserLocation(path: root) {
             places.append(FileBrowserPlace(name: .bootstrap, location: location))

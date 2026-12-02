@@ -44,6 +44,16 @@ struct FileBrowserEntry: Equatable, Sendable {
     var isHidden: Bool {
         name.hasPrefix(".")
     }
+
+    /// Whether this entry is an undownloaded iCloud Drive placeholder (`.name.icloud`).
+    var isCloudPlaceholder: Bool {
+        FileBrowserListing.iCloudPlaceholderTargetName(for: name) != nil
+    }
+
+    /// The reader-facing file name, stripping the iCloud placeholder wrapper when present.
+    var displayName: String {
+        FileBrowserListing.iCloudPlaceholderTargetName(for: name) ?? name
+    }
 }
 
 /// A folder, read a directory at a time.
@@ -53,6 +63,16 @@ struct FileBrowserEntry: Equatable, Sendable {
 /// should read to draw a screen. The listing runs off the main thread; the disk
 /// is asked once per place the reader opens.
 enum FileBrowserListing {
+    /// If `name` is an iCloud Drive placeholder (`.<realName>.icloud`), returns `<realName>`.
+    static func iCloudPlaceholderTargetName(for name: String) -> String? {
+        let suffix = ".icloud"
+        guard name.hasPrefix("."), name.hasSuffix(suffix), name.count > suffix.count + 1 else {
+            return nil
+        }
+        let inner = String(name.dropFirst().dropLast(suffix.count))
+        guard !inner.isEmpty, inner != ".", inner != "..", !inner.contains("/") else { return nil }
+        return inner
+    }
     /// The rows of one folder, sorted the way every file browser sorts:
     /// folders first, then by name.
     static func list(_ directory: URL) -> Result<[FileBrowserEntry], FileBrowserFailure> {

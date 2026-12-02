@@ -258,15 +258,11 @@ final class SkillsController: TableController {
     @objc private dynamic func add(_ url: URL, replacing: Bool) {
         let folder = folder
         Task { [weak self] in
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
             do {
                 try DataFolder.app.makeLevels(to: folder.root)
-                let location = try await Task.detached { try folder.add(url, replacing: replacing) }.value
+                let location = try await SecurityScopedFileReader.coordinateRead(at: url) { local in
+                    try folder.add(local, replacing: replacing)
+                }
                 SPIndicator.present(title: String(localized: "Imported"), preset: .done, haptic: .success)
                 self?.load(then: [location])
             } catch let SkillFolder.Failure.exists(location) {
