@@ -173,7 +173,7 @@ enum ComposerPalette {
         case .auto: .systemRed
         }
         let fill = UIColor { traits in
-            let alpha: CGFloat = traits.accessibilityContrast == .high ? 0.12 : 0.16
+            let alpha: CGFloat = traits.accessibilityContrast == .high ? 0.12 : 0.18
             return base.resolvedColor(with: traits).withAlphaComponent(alpha)
         }
         return (fill, base)

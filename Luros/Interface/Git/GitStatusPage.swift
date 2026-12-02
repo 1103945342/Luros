@@ -409,9 +409,9 @@ final class GitStatusPage: UIViewController, GitPage {
                 let outcome = try await session.pullAndWait()
                 switch outcome {
                 case .upToDate:
-                    host?.gitShowToast(String(localized: "Already up to date"))
+                    host?.gitShowSuccess(String(localized: "Already up to date"))
                 case .fastForward:
-                    host?.gitShowToast(String(localized: "Pulled the remote's commits"))
+                    host?.gitShowSuccess(String(localized: "Pulled the remote's commits"))
                 case .merged:
                     host?.gitShowSuccess(String(localized: "Merged the remote's commits into this branch"))
                 case .conflict:

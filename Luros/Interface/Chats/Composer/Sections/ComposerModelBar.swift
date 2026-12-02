@@ -17,10 +17,11 @@ final class ComposerModelBar: ComposerSectionView {
     /// the row's room belongs to the draft above.
     let modelButton = ComposerIconButton(symbolName: "cpu", label: String(localized: "Select Model"))
 
-    /// The reasoning effort, as a brain in the colour of the level it is set
-    /// to, tapped to change it. The level is drawn, never written: the row has
-    /// no room for a word, and the colour says which of the settings is on.
-    private let effortButton = ComposerIconButton(symbolName: "sparkles", label: String(localized: "Reasoning Effort"))
+    /// The reasoning effort, as a thinking icon in the colour of the level it
+    /// is set to, tapped to change it. The level is drawn, never written: the
+    /// row has no room for a word, and the colour says which of the settings is
+    /// on.
+    private let effortButton = ComposerIconButton(symbolName: "brain.head.profile", label: String(localized: "Reasoning Effort"))
 
     /// The speed the model answers at, for the ones that offer a faster tier
     /// than standard: the letters say which, a tap changes it. Absent for a
@@ -95,10 +96,10 @@ final class ComposerModelBar: ComposerSectionView {
         sendButton.fillColor = ComposerPalette.inert
         sendButton.iconView.tintColor = .secondaryLabel
 
-        // A brain's folds turn to mud at a row's size; a pair of sparks keeps
-        // its shape at any of them, and the colour says the level anyway.
+        // Every level keeps the same thinking icon; its colour and the spoken
+        // value say which setting is on.
         effortButton.iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
-            pointSize: 23,
+            pointSize: 22,
             weight: .medium,
         )
 
@@ -146,20 +147,10 @@ final class ComposerModelBar: ComposerSectionView {
             effortButton.alpha = shown ? 1 : 0
             effortButton.isUserInteractionEnabled = shown
             effortButton.accessibilityElementsHidden = !shown
-            // Pair distinct SF Symbols with the colour sweep so levels remain
-            // distinguishable without relying on colour alone.
-            effortButton.iconView.image = Self.effortImage(for: level)?.withRenderingMode(.alwaysTemplate)
+            // Every effort level keeps the thinking icon; the colour and the
+            // spoken value distinguish which setting is on.
             effortButton.iconView.tintColor = ComposerPalette.effort(level)
             effortButton.accessibilityValue = Self.title(for: level)
-        }
-    }
-
-    private static func effortImage(for effort: AgentReasoningEffort) -> UIImage? {
-        switch effort {
-        case .off: UIImage(systemName: "bolt.slash")
-        case .minimal, .low: UIImage(systemName: "bolt")
-        case .medium, .high: UIImage(systemName: "sparkles")
-        case .xhigh, .max: UIImage(systemName: "flame.fill")
         }
     }
 
@@ -285,6 +276,14 @@ final class ComposerModelBar: ComposerSectionView {
         }
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
+            setNeedsLayout()
+            heightPublisher.send(isUserInteractionEnabled ? preferredHeight : 0)
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let height = preferredHeight
@@ -350,7 +349,7 @@ final class ComposerModelBar: ComposerSectionView {
             x += iconSize + spacing
         }
 
-        let ringSize = ContextUsageButton.size
+        let ringSize = usageButton.intrinsicContentSize.width
         let maxRight = addLogicalFrame.minX - spacing
         if !usageButton.isHidden {
             usageButton.frame = directionalFrame(CGRect(

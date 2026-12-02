@@ -4,7 +4,7 @@ import UIKit
 /// model row: a ring with the share inside it, tapped to open what the context
 /// holds. Hidden until the agent has recorded a figure.
 final class ContextUsageButton: UIControl {
-    static let size: CGFloat = 24
+    static let size: CGFloat = 30
 
     private let ring = ProgressRing()
     private let label = UILabel()
@@ -43,7 +43,8 @@ final class ContextUsageButton: UIControl {
         label.adjustsFontForContentSizeCategory = true
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.75
+        label.minimumScaleFactor = 0.5
+        label.baselineAdjustment = .alignCenters
         label.isUserInteractionEnabled = false
         addSubview(label)
 
@@ -79,7 +80,18 @@ final class ContextUsageButton: UIControl {
     }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: Self.size, height: Self.size)
+        let scaled = UIFontMetrics(forTextStyle: .caption2).scaledValue(for: Self.size)
+        let side = min(ComposerMetrics.Send.diameter, max(Self.size, ceil(scaled)))
+        return CGSize(width: side, height: side)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
+            superview?.setNeedsLayout()
+        }
     }
 
     override func layoutSubviews() {
@@ -167,7 +179,7 @@ final class ContextUsageButton: UIControl {
 /// Compact rounded box beside `ContextUsageButton` displaying the active provider's
 /// used quota percentage (or remaining balance) right in the composer row.
 final class QuotaBadgeButton: UIControl {
-    static let height: CGFloat = ContextUsageButton.size
+    static let height: CGFloat = 24
 
     private let label = UILabel()
     /// The spent share, drawn under the figure: the badge reads as a short
