@@ -118,23 +118,9 @@ jobs:
           command -v dpkg-deb >/dev/null 2>&1 || formulae+=(dpkg)
           command -v ldid >/dev/null 2>&1 || formulae+=(ldid)
           command -v zstd >/dev/null 2>&1 || formulae+=(zstd)
-          command -v cmake >/dev/null 2>&1 || formulae+=(cmake)
-          command -v ninja >/dev/null 2>&1 || formulae+=(ninja)
           if (( ${#formulae[@]} > 0 )); then
             brew install "${formulae[@]}"
           fi
-
-      - name: Restore cached ollvm-opt
-        id: ollvm-cache
-        uses: actions/cache@v4
-        with:
-          path: build/ollvm-opt
-          key: ollvm-opt-ios-arm64-${{ hashFiles('Packaging/OLLVM/**') }}
-
-      - name: Build bundled ollvm-opt (iOS arm64)
-        if: steps.ollvm-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: Packaging/OLLVM/build-ollvm-opt.sh "$GITHUB_WORKSPACE/build/ollvm-opt" "$RUNNER_TEMP/luros-ollvm-build"
 
       - name: Regenerate the system prompt
         shell: bash
@@ -145,7 +131,7 @@ jobs:
       # (their templates built with the iPhoneOS SDK first) and the agent
       # tool extensions, each read back and verified.
       - name: Build, package and verify the IDE and every extension
-        run: make deb-all CONFIGURATION=Release SKIP_HARNESS=1 DERIVED_DATA="$DERIVED_DATA" BUILD_NUMBER="$GITHUB_RUN_NUMBER" LUROS_OLLVM_OPT="$GITHUB_WORKSPACE/build/ollvm-opt"
+        run: make deb-all CONFIGURATION=Release SKIP_HARNESS=1 DERIVED_DATA="$DERIVED_DATA" BUILD_NUMBER="$GITHUB_RUN_NUMBER"
 
       # Both flavours package the one build, and neither strip nor ldid touches
       # LC_UUID, so one set of dSYMs matches every shipped binary.

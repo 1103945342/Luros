@@ -77,10 +77,13 @@ for worker in "${workers[@]}"; do
     [[ -x "$workers_dir/$worker" ]] || { echo "error: worker binary is missing: $worker" >&2; exit 66; }
     [[ -f "$packaging_root/Workers/$worker.entitlements" ]] || { echo "error: Packaging/Workers/$worker.entitlements is missing" >&2; exit 66; }
 done
-# Optional bundled OLLVM optimizer (built on macOS CI from Packaging/OLLVM/
-# and installed right beside luros-build at <prefix>/usr/libexec/luros/ollvm-opt).
+# Prebuilt OLLVM optimizer committed at Vendor/bin/ollvm-opt (or overridden via
+# LUROS_OLLVM_OPT), installed right beside luros-build at
+# <prefix>/usr/libexec/luros/ollvm-opt. Never compiled during normal builds.
 ollvm_opt="${LUROS_OLLVM_OPT:-}"
-if [[ -z "$ollvm_opt" && -x "$workers_dir/ollvm-opt" ]]; then
+if [[ -z "$ollvm_opt" && -x "$repository_root/Vendor/bin/ollvm-opt" ]]; then
+    ollvm_opt="$repository_root/Vendor/bin/ollvm-opt"
+elif [[ -z "$ollvm_opt" && -x "$workers_dir/ollvm-opt" ]]; then
     ollvm_opt="$workers_dir/ollvm-opt"
 fi
 if [[ -n "$ollvm_opt" ]]; then

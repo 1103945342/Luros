@@ -42,6 +42,16 @@ built on macOS, where the package is not installed, and a build that reached
 GitHub for it would fail offline. The installer is updated in
 `Packages/IrisinKit` instead, by the steps in its README.
 
+## Prebuilt `ollvm-opt`
+
+When `Vendor/bin/ollvm-opt` is present (an iOS arm64 build of LLVM 16.0.6 `opt`
+with `Packaging/OLLVM/LurosOLLVM.cpp` statically registered),
+`Scripts/package-deb.sh` installs and signs it at
+`<prefix>/usr/libexec/luros/ollvm-opt` beside `luros-build`. Normal CI and
+debug builds never compile LLVM; run `.github/workflows/build-ollvm-opt.yml`
+manually only when updating LLVM or the passes under `Packaging/OLLVM/`, then
+place the resulting binary at `Vendor/bin/ollvm-opt`.
+
 ## Licensing
 
 `icli` is MIT, © OwnGoal Studio, and its licence ships beside it in the

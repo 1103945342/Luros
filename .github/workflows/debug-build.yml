@@ -46,23 +46,9 @@ jobs:
           formulae=()
           command -v dpkg-deb >/dev/null 2>&1 || formulae+=(dpkg)
           command -v ldid >/dev/null 2>&1 || formulae+=(ldid)
-          command -v cmake >/dev/null 2>&1 || formulae+=(cmake)
-          command -v ninja >/dev/null 2>&1 || formulae+=(ninja)
           if (( ${#formulae[@]} > 0 )); then
             brew install "${formulae[@]}"
           fi
-
-      - name: Restore cached ollvm-opt
-        id: ollvm-cache
-        uses: actions/cache@v4
-        with:
-          path: build/ollvm-opt
-          key: ollvm-opt-ios-arm64-${{ hashFiles('Packaging/OLLVM/**') }}
-
-      - name: Build bundled ollvm-opt (iOS arm64)
-        if: steps.ollvm-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: Packaging/OLLVM/build-ollvm-opt.sh "$GITHUB_WORKSPACE/build/ollvm-opt" "$RUNNER_TEMP/luros-ollvm-build"
 
       # The system prompt is edited as Markdown: the Swift it compiles to is
       # written here from it, before the build, and on a push to main a change
@@ -127,8 +113,7 @@ jobs:
           set -euo pipefail
           make deb FLAVOR="${{ github.event.inputs.bootstrap || 'roothide' }}" CONFIGURATION=Release SKIP_HARNESS=1 \
             DERIVED_DATA="$RUNNER_TEMP/luros-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            BUILD_NUMBER="$GITHUB_RUN_NUMBER" \
-            LUROS_OLLVM_OPT="$GITHUB_WORKSPACE/build/ollvm-opt" 2>&1 | tee "$RUNNER_TEMP/build.log"
+            BUILD_NUMBER="$GITHUB_RUN_NUMBER" 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Keep the build log
         if: failure()

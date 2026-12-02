@@ -1,0 +1,79 @@
+# One-time manual builder for the prebuilt iOS arm64 `ollvm-opt` binary.
+# Normal CI and debug builds never compile LLVM; they package the prebuilt
+# binary committed at `Vendor/bin/ollvm-opt`. Run this workflow only when
+# updating LLVM or the passes under `Packaging/OLLVM/`.
+name: Build ollvm-opt (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_binary:
+        description: Commit the built binary directly to Vendor/bin/ollvm-opt on this branch
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-ollvm-opt:
+    name: Cross-compile ollvm-opt (iOS arm64)
+    runs-on: xcode-27
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.1
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          formulae=()
+          command -v cmake >/dev/null 2>&1 || formulae+=(cmake)
+          command -v ninja >/dev/null 2>&1 || formulae+=(ninja)
+          if (( ${#formulae[@]} > 0 )); then
+            brew install "${formulae[@]}"
+          fi
+
+      - name: Build ollvm-opt (iOS arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          Packaging/OLLVM/build-ollvm-opt.sh "$GITHUB_WORKSPACE/Vendor/bin/ollvm-opt" "$RUNNER_TEMP/luros-ollvm-build"
+          sha="$(shasum -a 256 "$GITHUB_WORKSPACE/Vendor/bin/ollvm-opt" | awk '{print $1}')"
+          size="$(ls -lh "$GITHUB_WORKSPACE/Vendor/bin/ollvm-opt" | awk '{print $5}')"
+          {
+            echo "### Built \`Vendor/bin/ollvm-opt\`"
+            echo "- Architecture: iOS arm64"
+            echo "- Size: \`$size\`"
+            echo "- SHA-256: \`$sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ollvm-opt artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ollvm-opt-ios-arm64
+          path: Vendor/bin/ollvm-opt
+          retention-days: 30
+
+      - name: Commit Vendor/bin/ollvm-opt
+        if: ${{ inputs.commit_binary == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Vendor/bin/ollvm-opt
+          if git diff --cached --quiet; then
+            echo "No change to Vendor/bin/ollvm-opt"
+            exit 0
+          fi
+          git commit -m "Update prebuilt Vendor/bin/ollvm-opt (iOS arm64)"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
