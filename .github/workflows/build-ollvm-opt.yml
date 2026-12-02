@@ -68,7 +68,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Packaging/OLLVM/build-ollvm-opt.sh "$GITHUB_WORKSPACE/Vendor/bin/ollvm-opt" "$RUNNER_TEMP/luros-ollvm-build"
+          log="$RUNNER_TEMP/build-ollvm-opt.log"
+          if ! Packaging/OLLVM/build-ollvm-opt.sh "$GITHUB_WORKSPACE/Vendor/bin/ollvm-opt" "$RUNNER_TEMP/luros-ollvm-build" 2>&1 | tee "$log"; then
+            tail_msg="$(tail -n 30 "$log" | python3 -c 'import sys; print(sys.stdin.read().replace("%","%25").replace("\r","%0D").replace("\n","%0A"))')"
+            echo "::error title=Build ollvm-opt failed::$tail_msg"
+            exit 1
+          fi
           sha="$(shasum -a 256 "$GITHUB_WORKSPACE/Vendor/bin/ollvm-opt" | awk '{print $1}')"
           size="$(ls -lh "$GITHUB_WORKSPACE/Vendor/bin/ollvm-opt" | awk '{print $5}')"
           {

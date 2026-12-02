@@ -87,6 +87,7 @@ cxx="$(xcrun --sdk iphoneos --find clang++)"
 
 cmake -G Ninja -S "$src_dir/llvm" -B "$ios_build" \
     -DCMAKE_SYSTEM_NAME=iOS \
+    -DCMAKE_MACOSX_BUNDLE=OFF \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
     -DCMAKE_OSX_SYSROOT="$ios_sdk" \
