@@ -13,24 +13,22 @@ final class ComposerGiantButton: UIButton {
     private let iconView = UIImageView()
     private let backgroundView = UIVisualEffectView()
     private let labelView = UILabel()
-    private var observer: NSObjectProtocol?
     @objc dynamic var actionBlock: () -> Void = {}
 
     init(title: String, icon: String) {
         super.init(frame: .zero)
+        if #available(iOS 26, *) {
+            backgroundView.effect = UIGlassEffect()
+        } else {
+            // What the composer's own card is made of here: readable over a
+            // background, and still letting the page behind it through.
+            backgroundView.effect = UIBlurEffect(style: .systemThinMaterial)
+        }
         backgroundView.clipsToBounds = true
         backgroundView.layer.cornerRadius = 16
         backgroundView.layer.cornerCurve = .continuous
         backgroundView.isUserInteractionEnabled = false
         addSubview(backgroundView)
-        observer = NotificationCenter.default.addObserver(
-            forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
-            object: nil,
-            queue: .main,
-        ) { [weak self] _ in
-            self?.applySurfaceAppearance()
-        }
-        applySurfaceAppearance()
         iconView.contentMode = .scaleAspectFit
         iconView.tintColor = .label.withAlphaComponent(0.75)
         iconView.image = UIImage(named: icon)?.withRenderingMode(.alwaysTemplate)
@@ -47,36 +45,6 @@ final class ComposerGiantButton: UIButton {
         accessibilityTraits = .button
         accessibilityLabel = title
         addTarget(self, action: #selector(onTapped), for: .primaryActionTriggered)
-    }
-
-    deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applySurfaceAppearance()
-    }
-
-    @objc private dynamic func applySurfaceAppearance() {
-        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
-        let highContrast = traitCollection.accessibilityContrast == .high
-        let pixel = 1 / max(1, traitCollection.displayScale)
-        if reduceTransparency {
-            backgroundView.effect = nil
-            backgroundView.backgroundColor = .secondarySystemGroupedBackground
-            backgroundView.layer.borderWidth = pixel
-            backgroundView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        } else {
-            backgroundView.backgroundColor = .clear
-            backgroundView.layer.borderWidth = highContrast ? pixel : 0
-            backgroundView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-            if #available(iOS 26, *) {
-                backgroundView.effect = UIGlassEffect()
-            } else {
-                backgroundView.effect = UIBlurEffect(style: .systemThinMaterial)
-            }
-        }
     }
 
     @available(*, unavailable)

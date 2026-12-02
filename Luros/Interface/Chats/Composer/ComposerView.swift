@@ -128,13 +128,6 @@ class ComposerView: ComposerSectionView {
         }
 
         applyShadowStyle()
-        NotificationCenter.default.publisher(for: UIAccessibility.reduceTransparencyStatusDidChangeNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.applyShadowStyle()
-                self?.updateShadowGeometry()
-            }
-            .store(in: &cancellables)
         approvalSection.horizontalAdjustment = -ChatMarkdownView.blockSpacing
 
         dropContainer.clipsToBounds = true
@@ -563,23 +556,14 @@ class ComposerView: ComposerSectionView {
     }
 
     /// The ground under the composer's bands: glass on iOS 26, a white card
-    /// with a soft shadow before it, or an opaque bordered card under Reduce Transparency.
-    @objc private dynamic func applyShadowStyle() {
-        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
-        let highContrast = traitCollection.accessibilityContrast == .high
-        if let glassEffectView, !reduceTransparency {
+    /// with a soft shadow before it.
+    private func applyShadowStyle() {
+        if let glassEffectView {
             shadowContainer.backgroundColor = .clear
-            shadowContainer.layer.borderWidth = highContrast ? 1 / max(1, traitCollection.displayScale) : 0
-            shadowContainer.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
             shadowContainer.layer.shadowOpacity = 0
             glassEffectView.isHidden = false
         } else {
-            glassEffectView?.isHidden = true
             shadowContainer.backgroundColor = handlerColor
-            shadowContainer.layer.borderWidth = (reduceTransparency || highContrast)
-                ? 1 / max(1, traitCollection.displayScale)
-                : 0
-            shadowContainer.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
             shadowContainer.layer.shadowColor = UIColor.black.cgColor
             shadowContainer.layer.shadowOpacity = 0.08
             shadowContainer.layer.shadowRadius = 8
@@ -588,7 +572,7 @@ class ComposerView: ComposerSectionView {
     }
 
     private func updateShadowGeometry() {
-        if let glassEffectView, !glassEffectView.isHidden {
+        if let glassEffectView {
             shadowContainer.layer.shadowPath = nil
             glassEffectView.frame = shadowContainer.frame
         } else {
@@ -597,12 +581,6 @@ class ComposerView: ComposerSectionView {
                 cornerRadius: shadowContainer.layer.cornerRadius,
             ).cgPath
         }
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applyShadowStyle()
-        updateShadowGeometry()
     }
 
     /// Back to empty and at rest.

@@ -37,7 +37,7 @@ final class ComposerContextPanel: ComposerPanel {
     private let quotaFill = UIView()
     private let quotaTitleLabel = UILabel()
     private let quotaDetailLabel = UILabel()
-    private let quotaRefreshButton = HitExpandedButton(type: .system)
+    private let quotaRefreshButton = UIButton(type: .system)
 
     private var usedTokens = 0
     private var limitTokens = 0
@@ -196,17 +196,10 @@ final class ComposerContextPanel: ComposerPanel {
     }
 
     /// The width the body will have: its own once the composer has placed the
-    /// panel, before that the container's less the panel's own insets, then
-    /// the panel's window scene's for the same measure.
+    /// panel, and before that the screen's less the panel's own insets.
     private var measuredWidth: CGFloat {
         if body.bounds.width > 0 { return body.bounds.width }
-        if let container = superview ?? window, container.bounds.width > 0 {
-            return max(0, container.bounds.width - ComposerMetrics.Spacing.md * 4)
-        }
-        if let scene = window?.windowScene, scene.coordinateSpace.bounds.width > 0 {
-            return max(0, scene.coordinateSpace.bounds.width - ComposerMetrics.Spacing.md * 4)
-        }
-        return 0
+        return max(0, UIScreen.main.bounds.width - ComposerMetrics.Spacing.md * 4)
     }
 
     private func rowHeight(for width: CGFloat) -> CGFloat {

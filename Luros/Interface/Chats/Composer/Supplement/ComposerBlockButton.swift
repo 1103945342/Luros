@@ -29,10 +29,7 @@ final class ComposerBlockButton: UIButton {
         iconView.image = image?.withRenderingMode(.alwaysTemplate)
         iconView.contentMode = .scaleAspectFit
         textLabel.text = text
-        textLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-            for: .systemFont(ofSize: 14, weight: .semibold),
-        )
-        textLabel.adjustsFontForContentSizeCategory = true
+        textLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         textLabel.numberOfLines = 1
         textLabel.textAlignment = .center
         textLabel.lineBreakMode = .byTruncatingMiddle
@@ -58,13 +55,6 @@ final class ComposerBlockButton: UIButton {
             iconView.alpha = opacity
             textLabel.alpha = opacity
         }
-    }
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-        let dx = min(0, (bounds.width - 44) / 2)
-        let dy = min(0, (bounds.height - 44) / 2)
-        return bounds.insetBy(dx: dx, dy: dy).contains(point)
     }
 
     override var intrinsicContentSize: CGSize {

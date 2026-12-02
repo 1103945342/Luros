@@ -17,11 +17,10 @@ final class ComposerModelBar: ComposerSectionView {
     /// the row's room belongs to the draft above.
     let modelButton = ComposerIconButton(symbolName: "cpu", label: String(localized: "Select Model"))
 
-    /// The reasoning effort, as a thinking icon in the colour of the level it
-    /// is set to, tapped to change it. The level is drawn, never written: the
-    /// row has no room for a word, and the colour says which of the settings is
-    /// on.
-    private let effortButton = ComposerIconButton(symbolName: "brain.head.profile", label: String(localized: "Reasoning Effort"))
+    /// The reasoning effort, as a brain in the colour of the level it is set
+    /// to, tapped to change it. The level is drawn, never written: the row has
+    /// no room for a word, and the colour says which of the settings is on.
+    private let effortButton = ComposerIconButton(symbolName: "sparkles", label: String(localized: "Reasoning Effort"))
 
     /// The speed the model answers at, for the ones that offer a faster tier
     /// than standard: the letters say which, a tap changes it. Absent for a
@@ -96,10 +95,10 @@ final class ComposerModelBar: ComposerSectionView {
         sendButton.fillColor = ComposerPalette.inert
         sendButton.iconView.tintColor = .secondaryLabel
 
-        // Every level keeps the same thinking icon; its colour and the spoken
-        // value say which setting is on.
+        // A brain's folds turn to mud at a row's size; a pair of sparks keeps
+        // its shape at any of them, and the colour says the level anyway.
         effortButton.iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
-            pointSize: 22,
+            pointSize: 23,
             weight: .medium,
         )
 
@@ -143,14 +142,12 @@ final class ComposerModelBar: ComposerSectionView {
     func setEfforts(_ efforts: [AgentReasoningEffort], selected: AgentReasoningEffort?) {
         updateControls { [self] in
             let shown = !efforts.isEmpty
-            let level = selected ?? .high
             effortButton.alpha = shown ? 1 : 0
             effortButton.isUserInteractionEnabled = shown
             effortButton.accessibilityElementsHidden = !shown
-            // Every effort level keeps the thinking icon; the colour and the
-            // spoken value distinguish which setting is on.
-            effortButton.iconView.tintColor = ComposerPalette.effort(level)
-            effortButton.accessibilityValue = Self.title(for: level)
+            // The colour is the level; the spoken value is the word for it.
+            effortButton.iconView.tintColor = ComposerPalette.effort(selected ?? .high)
+            effortButton.accessibilityValue = Self.title(for: selected ?? .high)
         }
     }
 
@@ -276,20 +273,11 @@ final class ComposerModelBar: ComposerSectionView {
         }
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            setNeedsLayout()
-            heightPublisher.send(isUserInteractionEnabled ? preferredHeight : 0)
-        }
-    }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         let height = preferredHeight
         let mid = (bounds.height - height) / 2
-        let spacing: CGFloat = 6
-        let actionSpacing = ComposerMetrics.Spacing.sm
+        let spacing = ComposerMetrics.Spacing.xs
 
         // The right pair keeps the row's end: the plus, then the send, in the
         // order they are pressed — a draft is finished before it leaves.
@@ -302,7 +290,7 @@ final class ComposerModelBar: ComposerSectionView {
         )
         sendButton.frame = directionalFrame(sendFrame)
         let addLogicalFrame = CGRect(
-            x: sendFrame.minX - actionSpacing - sendSize,
+            x: sendFrame.minX - spacing - sendSize,
             y: sendFrame.minY,
             width: sendSize,
             height: sendSize,
@@ -349,7 +337,7 @@ final class ComposerModelBar: ComposerSectionView {
             x += iconSize + spacing
         }
 
-        let ringSize = usageButton.intrinsicContentSize.width
+        let ringSize = ContextUsageButton.size
         let maxRight = addLogicalFrame.minX - spacing
         if !usageButton.isHidden {
             usageButton.frame = directionalFrame(CGRect(

@@ -24,6 +24,7 @@ final class ComposerModePill: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
 
+        label.font = .systemFont(ofSize: 12, weight: .bold)
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.7
@@ -43,7 +44,6 @@ final class ComposerModePill: UIControl {
         // touch itself is the one event that always arrives.
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
 
-        applyFont()
         applyMode()
     }
 
@@ -62,14 +62,7 @@ final class ComposerModePill: UIControl {
     /// The widest the pill grows, whatever the language calls the mode: three
     /// short words at most, so the marks after it keep their place in the row
     /// from one mode to the next, and a long one shrinks inside the badge.
-    private static let maxWidth: CGFloat = 128
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-        let dx = min(0, (bounds.width - 44) / 2)
-        let dy = min(0, (bounds.height - 44) / 2)
-        return bounds.insetBy(dx: dx, dy: dy).contains(point)
-    }
+    private static let maxWidth: CGFloat = 96
 
     override var intrinsicContentSize: CGSize {
         let height = max(label.font.lineHeight + ComposerMetrics.Spacing.sm, 24)
@@ -79,25 +72,7 @@ final class ComposerModePill: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
         label.frame = bounds.insetBy(dx: ComposerMetrics.Spacing.xs, dy: 2)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            applyFont()
-        }
-    }
-
-    private func applyFont() {
-        let scaled = UIFontMetrics(forTextStyle: .caption1).scaledValue(for: 12)
-        // Never shrink below the original 12 pt pill size on smaller system text sizes.
-        let size = min(17, max(12, scaled))
-        label.font = .systemFont(ofSize: size, weight: .bold)
-        invalidateIntrinsicContentSize()
-        setNeedsLayout()
-        superview?.setNeedsLayout()
     }
 
     private func applyMode() {

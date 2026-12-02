@@ -4,7 +4,7 @@ import UIKit
 /// model row: a ring with the share inside it, tapped to open what the context
 /// holds. Hidden until the agent has recorded a figure.
 final class ContextUsageButton: UIControl {
-    static let size: CGFloat = 30
+    static let size: CGFloat = 24
 
     private let ring = ProgressRing()
     private let label = UILabel()
@@ -36,15 +36,10 @@ final class ContextUsageButton: UIControl {
         ring.isUserInteractionEnabled = false
         addSubview(ring)
 
-        label.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
-            for: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
-            maximumPointSize: 13,
-        )
-        label.adjustsFontForContentSizeCategory = true
+        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.5
-        label.baselineAdjustment = .alignCenters
+        label.minimumScaleFactor = 0.6
         label.isUserInteractionEnabled = false
         addSubview(label)
 
@@ -72,26 +67,8 @@ final class ContextUsageButton: UIControl {
         fatalError("Use init(frame:)")
     }
 
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-        let dx = min(0, (bounds.width - 44) / 2)
-        let dy = min(0, (bounds.height - 44) / 2)
-        return bounds.insetBy(dx: dx, dy: dy).contains(point)
-    }
-
     override var intrinsicContentSize: CGSize {
-        let scaled = UIFontMetrics(forTextStyle: .caption2).scaledValue(for: Self.size)
-        let side = min(ComposerMetrics.Send.diameter, max(Self.size, ceil(scaled)))
-        return CGSize(width: side, height: side)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            invalidateIntrinsicContentSize()
-            setNeedsLayout()
-            superview?.setNeedsLayout()
-        }
+        CGSize(width: Self.size, height: Self.size)
     }
 
     override func layoutSubviews() {
@@ -179,7 +156,7 @@ final class ContextUsageButton: UIControl {
 /// Compact rounded box beside `ContextUsageButton` displaying the active provider's
 /// used quota percentage (or remaining balance) right in the composer row.
 final class QuotaBadgeButton: UIControl {
-    static let height: CGFloat = 24
+    static let height: CGFloat = ContextUsageButton.size
 
     private let label = UILabel()
     /// The spent share, drawn under the figure: the badge reads as a short
@@ -205,11 +182,7 @@ final class QuotaBadgeButton: UIControl {
         bar.isHidden = true
         addSubview(bar)
 
-        label.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
-            for: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
-            maximumPointSize: 14,
-        )
-        label.adjustsFontForContentSizeCategory = true
+        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
         label.textAlignment = .center
         label.isUserInteractionEnabled = false
         addSubview(label)
@@ -228,18 +201,10 @@ final class QuotaBadgeButton: UIControl {
         fatalError("Use init(frame:)")
     }
 
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-        let dx = min(0, (bounds.width - 44) / 2)
-        let dy = min(0, (bounds.height - 44) / 2)
-        return bounds.insetBy(dx: dx, dy: dy).contains(point)
-    }
-
     override var intrinsicContentSize: CGSize {
         guard !isHidden else { return .zero }
         let width = max(32, ceil(label.intrinsicContentSize.width) + 12)
-        let height = max(Self.height, ceil(label.font.lineHeight) + 6)
-        return CGSize(width: width, height: height)
+        return CGSize(width: width, height: Self.height)
     }
 
     override func layoutSubviews() {

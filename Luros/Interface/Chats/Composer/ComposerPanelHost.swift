@@ -62,7 +62,7 @@ class ComposerPanel: UIView {
             // same glass rather than a white card: a blurred material on the
             // sheet the page is written on, with the card's hairline edge.
             backgroundColor = .clear
-            layer.borderWidth = 1 / max(1, traitCollection.displayScale)
+            layer.borderWidth = 1 / UIScreen.main.scale
             layer.borderColor = UIColor.separator.cgColor
             let effect = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
             effect.isUserInteractionEnabled = false
@@ -73,14 +73,6 @@ class ComposerPanel: UIView {
             insertSubview(effect, at: 0)
             glassView = effect
         }
-
-        NotificationCenter.default.publisher(for: UIAccessibility.reduceTransparencyStatusDidChangeNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.applySurfaceAppearance()
-            }
-            .store(in: &cancellables)
-        applySurfaceAppearance()
 
         titleLabel.font = .preferredFont(forTextStyle: .subheadline)
         titleLabel.textColor = .secondaryLabel
@@ -107,31 +99,6 @@ class ComposerPanel: UIView {
         header.addSubview(chevron)
 
         initializeViews()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applySurfaceAppearance()
-    }
-
-    @objc private dynamic func applySurfaceAppearance() {
-        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
-        let highContrast = traitCollection.accessibilityContrast == .high
-        let pixel = 1 / max(1, traitCollection.displayScale)
-        glassView?.isHidden = reduceTransparency
-        if reduceTransparency {
-            backgroundColor = .secondarySystemGroupedBackground
-            layer.borderWidth = pixel
-            layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        } else {
-            backgroundColor = .clear
-            if #available(iOS 26, *) {
-                layer.borderWidth = highContrast ? pixel : 0
-            } else {
-                layer.borderWidth = pixel
-            }
-            layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        }
     }
 
     @available(*, unavailable)
