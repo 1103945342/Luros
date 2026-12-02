@@ -1,6 +1,83 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "A Settings pane with an icon, a switch and a text field, package-specific preferences and change notifications.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لوحة إعدادات تحتوي على أيقونة ومفتاح تبديل وحقل نصي وتفضيلات خاصة بالحزمة وإشعارات التغيير."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein Einstellungsbereich mit Symbol, Schalter und Textfeld, paketspezifischen Einstellungen und Änderungsbenachrichtigungen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un panel de Ajustes con icono, interruptor y campo de texto, preferencias del paquete y notificaciones de cambios."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un panneau Réglages avec icône, interrupteur et champ de texte, préférences propres au paquet et notifications de changement."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un pannello Impostazioni con icona, interruttore e campo di testo, preferenze del pacchetto e notifiche di modifica."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アイコン、スイッチ、テキストフィールド、パッケージ固有の設定と変更通知を備えた「設定」パネルです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아이콘, 스위치, 텍스트 필드, 패키지별 환경설정 및 변경 알림이 포함된 설정 패널입니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um painel de Ajustes com ícone, chave e campo de texto, preferências do pacote e notificações de alteração."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Панель «Настройки» со значком, переключателем, текстовым полем, параметрами пакета и уведомлениями об изменениях."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bảng Cài đặt gồm biểu tượng, công tắc, ô nhập văn bản, tùy chọn riêng của gói và thông báo thay đổi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统“设置”面板模板，含图标、开关、输入框及偏好变更通知。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統「設定」面板範本，含圖示、開關、輸入框與偏好變更通知。"
+          }
+        }
+      }
+    },
 "Protection Options": {
   "localizations": {
     "en": {
@@ -6623,7 +6700,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "支持 --version 和 --help 的 C 程序，向参数打招呼，并以 sysexits 退出码退出。"
+            "value": "C 语言命令行程序模板，含 --version、--help 及标准退出码。"
           }
         },
         "zh-Hant": {
@@ -6788,7 +6865,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "基于 Foundation 的命令行工具，带问候语、--version、--help、标准 sysexits 退出码，并输出 iOS 版本。"
+            "value": "基于 Foundation 的命令行工具，含参数解析、标准退出码与 iOS 版本输出。"
           }
         },
         "zh-Hant": {
@@ -7436,7 +7513,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "注入 SpringBoard 的 dylib，挂钩 -[SpringBoard applicationDidFinishLaunching:]，并在加载时写入日志。"
+            "value": "注入 SpringBoard 的动态库，演示 Hook 启动方法并输出加载日志。"
           }
         },
         "zh-Hant": {
@@ -9520,7 +9597,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用 Swift 编写的单屏 UIKit App。需要已安装并通过验证的 Swift 工具链组件。"
+            "value": "基于 Swift 的单页面 UIKit 应用，需先安装并验证 Swift 工具链。"
           }
         },
         "zh-Hant": {
@@ -9603,7 +9680,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "单屏 UIKit App，支持场景，会清理保存的界面状态，并带有在容器外运行所需的权限。"
+            "value": "单页面 UIKit 应用，内置 Scene 生命周期与越狱环境运行权限。"
           }
         },
         "zh-Hant": {
@@ -14080,7 +14157,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "空白工作区，无需 SDK 或工具链。"
+            "value": "空白工作区，无需配置 SDK 或工具链。"
           }
         },
         "zh-Hant": {
@@ -46166,7 +46243,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请输入 HTTPS 地址，例如 https://github.com/owner/repository，地址中不要带用户名或令牌。令牌请保存在“设置 ▸ Git”中。"
+            "value": "请输入 HTTPS 仓库地址（如 https://github.com/owner/repository），请勿包含用户名或令牌；凭据请保存在“设置 ▸ Git”中。"
           }
         },
         "zh-Hant": {
@@ -64565,7 +64642,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "留空则暂用框中显示的名字，智能体了解你要做什么之后会为项目命名。"
+            "value": "留空将暂用默认名称，后续智能体会根据项目内容自动命名。"
           }
         },
         "zh-Hant": {
@@ -85299,7 +85376,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可选。智能体会把这个仓库导入新项目，并弄清楚如何构建它。"
+            "value": "选填。创建后由智能体导入仓库并分析构建方式。"
           }
         },
         "zh-Hant": {
@@ -85776,7 +85853,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输出"
+            "value": "输出格式"
           }
         },
         "zh-Hant": {
@@ -123721,7 +123798,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "构建会生成 .deb 软件包，由包管理器安装到越狱设备上。"
+            "value": "构建为 .deb 软件包，可通过包管理器安装到越狱设备。"
           }
         },
         "zh-Hant": {
@@ -123804,7 +123881,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "构建会生成一个最简 iOS 应用的 .ipa。可安装到本机，或在「分发…」中导出，为另一台设备签名。"
+            "value": "构建为独立的 .ipa 应用包，可直接安装到本机，或在“分发…”中导出以便为其他设备签名。"
           }
         },
         "zh-Hant": {
