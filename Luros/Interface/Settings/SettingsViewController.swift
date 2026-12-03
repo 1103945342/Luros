@@ -20,6 +20,7 @@ final class SettingsViewController: TableController {
 
     private enum Row: Hashable {
         case preferences
+        case desktopPet
         case modelProviders
         case defaultModels
         case permissionMode
@@ -62,6 +63,7 @@ final class SettingsViewController: TableController {
         dataSource.update(Section.allCases.map { section in
             (section, rows(in: section).map { row in
                 let detail: String? = switch row {
+                case .desktopPet: PetHUDController.shared.summaryDetail
                 case .defaultModels: Preferences.DefaultModels.summary
                 case .permissionMode: AgentPermissions.title(for: AgentPermissions.mode)
                 case .promptInjection: Preferences.PromptInjection.enabled
@@ -107,6 +109,15 @@ final class SettingsViewController: TableController {
                 ) { _ in Self.reportProblem() },
             ]),
         ).then { $0.accessibilityLabel = String(localized: "More") }
+        NotificationCenter.default.addObserver(
+            forName: .lurosPetHUDDidChange,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateRows()
+            }
+        }
         updateRows()
     }
 
@@ -131,7 +142,7 @@ final class SettingsViewController: TableController {
 
     private func rows(in section: Section) -> [Row] {
         switch section {
-        case .chat: [.preferences]
+        case .chat: [.preferences, .desktopPet]
         case .agent: [.modelProviders, .defaultModels, .permissionMode, .promptInjection, .memories, .skills]
         case .environment: [.toolchain, .sdks, .developmentTools, .apps, .templates]
         case .other: [.storage, .git, .weChat]
@@ -178,6 +189,7 @@ final class SettingsViewController: TableController {
         cell.selectionStyle = .default
         let (glyph, title): (SettingsGlyph, String) = switch value.row {
         case .preferences: (.preferences, String(localized: "Preferences"))
+        case .desktopPet: (.desktopPet, String(localized: "Desktop Pet"))
         case .modelProviders: (.modelProviders, String(localized: "Model Providers"))
         case .defaultModels: (.defaultModels, String(localized: "Default Models"))
         case .permissionMode: (.permissionMode, String(localized: "Permission Mode"))
@@ -210,6 +222,7 @@ final class SettingsViewController: TableController {
         let page: UIViewController
         switch row {
         case .preferences: page = ChatPreferencesController()
+        case .desktopPet: page = DesktopPetController()
         case .modelProviders: page = ModelProvidersController()
         case .defaultModels: page = DefaultModelsController()
         case .permissionMode: page = PermissionModeController()
@@ -238,6 +251,13 @@ final class SettingsViewController: TableController {
         // this page sets as it loads
         settings.loadViewIfNeeded()
         presenter.presentPageAsFormSheet(settings, openedAt: GitSettingsController())
+    }
+
+    /// Opens Settings directly at the Desktop Pet page (`lurosdev://pet-settings`).
+    @objc dynamic static func presentDesktopPet(from presenter: UIViewController) {
+        let settings = SettingsViewController()
+        settings.loadViewIfNeeded()
+        presenter.presentPageAsFormSheet(settings, openedAt: DesktopPetController())
     }
 
     /// Closes Settings and shows the welcome pages from the start.

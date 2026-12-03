@@ -43,6 +43,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // when the channel's page opens. The host may still be starting,
         // hence the retries.
         Task { await ChannelLanguage.pushIfChanged(retries: 5) }
+        PetHUDController.shared.restoreOnLaunchIfNeeded()
         return true
     }
 
@@ -50,6 +51,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// after (`ChatWidgetPublisher.endActivitiesForQuit`).
     @objc dynamic func applicationWillTerminate(_: UIApplication) {
         ChatWidgetPublisher.endActivitiesForQuit()
+        PetHUDController.shared.handleAppTerminate()
     }
 
     @objc dynamic func application(
@@ -98,6 +100,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_: UIScene) {
         (window?.rootViewController as? RootInterfaceController)?.checkShareInbox()
+        PetHUDController.shared.ensureRunningIfEnabled()
     }
 
     @objc dynamic func scene(

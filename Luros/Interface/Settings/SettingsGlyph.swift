@@ -13,6 +13,7 @@ enum SettingsGlyph {
     // MARK: Settings' own pages
 
     case preferences
+    case desktopPet
     case modelProviders
     case defaultModels
     case permissionMode
@@ -94,6 +95,7 @@ enum SettingsGlyph {
     var image: UIImage? {
         switch self {
         case .preferences: UIImage(systemName: "slider.horizontal.3", withConfiguration: Self.configuration)
+        case .desktopPet: UIImage(systemName: "pawprint", withConfiguration: Self.configuration)
         case .modelProviders: UIImage(systemName: "person.2", withConfiguration: Self.configuration)
         case .defaultModels: UIImage(systemName: "star", withConfiguration: Self.configuration)
         case .permissionMode: UIImage(systemName: "lock.shield", withConfiguration: Self.configuration)

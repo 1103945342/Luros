@@ -163,6 +163,14 @@
 	<array>
 		<string>com.fluoxetine.luros</string>
 	</array>
+	<key>com.apple.QuartzCore.displayable-context</key>
+	<true/>
+	<key>com.apple.springboard.accessibility-window-hosting</key>
+	<true/>
+	<key>com.apple.private.hid.client.event-monitor</key>
+	<true/>
+	<key>com.apple.private.hid.client.event-dispatch</key>
+	<true/>
 	<key>platform-application</key>
 	<true/>
 </dict>

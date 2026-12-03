@@ -143,8 +143,10 @@ final class RootInterfaceController: UIViewController {
             // conversation the runtime no longer has
             leaveGoneChat()
             ChatWidgetPublisher.shared.chatsChanged()
+            PetHUDRuntimeBridge.shared.chatsChanged()
         }
         ChatWidgetPublisher.shared.attach(chatRuntime)
+        PetHUDRuntimeBridge.shared.attach(chatRuntime)
         ChatRuntime.active = chatRuntime
         chatRuntime.onDraftRestored = { [weak self] id in self?.chatController.restoreDraft(for: id) }
         chatRuntime.onUnsentReturned = { [weak self] id, returned in
@@ -578,6 +580,10 @@ final class RootInterfaceController: UIViewController {
     /// (`RepositoryImportFlow`).
     func open(_ link: LurosLink) {
         guard link != .app else { return }
+        guard link != .petSettings else {
+            SettingsViewController.presentDesktopPet(from: self)
+            return
+        }
         guard !WelcomeFlow.shouldPresent else {
             pendingLink = link
             return
