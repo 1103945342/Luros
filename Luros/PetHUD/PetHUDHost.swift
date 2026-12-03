@@ -29,6 +29,11 @@ enum PetHUDHost {
                 selectedOptions: selectedOptions
             )
         }
+        LPPetHUDRegisterPluginActionCallback { pluginID, actionID in
+            Task.detached {
+                _ = try? await PluginHostClient.shared.runPetAction(pluginID: pluginID, actionID: actionID)
+            }
+        }
         _ = LPPetHUDRun(interactive)
     }
 
@@ -94,6 +99,32 @@ enum PetHUDHost {
                 return mapped
             }
             out.pendingApproval = obj
+        }
+
+        // Load plugin-contributed pet actions & recent plugin bubble broadcasts.
+        let bridgeURL = DataFolder.app.root
+            .appendingPathComponent(PluginPaths.directoryName, isDirectory: true)
+            .appendingPathComponent("pet-bridge.json")
+        // persisted-read: transient mirror written by the plugin host; never written back by the HUD.
+        if let bridgeData = try? Data(contentsOf: bridgeURL),
+           let bridge = try? JSONDecoder().decode(PluginPetBridgeSnapshot.self, from: bridgeData)
+        {
+            out.pluginActions = bridge.actions.prefix(4).map { act in
+                let obj = LPHUDPluginAction()
+                obj.pluginID = act.pluginID
+                obj.actionID = act.actionID
+                obj.title = act.title
+                return obj
+            }
+            if let bubble = bridge.latestBubble,
+               Date().timeIntervalSince1970 - bubble.timestamp <= max(bubble.duration + 3.0, 12.0)
+            {
+                out.pluginBubbleID = bubble.id
+                out.pluginBubbleText = bubble.text
+                out.pluginBubbleDuration = bubble.duration
+            }
+        } else {
+            out.pluginActions = []
         }
         return out
     }

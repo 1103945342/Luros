@@ -44,6 +44,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // hence the retries.
         Task { await ChannelLanguage.pushIfChanged(retries: 5) }
         PetHUDController.shared.restoreOnLaunchIfNeeded()
+        PluginUISlotManager.shared.start()
+        Task { await PluginHostClient.shared.ensureHostStarted(forceStart: false) }
         return true
     }
 

@@ -99,6 +99,13 @@ typedef struct {
 @property (nonatomic) BOOL questionMultiple;
 @end
 
+/// Dynamic quick action injected into the pet HUD context menu by a JS plugin.
+@interface LPHUDPluginAction : NSObject
+@property (nonatomic, copy) NSString *pluginID;
+@property (nonatomic, copy) NSString *actionID;
+@property (nonatomic, copy) NSString *title;
+@end
+
 /// Resolved presentation snapshot handed from Swift arbiter to ObjC HUD overlay.
 @interface LPHUDResolvedSnapshot : NSObject
 @property (nonatomic) LPMood mood;
@@ -111,6 +118,10 @@ typedef struct {
 @property (nonatomic, copy, nullable) NSString *focusSessionID;
 @property (nonatomic, copy) NSArray<LPHUDMenuSessionItem *> *activeSessions;
 @property (nonatomic, strong, nullable) LPHUDPendingApproval *pendingApproval;
+@property (nonatomic, copy) NSArray<LPHUDPluginAction *> *pluginActions;
+@property (nonatomic, copy, nullable) NSString *pluginBubbleID;
+@property (nonatomic, copy, nullable) NSString *pluginBubbleText;
+@property (nonatomic) double pluginBubbleDuration;
 @end
 
 /// Swift runtime callbacks registered before `LPPetHUDRun`.
@@ -125,6 +136,7 @@ typedef void (^LPSubmitApprovalBlock)(NSString *sessionID,
                                       BOOL approved,
                                       BOOL sessionScope,
                                       NSArray<NSString *> *selectedOptions);
+typedef void (^LPRunPluginActionBlock)(NSString *pluginID, NSString *actionID);
 
 FOUNDATION_EXPORT void LPPetHUDRegisterCallbacks(
     LPResolveDataRootBlock dataRootBlock,
@@ -134,6 +146,7 @@ FOUNDATION_EXPORT void LPPetHUDRegisterCallbacks(
     LPResolveLocalizedBlock localizedBlock
 );
 FOUNDATION_EXPORT void LPPetHUDRegisterApprovalCallback(LPSubmitApprovalBlock submitApprovalBlock);
+FOUNDATION_EXPORT void LPPetHUDRegisterPluginActionCallback(LPRunPluginActionBlock runPluginActionBlock);
 
 /// Entry point for the `--pet-hud` / `--pet-hud-touch` child process. Never returns via Swift `exit`.
 FOUNDATION_EXPORT int LPPetHUDRun(BOOL interactive);

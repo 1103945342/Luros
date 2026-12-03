@@ -63,6 +63,7 @@ static NSDictionary<NSString *, id<CAAction>> *LPNoImplicitActions(void) {
     // Cached render state for multi-select option toggles without flicker.
     NSArray<LPHUDMenuSessionItem *> *_lastSessions;
     LPHUDPendingApproval *_currentApproval;
+    NSArray<LPHUDPluginAction *> *_lastPluginActions;
     NSString *_lastPinnedID;
     BOOL _lastTucked;
     CGRect _lastAnchor;
@@ -259,6 +260,7 @@ static NSDictionary<NSString *, id<CAAction>> *LPNoImplicitActions(void) {
 
 - (void)showWithSessions:(NSArray<LPHUDMenuSessionItem *> *)sessions
          pendingApproval:(LPHUDPendingApproval *)pendingApproval
+           pluginActions:(NSArray<LPHUDPluginAction *> *)pluginActions
          pinnedSessionID:(NSString *)pinnedSessionID
                   tucked:(BOOL)tucked
              anchorFrame:(CGRect)petFrame
@@ -273,6 +275,7 @@ static NSDictionary<NSString *, id<CAAction>> *LPNoImplicitActions(void) {
     }
     _lastSessions = sessions ? [sessions copy] : @[];
     _currentApproval = pendingApproval;
+    _lastPluginActions = pluginActions ? [pluginActions copy] : @[];
     _lastPinnedID = pinnedSessionID.copy;
     _lastTucked = tucked;
     _lastAnchor = petFrame;
@@ -345,12 +348,19 @@ static NSDictionary<NSString *, id<CAAction>> *LPNoImplicitActions(void) {
     NSUInteger shownCount = MIN(sessions.count, maxSessions);
     CGFloat sessionRowH = 32.0;
     CGFloat sessionsSectionH = shownCount > 0 ? (shownCount * (sessionRowH + 4.0)) : (hasApproval ? 0.0 : 32.0);
+    NSArray<LPHUDPluginAction *> *pluginActions = _lastPluginActions ?: @[];
+    NSUInteger pluginActionCount = MIN(pluginActions.count, (NSUInteger)4);
+    NSUInteger pluginRows = (pluginActionCount + 1) / 2;
+    CGFloat pluginBtnH = 24.0;
+    CGFloat pluginSectionH = pluginRows > 0 ? (pluginRows * (pluginBtnH + 4.0) + 6.0) : 0.0;
+
     CGFloat dividerH = 8.0;
     CGFloat gridBtnH = 26.0;
     CGFloat quitBtnH = 26.0;
     CGFloat menuH = pad + headerH + 6.0
         + (hasApproval ? (approvalBoxH + 8.0) : 0.0)
         + sessionsSectionH
+        + pluginSectionH
         + (sessionsSectionH > 0 ? dividerH : 2.0)
         + (gridBtnH * 2 + 6.0) + 6.0 + quitBtnH + pad;
 
@@ -909,6 +919,39 @@ static NSDictionary<NSString *, id<CAAction>> *LPNoImplicitActions(void) {
         cursorY += dividerH;
     } else {
         cursorY += 2.0;
+    }
+
+    // Plugin quick actions (up to 4 items in 2-column grid)
+    if (pluginActionCount > 0) {
+        CGFloat pColGap = 6.0;
+        CGFloat pColW = floor((innerW - pColGap) * 0.5);
+        UIColor *pBg = [UIColor colorWithRed:0.16 green:0.24 blue:0.32 alpha:1.0];
+        UIColor *pBorder = [UIColor colorWithRed:0.36 green:0.72 blue:0.92 alpha:1.0];
+        for (NSUInteger i = 0; i < pluginActionCount; i++) {
+            LPHUDPluginAction *act = pluginActions[i];
+            NSUInteger row = i / 2;
+            NSUInteger col = i % 2;
+            BOOL isLastSingle = (col == 0 && i + 1 == pluginActionCount);
+            CGFloat bx = pad + (col == 0 ? 0.0 : (pColW + pColGap));
+            CGFloat bw = isLastSingle ? innerW : (col == 0 ? pColW : (innerW - pColW - pColGap));
+            CGRect actRect = CGRectMake(bx, cursorY + row * (pluginBtnH + 4.0), bw, pluginBtnH);
+            [self makePixelButtonInFrame:actRect
+                                   title:act.title.length ? act.title : act.actionID
+                               textColor:[UIColor colorWithRed:0.86 green:0.96 blue:1.0 alpha:1.0]
+                                 bgColor:pBg
+                             borderColor:pBorder
+                                   scale:scale
+                                fontSize:10.0];
+            NSString *pid = act.pluginID.copy;
+            NSString *aid = act.actionID.copy;
+            [self addTargetRect:actRect action:^{
+                LPContextMenu *s = weakSelf;
+                if (!s) return;
+                [s hide];
+                if (s.onRunPluginAction) s.onRunPluginAction(pid, aid);
+            }];
+        }
+        cursorY += pluginRows * (pluginBtnH + 4.0) + 6.0;
     }
 
     // Lower section: 2x2 controls + full-width quit button

@@ -36,6 +36,8 @@ final class SessionHost: @unchecked Sendable {
     let petHUD: PetHUDStateTracker
     /// Supervises the standalone pet HUD child process outside App RunningBoard coalition.
     let petHUDSupervisor: PetHUDSupervisor
+    /// Supervises the standalone mobile JS plugin host child process (`Luros --plugin-host`).
+    let pluginHostSupervisor: PluginHostSupervisor
     /// Settings ▸ Plugins: the WeChat ClawBot channel — its sign-in, its long
     /// poll, and the conversation each WeChat phone talks in
     /// (`Session/Channel/WeChatChannel`). It is made on first use; what it
@@ -106,6 +108,7 @@ final class SessionHost: @unchecked Sendable {
         notices = AgentNotices(stateDirectory: stateDirectory, sessions: dataFolder.sessions)
         petHUD = PetHUDStateTracker(root: dataFolder.root)
         petHUDSupervisor = PetHUDSupervisor(installRoot: installRoot, home: home, dataRoot: dataFolder.root)
+        pluginHostSupervisor = PluginHostSupervisor(installRoot: installRoot, home: home, dataRoot: dataFolder.root)
         proxy = WorkerChannel(adopting: WorkerMain.channelDescriptor)
         resumers[.install] = { [install] record in await install.resume(record) }
         let restart = TaskResume(
@@ -326,6 +329,7 @@ final class SessionHost: @unchecked Sendable {
                 interrupted, elapsed(resumed, reconciled)
             )
             petHUDSupervisor.start()
+            pluginHostSupervisor.start()
             gate.open()
         }
 
@@ -362,6 +366,7 @@ final class SessionHost: @unchecked Sendable {
         // Every event is on disk as it comes, and every record change the
         // events do not tell (TaskRegistry); nothing is left to flush.
         petHUDSupervisor.stopObserving()
+        pluginHostSupervisor.stopObserving()
         Task {
             await terminals.stopAll()
             await toolHosts.stopAll()

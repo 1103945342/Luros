@@ -20,6 +20,7 @@ enum SettingsGlyph {
     case promptInjection
     case memories
     case skills
+    case plugins
     case toolchains
     case sdks
     case developmentTools
@@ -102,6 +103,7 @@ enum SettingsGlyph {
         case .promptInjection: UIImage(systemName: "text.quote", withConfiguration: Self.configuration)
         case .memories: UIImage(systemName: "brain.head.profile", withConfiguration: Self.configuration)
         case .skills: UIImage(systemName: "puzzlepiece.extension", withConfiguration: Self.configuration)
+        case .plugins: UIImage(systemName: "cube.transparent", withConfiguration: Self.configuration)
         case .toolchains: UIImage(systemName: "hammer", withConfiguration: Self.configuration)
         case .sdks: UIImage(systemName: "shippingbox", withConfiguration: Self.configuration)
         case .developmentTools: UIImage(systemName: "wrench.and.screwdriver", withConfiguration: Self.configuration)

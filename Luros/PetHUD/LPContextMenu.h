@@ -24,11 +24,13 @@ typedef void (^LPMenuSessionBlock)(NSString *sessionID);
 @property (nonatomic, copy, nullable) LPMenuVoidBlock onQuitHUD;
 @property (nonatomic, copy, nullable) LPMenuVoidBlock onDismiss;
 @property (nonatomic, copy, nullable) LPSubmitApprovalBlock onSubmitApproval;
+@property (nonatomic, copy, nullable) LPRunPluginActionBlock onRunPluginAction;
 
 - (instancetype)initWithHost:(nullable id)host
                    localizer:(nullable LPResolveLocalizedBlock)localizer;
 - (void)showWithSessions:(NSArray<LPHUDMenuSessionItem *> *)sessions
          pendingApproval:(nullable LPHUDPendingApproval *)pendingApproval
+           pluginActions:(NSArray<LPHUDPluginAction *> *)pluginActions
          pinnedSessionID:(nullable NSString *)pinnedSessionID
                   tucked:(BOOL)tucked
              anchorFrame:(CGRect)petFrame

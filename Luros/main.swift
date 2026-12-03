@@ -1,6 +1,8 @@
 import UIKit
 
-if CommandLine.arguments.contains("--pet-hud-touch") {
+if CommandLine.arguments.contains("--plugin-host") {
+    PluginHostServer().runForever()
+} else if CommandLine.arguments.contains("--pet-hud-touch") {
     PetHUDHost.run(interactive: true)
 } else if CommandLine.arguments.contains("--pet-hud") {
     PetHUDHost.run(interactive: false)

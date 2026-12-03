@@ -53,6 +53,7 @@ static LPStopSessionBlock gStopSessionBlock = nil;
 static LPListAvatarIDsBlock gListAvatarsBlock = nil;
 static LPResolveLocalizedBlock gLocalizedBlock = nil;
 static LPSubmitApprovalBlock gSubmitApprovalBlock = nil;
+static LPRunPluginActionBlock gRunPluginActionBlock = nil;
 
 void LPPetHUDRegisterCallbacks(
     LPResolveDataRootBlock dataRootBlock,
@@ -71,6 +72,13 @@ void LPPetHUDRegisterCallbacks(
 void LPPetHUDRegisterApprovalCallback(LPSubmitApprovalBlock submitApprovalBlock) {
     gSubmitApprovalBlock = [submitApprovalBlock copy];
 }
+
+void LPPetHUDRegisterPluginActionCallback(LPRunPluginActionBlock runPluginActionBlock) {
+    gRunPluginActionBlock = [runPluginActionBlock copy];
+}
+
+@implementation LPHUDPluginAction
+@end
 
 @implementation LPHUDMenuSessionItem
 @end
@@ -185,8 +193,11 @@ static LPGeometry ComputePetGeometry(LPSettings s, UIInterfaceOrientation orient
     NSTimeInterval _optimisticallyResolvedAt;
 
     // Observers & timer
-    int _appearanceToken, _stateToken, _lockToken, _blankToken;
-    BOOL _observingAppearance, _observingState, _observingLock, _observingBlank;
+    int _appearanceToken, _stateToken, _pluginToken, _lockToken, _blankToken;
+    BOOL _observingAppearance, _observingState, _observingPlugin, _observingLock, _observingBlank;
+    NSString *_lastPluginBubbleID;
+    NSString *_activePluginBubbleText;
+    NSTimeInterval _pluginBubbleDeadline;
     BOOL _isLocked, _isBlanked, _needsRebindAfterUnlock;
     NSUInteger _rebindGeneration;
     double _lastFocusCompletedAt;
@@ -274,6 +285,13 @@ static LPGeometry ComputePetGeometry(LPSettings s, UIInterfaceOrientation orient
             [weakOwner refreshState];
         }) == NOTIFY_STATUS_OK;
 
+    _observingPlugin = notify_register_dispatch(
+        "com.fluoxetine.luros.plugins.pet-actions", &_pluginToken,
+        dispatch_get_main_queue(), ^(int token) {
+            (void)token;
+            [weakOwner refreshState];
+        }) == NOTIFY_STATUS_OK;
+
     _observingLock = notify_register_dispatch(
         "com.apple.springboard.lockstate", &_lockToken,
         dispatch_get_main_queue(), ^(int token) {
@@ -355,6 +373,9 @@ static LPGeometry ComputePetGeometry(LPSettings s, UIInterfaceOrientation orient
     __weak LPOverlay *weakSelf = self;
     _contextMenu.onOpenApp = ^{
         LPOpenDeepLink(@"lurosdev://");
+    };
+    _contextMenu.onRunPluginAction = ^(NSString *pluginID, NSString *actionID) {
+        if (gRunPluginActionBlock) gRunPluginActionBlock(pluginID, actionID);
     };
     _contextMenu.onOpenSession = ^(NSString *sessionID) {
         NSString *escaped = [sessionID stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet] ?: sessionID;
@@ -508,6 +529,15 @@ static LPGeometry ComputePetGeometry(LPSettings s, UIInterfaceOrientation orient
     } else if (resolved.mood != LPMoodNeedsInput && resolved.mood != LPMoodHappy && resolved.mood != LPMoodSad) {
         _lastSmartFlashMood = resolved.mood;
         _lastSmartFlashSession = resolved.focusSessionID.copy;
+    }
+
+    if (resolved.pluginBubbleID.length && resolved.pluginBubbleText.length &&
+        ![resolved.pluginBubbleID isEqualToString:_lastPluginBubbleID ?: @""]) {
+        _lastPluginBubbleID = resolved.pluginBubbleID.copy;
+        _activePluginBubbleText = resolved.pluginBubbleText.copy;
+        double dur = resolved.pluginBubbleDuration > 0.5 ? resolved.pluginBubbleDuration : 4.0;
+        _pluginBubbleDeadline = now + dur;
+        _smartFlashDeadline = fmax(_smartFlashDeadline, _pluginBubbleDeadline);
     }
 }
 
@@ -784,6 +814,7 @@ static LPGeometry ComputePetGeometry(LPSettings s, UIInterfaceOrientation orient
     [self layoutPet];
     [_contextMenu showWithSessions:_snapshot.activeSessions ?: @[]
                    pendingApproval:[self effectivePendingApproval]
+                     pluginActions:_snapshot.pluginActions ?: @[]
                    pinnedSessionID:_pinnedSessionID
                             tucked:_settings.edge != 0
                        anchorFrame:_geometry.pet
@@ -889,9 +920,10 @@ static LPGeometry ComputePetGeometry(LPSettings s, UIInterfaceOrientation orient
     }
 
     NSTimeInterval now = CFAbsoluteTimeGetCurrent();
-    if ([self shouldShowBubbleAtTime:now]) {
-        [_bubble showWithHeadline:_snapshot.headline ?: @"Luros"
-                          marquee:_snapshot.marqueeText ?: @""
+    BOOL showPluginBubble = (_activePluginBubbleText.length > 0 && now < _pluginBubbleDeadline);
+    if (showPluginBubble || [self shouldShowBubbleAtTime:now]) {
+        [_bubble showWithHeadline:showPluginBubble ? @"Plugin" : (_snapshot.headline ?: @"Luros")
+                          marquee:showPluginBubble ? _activePluginBubbleText : (_snapshot.marqueeText ?: @"")
                              mood:mood
                       anchorFrame:g.pet
                        canvasSize:g.canvas
@@ -1005,6 +1037,10 @@ static LPGeometry ComputePetGeometry(LPSettings s, UIInterfaceOrientation orient
     if (_observingState) {
         notify_cancel(_stateToken);
         _observingState = NO;
+    }
+    if (_observingPlugin) {
+        notify_cancel(_pluginToken);
+        _observingPlugin = NO;
     }
     if (_observingLock) {
         notify_cancel(_lockToken);
