@@ -419,11 +419,11 @@ final class PluginWebPanelController: UIViewController, UIWebViewDelegate {
         )
     }
 
-    func webView(_: UIWebView, didFailLoadWithError error: Error) {
-        let nsError = error as NSError
+    func webView(_: UIWebView, didFailLoadWithError loadError: Error) {
+        let nsError = loadError as NSError
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
-        renderErrorPage(message: error.localizedDescription)
+        renderErrorPage(message: loadError.localizedDescription)
     }
 
     // MARK: - HTML & Bridge Helpers
