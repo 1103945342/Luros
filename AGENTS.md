@@ -237,6 +237,21 @@ the same executable in session mode; the workers are its children.
   `com.apple.private.security.storage.AppBundles` and `.AppDataContainers`
   beside `no-sandbox`**, on the app and on the daemon; `no-sandbox` alone
   does not open them on every platform.
+- **A mach-lookup exception list allows only what it names, and it costs
+  `no-sandbox` its breadth.** Declaring
+  `com.apple.security.exception.mach-lookup.global-name` at all puts the app
+  on the exception profile. 1.0.8 (841) shipped it with the daemon's name
+  alone, and every in-process `WKWebView` failed to start its content
+  process — `WebProcessProxy::didFinishLaunching: Invalid connection
+  identifier (web process failed to launch)` behind `failed to do a
+  bootstrap look-up: xpc_error=[159]`, the sandbox refusing the lookup — so
+  plugin panels, plugin chat cards and html overlays drew nothing, at any
+  size of page and whatever the `WKWebViewConfiguration` said, while the
+  same device's Sileo (no exception list at all) rendered `WKWebView`
+  normally. WebKit's own services are named in
+  `Packaging/Luros.entitlements` now, `make check` and `Scripts/package-deb.sh`
+  fail without them, and any new mach service the app must reach while the
+  key is declared goes in the same array.
 - **CI builds; Release publishes what CI built.** A tag (`v<major>.<minor>.<patch>`)
   starts `ci.yml` on that commit, which compiles, packages and verifies both
   layouts and keeps `build/Packages/` as the artifact `luros-<sha>` for thirty

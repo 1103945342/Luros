@@ -94,6 +94,13 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
     private var eventObserverToken: UUID?
     private var terminationRetries = 0
     private var showingErrorPage = false
+    /// When the last load was asked for, so a dead content process cannot be
+    /// reloaded in a tight loop: WebKit relaunches it on every load, and each
+    /// launch that fails would otherwise come straight back here.
+    private var lastLoadAt = Date.distantPast
+    /// Set once a page has actually rendered, which tells a page that failed
+    /// from a content process that never started.
+    private var hasRenderedContent = false
 
     init(
         record: InstalledPluginRecord,
@@ -197,6 +204,7 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
 
     private func loadPanel() {
         showingErrorPage = false
+        lastLoadAt = Date()
         let cleanEntry = panelEntry.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let entryURL = record.directory.appendingPathComponent(cleanEntry)
         guard FileManager.default.fileExists(atPath: entryURL.path) else {
@@ -228,9 +236,18 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         webView.loadHTMLString(html, baseURL: baseURL)
     }
 
+    /// A failure the page cannot show, because there is nothing to show it in.
+    /// A content process that never started fails every `loadHTMLString` the
+    /// same way — WebKit logs `Invalid connection identifier` and the reload
+    /// starts another launch — so the second page would be as blank as the
+    /// first while each attempt costs a process launch. Told natively then.
     private func renderErrorPage(message: String) {
         guard !showingErrorPage else { return }
         showingErrorPage = true
+        guard hasRenderedContent else {
+            showNativeFailure(message)
+            return
+        }
         let fallback = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
         <body style="font-family:-apple-system;padding:24px;background:var(--luros-bg,#f4f5f7);color:var(--luros-fg,#141519);">
@@ -239,6 +256,37 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         </body></html>
         """
         webView.loadHTMLString(fallback, baseURL: nil)
+    }
+
+    private var nativeFailureLabel: UILabel?
+
+    /// The panel's report when there is no web view to draw it: hiding the
+    /// view and labelling the page keeps the reason on screen and stops the
+    /// loading.
+    private func showNativeFailure(_ message: String) {
+        webView.isHidden = true
+        let label: UILabel
+        if let existing = nativeFailureLabel {
+            label = existing
+        } else {
+            label = UILabel()
+            label.numberOfLines = 0
+            label.textAlignment = .center
+            label.font = .preferredFont(forTextStyle: .body)
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = .secondaryLabel
+            label.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                label.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+                label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            ])
+            nativeFailureLabel = label
+        }
+        let text = "\(record.manifest.localizedName())\n\n\(message)"
+        label.text = text
+        label.accessibilityLabel = text
     }
 
     @objc private func reloadPluginAndPage() {
@@ -364,6 +412,7 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
 
     func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
         terminationRetries = 0
+        hasRenderedContent = true
         let isDark = traitCollection.userInterfaceStyle == .dark
         webView.evaluateJavaScript("window.__lurosApplyTheme && window.__lurosApplyTheme(\(isDark ? "true" : "false"));")
     }
@@ -380,8 +429,18 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         renderErrorPage(message: error.localizedDescription)
     }
 
+    /// WebKit has already launched a replacement process when this arrives, and
+    /// the reload that follows is what turned a failure into a loop. A page
+    /// that never rendered is not reloaded at all; one that did gets two
+    /// tries, no closer than three seconds apart.
     func webViewWebContentProcessDidTerminate(_: WKWebView) {
-        guard terminationRetries < 1 else { return }
+        guard hasRenderedContent,
+              terminationRetries < 2,
+              Date().timeIntervalSince(lastLoadAt) >= 3
+        else {
+            renderErrorPage(message: String(localized: "The page stopped: its web process did not start."))
+            return
+        }
         terminationRetries += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.loadPanel()

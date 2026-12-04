@@ -371,6 +371,18 @@ check:
 	done
 	@grep -qF 'appGroup = "$(APP_GROUP)"' "$(ROOT_DIR)/Widgets/Shared/ChatWidgetSnapshot.swift" \
 		|| { echo "error: ChatWidgetStore.appGroup must be $(APP_GROUP), the App Group both targets carry" >&2; exit 65; }
+	@# Declaring com.apple.security.exception.mach-lookup.global-name puts the
+	@# app on the exception profile, which allows the lookups it names and
+	@# nothing else. A WKWebView whose services are not named cannot start its
+	@# content process (`failed to do a bootstrap look-up: xpc_error=[159]`,
+	@# the sandbox refusing the lookup): every plugin panel, plugin chat card
+	@# and html overlay stays blank, with no error anywhere else.
+	@app_mach=$$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.exception.mach-lookup.global-name' "$(ENTITLEMENTS)" 2>/dev/null || true); \
+	for service in com.fluoxetine.luros.service com.apple.WebKit.WebContent \
+		com.apple.WebKit.WebContent.CaptivePortal com.apple.WebKit.Networking com.apple.WebKit.GPU; do \
+		grep -q "$$service" <<<"$$app_mach" \
+			|| { echo "error: $(ENTITLEMENTS) must name $$service in its mach-lookup exceptions" >&2; exit 65; }; \
+	done
 	@for key in com.fluoxetine.luros.client com.apple.private.security.no-sandbox platform-application com.apple.security.exception.mach-lookup.global-name; do \
 		! /usr/libexec/PlistBuddy -c "Print :$$key" "$(WIDGET_ENTITLEMENTS)" >/dev/null 2>&1 \
 			|| { echo "error: Packaging/LurosWidgets.entitlements carries $$key; the widget extension stays sandboxed and unprivileged" >&2; exit 65; }; \
