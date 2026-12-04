@@ -202,6 +202,11 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case storageUsage
     case storagePurge
 
+    /// Full-stack JS plugin host process supervision (`Luros --plugin-host`).
+    case pluginHostEnsure
+    case pluginHostRestart
+    case pluginHostStatus
+
     /// Which `Operations/<Domain>.swift` and `Dispatch/<Domain>Handler.swift`
     /// own the operation.
     public var domain: OperationDomain {
@@ -246,6 +251,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .channelStatus, .channelSignIn, .channelVerifyCode, .channelConfigure, .channelSignOut:
             .channel
         case .storageUsage, .storagePurge: .storage
+        case .pluginHostEnsure, .pluginHostRestart, .pluginHostStatus: .plugins
         }
     }
 
@@ -407,6 +413,9 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .channelSignOut: ChannelSignOutRequest.self
         case .storageUsage: StorageUsageRequest.self
         case .storagePurge: StoragePurgeRequest.self
+        case .pluginHostEnsure: PluginHostEnsureRequest.self
+        case .pluginHostRestart: PluginHostRestartRequest.self
+        case .pluginHostStatus: PluginHostStatusRequest.self
         }
     }
 }
@@ -431,6 +440,7 @@ public enum OperationDomain: String, Codable, CaseIterable, Sendable {
     case distribution
     case channel
     case storage
+    case plugins
 }
 
 /// A request on the wire. Each operation has exactly one request type, and
