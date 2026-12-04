@@ -2,32 +2,58 @@ import Foundation
 import LurosCore
 import LurosProtocol
 import UIKit
-import WebKit
 
 /// Serves sibling static assets (`.js`, `.css`, images, fonts) for multi-file plugin UIs
-/// over `luros-plugin://` using pure `URLResponse` so sandboxed iOS 17+ `WebContent`
-/// processes never need direct `file://` read permissions outside the app container.
-private final class PluginPanelSchemeHandler: NSObject, WKURLSchemeHandler {
+/// over `luros-plugin://<panelHostID>/...` inside the app process so in-process `UIWebView`
+/// (`WebKitLegacy`) pages resolve relative assets without escaping the plugin directory.
+private final class PluginPanelURLProtocol: URLProtocol {
     static let scheme = "luros-plugin"
 
-    private let rootURL: URL
-    private let canonicalRootPath: String
+    private static let lock = NSLock()
+    private static var registered = false
+    private static var roots: [String: (rootURL: URL, canonicalRootPath: String)] = [:]
 
-    init(rootURL: URL) {
-        self.rootURL = rootURL
-        if let resolved = Self.realpathString(rootURL.path) {
-            self.canonicalRootPath = resolved
-        } else {
-            self.canonicalRootPath = rootURL.standardizedFileURL.path
+    static func registerRoot(_ rootURL: URL, for hostID: String) {
+        let canonical = realpathString(rootURL.path) ?? rootURL.standardizedFileURL.path
+        lock.lock()
+        if !registered {
+            URLProtocol.registerClass(PluginPanelURLProtocol.self)
+            registered = true
         }
-        super.init()
+        roots[hostID.lowercased()] = (rootURL, canonical)
+        lock.unlock()
     }
 
-    func webView(_: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url else {
-            urlSchemeTask.didFailWithError(URLError(.badURL))
+    static func unregisterRoot(for hostID: String) {
+        lock.lock()
+        roots.removeValue(forKey: hostID.lowercased())
+        lock.unlock()
+    }
+
+    private static func lookupRoot(for hostID: String) -> (rootURL: URL, canonicalRootPath: String)? {
+        lock.lock()
+        let entry = roots[hostID.lowercased()]
+        lock.unlock()
+        return entry
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.scheme?.lowercased() == scheme
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let host = url.host,
+              let entry = Self.lookupRoot(for: host)
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
+
         var relPath = url.path
         while relPath.hasPrefix("/") {
             relPath.removeFirst()
@@ -36,12 +62,12 @@ private final class PluginPanelSchemeHandler: NSObject, WKURLSchemeHandler {
             relPath = "ui/index.html"
         }
 
-        let candidate = rootURL.appendingPathComponent(relPath)
+        let candidate = entry.rootURL.appendingPathComponent(relPath)
         guard let resolved = Self.realpathString(candidate.path),
-              resolved == canonicalRootPath || resolved.hasPrefix(canonicalRootPath + "/"),
+              resolved == entry.canonicalRootPath || resolved.hasPrefix(entry.canonicalRootPath + "/"),
               let data = try? Data(contentsOf: URL(fileURLWithPath: resolved))
         else {
-            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
             return
         }
 
@@ -52,12 +78,12 @@ private final class PluginPanelSchemeHandler: NSObject, WKURLSchemeHandler {
             expectedContentLength: data.count,
             textEncodingName: encoding
         )
-        urlSchemeTask.didReceive(response)
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
     }
 
-    func webView(_: WKWebView, stop _: WKURLSchemeTask) {}
+    override func stopLoading() {}
 
     private static func realpathString(_ path: String) -> String? {
         guard !path.contains("\0"), let ptr = realpath(path, nil) else { return nil }
@@ -84,23 +110,22 @@ private final class PluginPanelSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-/// Sandboxed `WKWebView` host for a plugin's standalone UI panel (`ui/index.html`).
-/// Exposes `window.luros.invoke(method, payload)` and theme CSS variables to the page.
-final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+/// In-process `UIWebView` (`WebKitLegacy`) host for a plugin's standalone UI panel (`ui/index.html`).
+///
+/// Luros keeps `com.apple.private.security.no-sandbox`, under which out-of-process `WKWebView`
+/// `WebContent` XPC services cannot launch (`xpc_error=[159]`). `UIWebView` renders in-process,
+/// exposes the same `window.luros.invoke(method, payload)` Promise bridge over `luros-bridge://drain`,
+/// and injects theme CSS variables into `<head>`.
+final class PluginWebPanelController: UIViewController, UIWebViewDelegate {
+    private static let bridgeScheme = "luros-bridge"
+
     private let record: InstalledPluginRecord
     private let panelEntry: String
     private let onSendPrompt: ((String) -> Void)?
-    private var webView: WKWebView!
+    private let panelHostID = UUID().uuidString.lowercased()
+    private var webView: UIWebView!
     private var eventObserverToken: UUID?
-    private var terminationRetries = 0
     private var showingErrorPage = false
-    /// When the last load was asked for, so a dead content process cannot be
-    /// reloaded in a tight loop: WebKit relaunches it on every load, and each
-    /// launch that fails would otherwise come straight back here.
-    private var lastLoadAt = Date.distantPast
-    /// Set once a page has actually rendered, which tells a page that failed
-    /// from a content process that never started.
-    private var hasRenderedContent = false
 
     init(
         record: InstalledPluginRecord,
@@ -122,13 +147,17 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         if let token = eventObserverToken {
             PluginRuntimeEngine.shared.removeUIEventObserver(token)
         }
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "lurosPlugin")
+        PluginPanelURLProtocol.unregisterRoot(for: panelHostID)
+        webView?.delegate = nil
+        webView?.stopLoading()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = record.manifest.localizedName()
         view.backgroundColor = .systemBackground
+
+        PluginPanelURLProtocol.registerRoot(record.directory, for: panelHostID)
 
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(
@@ -145,43 +174,28 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
             ).then { $0.accessibilityLabel = String(localized: "Plugin Logs") },
         ]
 
-        let controller = WKUserContentController()
-        controller.addScriptMessageHandler(self, contentWorld: .page, name: "lurosPlugin")
-        controller.addUserScript(WKUserScript(
-            source: Self.bridgeScript(
-                pluginID: record.manifest.id,
-                pluginName: record.manifest.localizedName(),
-                version: record.manifest.version,
-                dark: traitCollection.userInterfaceStyle == .dark
-            ),
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
-
-        let config = WKWebViewConfiguration()
-        config.userContentController = controller
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.setURLSchemeHandler(
-            PluginPanelSchemeHandler(rootURL: record.directory),
-            forURLScheme: PluginPanelSchemeHandler.scheme
-        )
-
         let initialBounds = view.bounds.width > 0 && view.bounds.height > 0
             ? view.bounds
             : UIScreen.main.bounds
-        webView = WKWebView(frame: initialBounds, configuration: config)
+        webView = UIWebView(frame: initialBounds)
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         webView.isOpaque = false
         webView.backgroundColor = .systemBackground
         webView.scrollView.backgroundColor = .systemBackground
-        webView.navigationDelegate = self
+        webView.dataDetectorTypes = []
+        webView.allowsInlineMediaPlayback = true
+        webView.delegate = self
         view.addSubview(webView)
 
         eventObserverToken = PluginRuntimeEngine.shared.addUIEventObserver { [weak self] pluginID, _, payload in
             guard let self, pluginID == self.record.manifest.id else { return }
-            let encoded = (try? String(decoding: JSONEncoder().encode(payload), as: UTF8.self)) ?? "null"
+            let encoded = Self.escapeForInlineJS(
+                (try? String(decoding: JSONEncoder().encode(payload), as: UTF8.self)) ?? "null"
+            )
             Task { @MainActor [weak self] in
-                self?.webView?.evaluateJavaScript("window.__lurosEmitEvent && window.__lurosEmitEvent(\(encoded));")
+                _ = self?.webView?.stringByEvaluatingJavaScript(
+                    from: "window.__lurosEmitEvent && window.__lurosEmitEvent(\(encoded));"
+                )
             }
         }
 
@@ -199,12 +213,13 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         super.traitCollectionDidChange(previousTraitCollection)
         guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
         let isDark = traitCollection.userInterfaceStyle == .dark
-        webView?.evaluateJavaScript("window.__lurosApplyTheme && window.__lurosApplyTheme(\(isDark ? "true" : "false"));")
+        _ = webView?.stringByEvaluatingJavaScript(
+            from: "window.__lurosApplyTheme && window.__lurosApplyTheme(\(isDark ? "true" : "false"));"
+        )
     }
 
     private func loadPanel() {
         showingErrorPage = false
-        lastLoadAt = Date()
         let cleanEntry = panelEntry.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let entryURL = record.directory.appendingPathComponent(cleanEntry)
         guard FileManager.default.fileExists(atPath: entryURL.path) else {
@@ -226,28 +241,26 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         if hasSiblingAssets {
             let relDir = (cleanEntry as NSString).deletingLastPathComponent
             var comps = URLComponents()
-            comps.scheme = PluginPanelSchemeHandler.scheme
-            comps.host = "plugin"
+            comps.scheme = PluginPanelURLProtocol.scheme
+            comps.host = panelHostID
             comps.path = relDir.isEmpty ? "/" : "/\(relDir)/"
             baseURL = comps.url
         }
 
-        let html = Self.injectThemeStyle(into: rawHTML, dark: traitCollection.userInterfaceStyle == .dark)
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let bridge = Self.bridgeScript(
+            pluginID: record.manifest.id,
+            pluginName: record.manifest.localizedName(),
+            version: record.manifest.version,
+            dark: isDark
+        )
+        let html = Self.injectHeadAssets(into: rawHTML, bridgeScript: bridge, dark: isDark)
         webView.loadHTMLString(html, baseURL: baseURL)
     }
 
-    /// A failure the page cannot show, because there is nothing to show it in.
-    /// A content process that never started fails every `loadHTMLString` the
-    /// same way — WebKit logs `Invalid connection identifier` and the reload
-    /// starts another launch — so the second page would be as blank as the
-    /// first while each attempt costs a process launch. Told natively then.
     private func renderErrorPage(message: String) {
         guard !showingErrorPage else { return }
         showingErrorPage = true
-        guard hasRenderedContent else {
-            showNativeFailure(message)
-            return
-        }
         let fallback = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
         <body style="font-family:-apple-system;padding:24px;background:var(--luros-bg,#f4f5f7);color:var(--luros-fg,#141519);">
@@ -258,39 +271,7 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         webView.loadHTMLString(fallback, baseURL: nil)
     }
 
-    private var nativeFailureLabel: UILabel?
-
-    /// The panel's report when there is no web view to draw it: hiding the
-    /// view and labelling the page keeps the reason on screen and stops the
-    /// loading.
-    private func showNativeFailure(_ message: String) {
-        webView.isHidden = true
-        let label: UILabel
-        if let existing = nativeFailureLabel {
-            label = existing
-        } else {
-            label = UILabel()
-            label.numberOfLines = 0
-            label.textAlignment = .center
-            label.font = .preferredFont(forTextStyle: .body)
-            label.adjustsFontForContentSizeCategory = true
-            label.textColor = .secondaryLabel
-            label.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-                label.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-                label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
-            ])
-            nativeFailureLabel = label
-        }
-        let text = "\(record.manifest.localizedName())\n\n\(message)"
-        label.text = text
-        label.accessibilityLabel = text
-    }
-
     @objc private func reloadPluginAndPage() {
-        terminationRetries = 0
         Task { [weak self] in
             guard let self else { return }
             _ = try? await PluginHostClient.shared.reload(pluginID: record.manifest.id)
@@ -305,15 +286,34 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         navigationController?.pushViewController(controller, animated: true)
     }
 
-    // MARK: - WKScriptMessageHandlerWithReply
+    // MARK: - Bridge Dispatch
 
-    func userContentController(
-        _: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) async -> (Any?, String?) {
-        guard let body = message.body as? [String: Any],
-              let action = body["action"] as? String
+    private func drainBridgeMessages(from webView: UIWebView) {
+        guard let raw = webView.stringByEvaluatingJavaScript(from: "window.__lurosDrain && window.__lurosDrain()"),
+              !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let batch = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         else {
+            return
+        }
+
+        for entry in batch {
+            guard let callID = (entry["id"] as? NSNumber)?.intValue else { continue }
+            let body = (entry["body"] as? [String: Any]) ?? [:]
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let (result, errorMessage) = await self.handleBridgeMessage(body)
+                let resultJS = Self.encodeJSValue(result)
+                let errorJS = errorMessage.map { Self.jsonString($0) } ?? "null"
+                _ = self.webView?.stringByEvaluatingJavaScript(
+                    from: "window.__lurosResolve && window.__lurosResolve(\(callID), \(resultJS), \(errorJS));"
+                )
+            }
+        }
+    }
+
+    private func handleBridgeMessage(_ body: [String: Any]) async -> (Any?, String?) {
+        guard let action = body["action"] as? String else {
             return (nil, "Invalid bridge payload")
         }
 
@@ -383,80 +383,71 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         }
     }
 
-    // MARK: - Navigation Guard & Failure Recovery
+    // MARK: - UIWebViewDelegate
 
     func webView(
-        _: WKWebView,
-        decidePolicyFor navigationAction: WKNavigationAction,
-        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-    ) {
-        guard let url = navigationAction.request.url else {
-            decisionHandler(.allow)
-            return
+        _ webView: UIWebView,
+        shouldStartLoadWith request: URLRequest,
+        navigationType: UIWebView.NavigationType
+    ) -> Bool {
+        guard let url = request.url else {
+            return true
         }
-        if url.scheme == PluginPanelSchemeHandler.scheme
+        let scheme = url.scheme?.lowercased()
+        if scheme == Self.bridgeScheme {
+            drainBridgeMessages(from: webView)
+            return false
+        }
+        if scheme == PluginPanelURLProtocol.scheme
             || url.isFileURL
-            || url.scheme == "about"
-            || url.scheme == "data"
+            || scheme == "about"
+            || scheme == "data"
         {
-            decisionHandler(.allow)
-            return
+            return true
         }
-        if navigationAction.navigationType == .linkActivated {
+        if navigationType == .linkClicked {
             UIApplication.shared.open(url)
-            decisionHandler(.cancel)
-            return
+            return false
         }
-        decisionHandler(.allow)
+        return true
     }
 
-    func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
-        terminationRetries = 0
-        hasRenderedContent = true
+    func webViewDidFinishLoad(_ webView: UIWebView) {
         let isDark = traitCollection.userInterfaceStyle == .dark
-        webView.evaluateJavaScript("window.__lurosApplyTheme && window.__lurosApplyTheme(\(isDark ? "true" : "false"));")
+        _ = webView.stringByEvaluatingJavaScript(
+            from: "window.__lurosApplyTheme && window.__lurosApplyTheme(\(isDark ? "true" : "false"));"
+        )
     }
 
-    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: Error) {
+    func webView(_: UIWebView, didFailLoadWithError error: Error) {
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
+        if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
         renderErrorPage(message: error.localizedDescription)
     }
 
-    func webView(_: WKWebView, didFail _: WKNavigation!, withError error: Error) {
-        let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-        renderErrorPage(message: error.localizedDescription)
-    }
+    // MARK: - HTML & Bridge Helpers
 
-    /// WebKit has already launched a replacement process when this arrives, and
-    /// the reload that follows is what turned a failure into a loop. A page
-    /// that never rendered is not reloaded at all; one that did gets two
-    /// tries, no closer than three seconds apart.
-    func webViewWebContentProcessDidTerminate(_: WKWebView) {
-        guard hasRenderedContent,
-              terminationRetries < 2,
-              Date().timeIntervalSince(lastLoadAt) >= 3
-        else {
-            renderErrorPage(message: String(localized: "The page stopped: its web process did not start."))
-            return
-        }
-        terminationRetries += 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.loadPanel()
-        }
-    }
-
-    private static func injectThemeStyle(into html: String, dark: Bool) -> String {
+    private static func injectHeadAssets(into html: String, bridgeScript: String, dark: Bool) -> String {
         let style = """
         <style id="luros-theme-vars">:root{--luros-bg:\(dark ? "#0e0f12" : "#f4f5f7");--luros-card:\(dark ? "#1a1c22" : "#ffffff");--luros-fg:\(dark ? "#f2f3f7" : "#141519");--luros-muted:\(dark ? "#9aa0ae" : "#656c7a");--luros-accent:\(dark ? "#4da3ff" : "#007aff");--luros-border:\(dark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.09)");}</style>
         """
-        if let range = html.range(of: "<head>", options: .caseInsensitive) {
+        let script = "<script id=\"luros-bridge\">\n\(bridgeScript)\n</script>"
+        let block = "\n" + style + "\n" + script + "\n"
+        if let headRange = html.range(of: "<head\\b[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+            var insertionPoint = headRange.upperBound
+            if let charsetRange = html.range(
+                of: "<meta\\s+charset\\s*=[^>]*>",
+                options: [.regularExpression, .caseInsensitive],
+                range: headRange.upperBound ..< html.endIndex
+            ), charsetRange.lowerBound <= html.index(headRange.upperBound, offsetBy: 256, limitedBy: html.endIndex) ?? html.endIndex {
+                insertionPoint = charsetRange.upperBound
+            }
             var copy = html
-            copy.insert(contentsOf: "\n" + style + "\n", at: range.upperBound)
+            copy.insert(contentsOf: block, at: insertionPoint)
             return copy
         }
-        return style + html
+        return block + html
     }
 
     static func bridgeScript(pluginID: String, pluginName: String, version: String, dark: Bool) -> String {
@@ -466,6 +457,52 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
         return """
         (function() {
             var listeners = [];
+            var seq = 0;
+            var pending = {};
+            var outbox = [];
+            var draining = false;
+
+            function poke() {
+                if (draining) return;
+                draining = true;
+                var frame = document.createElement('iframe');
+                frame.style.display = 'none';
+                frame.src = '\(bridgeScheme)://drain';
+                var host = document.documentElement || document.body;
+                if (host) host.appendChild(frame);
+                setTimeout(function() {
+                    if (frame.parentNode) frame.parentNode.removeChild(frame);
+                    draining = false;
+                    if (outbox.length) poke();
+                }, 0);
+            }
+
+            window.__lurosDrain = function() {
+                var copy = outbox;
+                outbox = [];
+                return JSON.stringify(copy);
+            };
+
+            window.__lurosResolve = function(id, result, err) {
+                var entry = pending[id];
+                if (!entry) return;
+                delete pending[id];
+                if (err !== null && err !== undefined) {
+                    entry.reject(new Error(String(err)));
+                } else {
+                    entry.resolve(result);
+                }
+            };
+
+            function postBridge(body) {
+                return new Promise(function(resolve, reject) {
+                    var id = ++seq;
+                    pending[id] = { resolve: resolve, reject: reject };
+                    outbox.push({ id: id, body: body });
+                    poke();
+                });
+            }
+
             window.__lurosEmitEvent = function(payload) {
                 listeners.forEach(function(cb) { try { cb(payload); } catch (e) {} });
             };
@@ -473,30 +510,30 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
             window.luros = {
                 plugin: { id: \(idJSON), name: \(nameJSON), version: \(verJSON) },
                 invoke: function(method, payload) {
-                    return window.webkit.messageHandlers.lurosPlugin.postMessage({
+                    return postBridge({
                         action: 'invoke',
                         method: String(method),
                         payload: payload === undefined ? null : payload
                     });
                 },
                 reload: function(pluginId) {
-                    return window.webkit.messageHandlers.lurosPlugin.postMessage({
+                    return postBridge({
                         action: 'reload',
                         pluginId: pluginId || \(idJSON)
                     });
                 },
                 listPlugins: function() {
-                    return window.webkit.messageHandlers.lurosPlugin.postMessage({ action: 'listPlugins' });
+                    return postBridge({ action: 'listPlugins' });
                 },
                 getLogs: function(pluginId, limit) {
-                    return window.webkit.messageHandlers.lurosPlugin.postMessage({
+                    return postBridge({
                         action: 'getLogs',
                         pluginId: pluginId || null,
                         limit: limit || 80
                     });
                 },
                 sendPrompt: function(text) {
-                    return window.webkit.messageHandlers.lurosPlugin.postMessage({
+                    return postBridge({
                         action: 'sendPrompt',
                         text: String(text || '')
                     });
@@ -530,9 +567,38 @@ final class PluginWebPanelController: UIViewController, WKScriptMessageHandlerWi
 
     private static func jsonString(_ text: String) -> String {
         if let data = try? JSONEncoder().encode(text), let s = String(data: data, encoding: .utf8) {
-            return s
+            return escapeForInlineJS(s)
         }
         return "\"\""
+    }
+
+    private static func encodeJSValue(_ value: Any?) -> String {
+        guard let value, !(value is NSNull) else { return "null" }
+        if let b = value as? Bool { return b ? "true" : "false" }
+        if let n = value as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                return n.boolValue ? "true" : "false"
+            }
+            let d = n.doubleValue
+            return d.isFinite ? String(describing: n) : "null"
+        }
+        if let s = value as? String {
+            return jsonString(s)
+        }
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value),
+           let s = String(data: data, encoding: .utf8)
+        {
+            return escapeForInlineJS(s)
+        }
+        return jsonString(String(describing: value))
+    }
+
+    private static func escapeForInlineJS(_ json: String) -> String {
+        json
+            .replacingOccurrences(of: "</", with: "<\\/")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 
     private static func escapeHTML(_ text: String) -> String {

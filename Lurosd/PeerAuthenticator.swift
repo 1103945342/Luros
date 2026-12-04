@@ -4,12 +4,11 @@ import XPC
 /// Decides before the first request is decoded: the audit token's euid (root
 /// or mobile), the entitlements, then the executable on disk, which must be a
 /// client this package installed and still root-owned and not writable by
-/// anyone else. Not `no-sandbox`: the app must not carry it (a `WKWebView`
-/// whose host has it cannot start a content process), and it proves nothing
-/// about the binary's path, which is checked below.
+/// anyone else. Require `platform-application` only while the app carries it.
 struct PeerAuthenticator {
     private static let requiredEntitlements = [
         AppProtocol.clientEntitlement,
+        "com.apple.private.security.no-sandbox",
         "platform-application",
     ]
 

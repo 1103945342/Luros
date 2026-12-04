@@ -428,20 +428,18 @@ icloud_storage_entitlements=(
 
 # The app reaches the daemon (the client marker the daemon authenticates
 # against, plus the mach-lookup exception for the service name), reads other
-# apps' bundles and containers through the storage classes, and carries the
-# GPU list every ad-hoc signed app needs before system frameworks draw.
-# Spawning is the daemon's alone — the app has no process API. It must NOT
-# carry `no-sandbox`: with it WebKit cannot start a content process
-# (`xpc_error=[159]`), and every plugin panel stays blank.
+# apps' bundles and containers beside `no-sandbox`, and carries the GPU list
+# every ad-hoc signed app needs before system frameworks draw. Spawning is the
+# daemon's alone — the app has no process API.
 ldid -e "$installed_app/$app_executable" >"$app_signed_entitlements"
 for key in com.fluoxetine.luros.client \
     platform-application \
+    com.apple.private.security.no-sandbox \
     com.apple.private.security.storage.AppBundles \
     com.apple.private.security.storage.AppDataContainers \
     "${icloud_storage_entitlements[@]}"; do
     require_true "$app_signed_entitlements" "$key"
 done
-require_absent "$app_signed_entitlements" com.apple.private.security.no-sandbox "the app"
 [[ -n "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.iokit-user-client-class:0' "$app_signed_entitlements" 2>/dev/null || true)" ]] || {
     echo "error: app is missing the GPU iokit-user-client-class list" >&2
     exit 65

@@ -4,7 +4,6 @@ import LurosCore
 import LurosProtocol
 import ObjectiveC.runtime
 import UIKit
-import WebKit
 
 /// Universal UIKit engine that brings plugin extensibility to EVERY screen in Luros:
 /// - Global `UIViewController` lifecycle tracking + live view-tree export (`ui-tree.json`)
@@ -1081,7 +1080,7 @@ private final class PluginOverlayWidgetView: UIView {
     private let iconView = UIImageView()
     private let label = UILabel()
     private let tapButton = UIButton(type: .system)
-    private var webView: WKWebView?
+    private var webView: UIWebView?
     private var lastHTML: String?
     private let panGesture = UIPanGestureRecognizer()
 
@@ -1126,6 +1125,11 @@ private final class PluginOverlayWidgetView: UIView {
         fatalError("Use init(item:onMove:onTap:)")
     }
 
+    deinit {
+        webView?.delegate = nil
+        webView?.stopLoading()
+    }
+
     var preferredSize: CGSize {
         if let w = item.width, let h = item.height, w > 24, h > 24 {
             return CGSize(width: min(w, 340), height: min(h, 240))
@@ -1155,16 +1159,17 @@ private final class PluginOverlayWidgetView: UIView {
             iconView.isHidden = true
             label.isHidden = true
             tapButton.isHidden = true
-            let wv: WKWebView
+            let wv: UIWebView
             if let existing = webView {
                 wv = existing
             } else {
-                let config = WKWebViewConfiguration()
-                config.websiteDataStore = .nonPersistent()
-                wv = WKWebView(frame: .zero, configuration: config)
+                wv = UIWebView(frame: .zero)
                 wv.isOpaque = false
                 wv.backgroundColor = .clear
+                wv.scrollView.backgroundColor = .clear
                 wv.scrollView.isScrollEnabled = false
+                wv.dataDetectorTypes = []
+                wv.allowsInlineMediaPlayback = true
                 backdrop.contentView.addSubview(wv)
                 webView = wv
             }
