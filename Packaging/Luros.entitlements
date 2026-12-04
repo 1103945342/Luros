@@ -25,8 +25,20 @@
 	The two storage entitlements let the app read other apps' bundles and data
 	containers: a tweak is written against an app, and its bundle (Info.plist,
 	binary, frameworks) is what the editor and the agent read to target it.
-	`no-sandbox` alone does not open them on every platform. The daemon carries
-	the same pair.
+	They are what opens another app's container; the daemon carries the same
+	pair.
+
+	**`com.apple.private.security.no-sandbox` is deliberately absent.** With it
+	on the app, every in-process `WKWebView` failed to start its content
+	process — WebKit logged `WebProcessProxy::didFinishLaunching: Invalid
+	connection identifier` behind `failed to do a bootstrap look-up:
+	xpc_error=[159]`, and plugin panels, plugin chat cards and html overlays
+	drew nothing — while the same device's Sileo rendered `WKWebView` fine.
+	Re-signing the installed 1.0.8 (841) without this one key fixed it on the
+	spot (WebContent, Networking and GPU processes started and the page
+	loaded), and the packaged app must not carry it either. `platform-application`
+	stays: the app still runs outside a container. The daemon and its workers
+	keep `no-sandbox`; nothing here uses WebKit.
 
 	`usernotifications.bundle-identifiers` is what lets the app ask for
 	notifications at all. A platform binary is not taken at its bundle's
@@ -143,8 +155,6 @@
 	<array>
 		<string>com.fluoxetine.luros.service</string>
 	</array>
-	<key>com.apple.private.security.no-sandbox</key>
-	<true/>
 	<key>com.apple.private.security.storage.AppBundles</key>
 	<true/>
 	<key>com.apple.private.security.storage.AppDataContainers</key>

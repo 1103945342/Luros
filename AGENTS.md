@@ -234,24 +234,26 @@ the same executable in session mode; the workers are its children.
   action that duplicates one the rotor already offers. Announce an event the
   user cannot see; nothing else.
 - **Reading another app's bundle or container takes
-  `com.apple.private.security.storage.AppBundles` and `.AppDataContainers`
-  beside `no-sandbox`**, on the app and on the daemon; `no-sandbox` alone
-  does not open them on every platform.
+  `com.apple.private.security.storage.AppBundles` and `.AppDataContainers`**,
+  on the app and on the daemon: those two are what open another app's
+  container. The app carries them and **not** `no-sandbox`, which stops an
+  in-process `WKWebView` from starting its content process (`failed to do a
+  bootstrap look-up: xpc_error=[159]`, a blank page in every plugin panel);
+  the daemon and its workers keep `no-sandbox` and run no WebKit.
 - **A `WKWebView` that cannot start its content process is reported, not
   reloaded.** WebKit relaunches the process on every load, so reloading a
   page whose process never started turns one failure into a loop:
   `PluginWebPanelController` retries only a page that has rendered (twice,
-  three seconds apart) and otherwise says so in a native label. Open on this
-  device: every in-process `WKWebView` in Luros fails with
-  `WebProcessProxy::didFinishLaunching: Invalid connection identifier (web
-  process failed to launch)` behind `failed to do a bootstrap look-up:
-  xpc_error=[159]`, measured on 1.0.8 (841) with a 272-byte page, and
-  unchanged by re-signing the installed bundle with WebKit's four services
-  added to the mach-lookup exceptions, with the App Group dropped, and with
-  `no-container` + `container-required=false` added — while Sileo, on the
-  same device, draws its depictions in `WKWebView`. Not the page, not
-  `WKWebViewConfiguration`, not the data container (no jbroot app has one),
-  not the build SDK.
+  three seconds apart) and otherwise says so in a native label. The cause is
+  settled: 1.0.8 (841) carried
+  `com.apple.private.security.no-sandbox` on the app, and with it every
+  in-process `WKWebView` failed with `WebProcessProxy::didFinishLaunching:
+  Invalid connection identifier` behind `failed to do a bootstrap look-up:
+  xpc_error=[159]`. Re-signing the installed bundle without that one key
+  started WebContent, Networking and GPU and the page loaded, so the app no
+  longer carries it (`Packaging/Luros.entitlements`, and the app template);
+  the daemon and its workers keep it. Not the page, not
+  `WKWebViewConfiguration`, not the container, not the build SDK.
 - **CI builds; Release publishes what CI built.** A tag (`v<major>.<minor>.<patch>`)
   starts `ci.yml` on that commit, which compiles, packages and verifies both
   layouts and keeps `build/Packages/` as the artifact `luros-<sha>` for thirty
@@ -614,12 +616,12 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   version; a voice note reads as no message unless WeChat transcribed it.
 - **The authenticator** (`Lurosd/PeerAuthenticator.swift`) decides before a
   request field is decoded, in this order: the kernel audit token; pid > 1;
-  euid 0 or 501; the entitlements `com.fluoxetine.luros.client`,
-  `com.apple.private.security.no-sandbox` and `platform-application`, each
-  strictly true (the app carries `platform-application`, so it is required;
-  drop it from both or neither); `proc_pidpath` realpath-equal to
+  euid 0 or 501; the entitlements `com.fluoxetine.luros.client` and
+  `platform-application`, each strictly true; `proc_pidpath` realpath-equal to
   `<install root>/Applications/Luros.app/Luros`; that file regular,
   root-owned, owner-executable and not group- or world-writable.
+  `no-sandbox` is not asked for: the app must not carry it, and it says
+  nothing about the path, which is compared instead.
 - **No CLI.** The app is the only peer. A CLI would be a second one, added to
   `clientPaths`, signed with its own entitlements, and written down here.
   The console (below) is the app itself, and the workers reach the session
