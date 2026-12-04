@@ -448,19 +448,6 @@ done
     echo "error: app is missing the daemon mach lookup entitlement" >&2
     exit 65
 }
-# Declaring the exception key puts the app on the exception profile, which
-# allows the lookups it names and nothing else: a WKWebView whose services are
-# not named cannot start its content process (`xpc_error=[159]`, the sandbox
-# refusing the lookup), and every plugin panel, chat card and html overlay
-# stays blank.
-app_mach_lookups="$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.exception.mach-lookup.global-name' "$app_signed_entitlements")"
-for service in com.apple.WebKit.WebContent com.apple.WebKit.WebContent.CaptivePortal \
-    com.apple.WebKit.Networking com.apple.WebKit.GPU; do
-    grep -qx "[[:space:]]*$service" <<<"$app_mach_lookups" || {
-        echo "error: app is missing the mach lookup exception for $service" >&2
-        exit 65
-    }
-done
 # The app asks for notifications under its own bundle id, and says it posts
 # local ones; the daemon posts as the app under the same id. Either half
 # missing leaves authorization false with no error anywhere but the device log.

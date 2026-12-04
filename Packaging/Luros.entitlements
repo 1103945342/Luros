@@ -12,18 +12,6 @@
 	Mach-lookup of `com.fluoxetine.luros.service` is not optional: without it the app
 	cannot find the daemon.
 
-	The list carries WebKit's own services beside it, and that is not a
-	convenience: an app that declares `com.apple.security.exception.mach-lookup.global-name`
-	at all runs on the exception profile, which allows the lookups it names and
-	nothing else. With the daemon's name alone every `WKWebView` in the app
-	failed to start its content process — `WebProcessProxy::didFinishLaunching:
-	Invalid connection identifier`, behind `failed to do a bootstrap look-up:
-	xpc_error=[159]` (the sandbox refusing the mach-lookup) — so plugin panels,
-	plugin chat cards and html overlays drew nothing while the same device's
-	Sileo, which declares no such exception, rendered `WKWebView` normally.
-	A new mach service the app must reach while any exception is declared goes
-	in this array.
-
 	`com.apple.security.application-groups` names the one App Group the
 	widget extension shares (`group.com.fluoxetine.luros`): the app writes the
 	widgets' snapshot there, because the sandboxed extension cannot read
@@ -154,19 +142,6 @@
 	<key>com.apple.security.exception.mach-lookup.global-name</key>
 	<array>
 		<string>com.fluoxetine.luros.service</string>
-		<!-- WebKit's own services. Declaring the exception key at all puts
-		     the app on the exception profile, and a profile that names one
-		     service names only that one: with the daemon's name alone every
-		     WKWebView here failed to launch its content process
-		     (`WebProcessProxy::didFinishLaunching: Invalid connection
-		     identifier`, after `failed to do a bootstrap look-up:
-		     xpc_error=[159]`, the sandbox's denial of a mach-lookup). The
-		     panel, the chat card and the html overlay were blank while
-		     Sileo, which declares no exceptions, rendered WKWebView fine. -->
-		<string>com.apple.WebKit.WebContent</string>
-		<string>com.apple.WebKit.WebContent.CaptivePortal</string>
-		<string>com.apple.WebKit.Networking</string>
-		<string>com.apple.WebKit.GPU</string>
 	</array>
 	<key>com.apple.private.security.no-sandbox</key>
 	<true/>
