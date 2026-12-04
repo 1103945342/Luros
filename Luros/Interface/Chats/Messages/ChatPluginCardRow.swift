@@ -1,7 +1,6 @@
 import ListViewKit
 import LurosProtocol
 import UIKit
-import WebKit
 
 /// Inline chat card rendered when a JS plugin tool or `PostToolUse` hook emits a
 /// `PluginChatCard` event.
@@ -14,7 +13,7 @@ final class ChatPluginCardRow: ListRowView {
     private let pluginBadgeLabel = UILabel()
     private let openButton = UIButton(type: .system)
     private let separator = UIView()
-    private var webView: WKWebView!
+    private var webView: UIWebView!
 
     private var currentCardID: String?
     private var currentPluginID: String?
@@ -56,14 +55,18 @@ final class ChatPluginCardRow: ListRowView {
         separator.backgroundColor = .separator
         cardContainer.addSubview(separator)
 
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = UIWebView(frame: .zero)
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
+        webView.dataDetectorTypes = []
+        webView.allowsInlineMediaPlayback = true
         cardContainer.addSubview(webView)
+    }
+
+    deinit {
+        webView?.delegate = nil
+        webView?.stopLoading()
     }
 
     @available(*, unavailable)
