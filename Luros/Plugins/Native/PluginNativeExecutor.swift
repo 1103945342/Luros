@@ -65,7 +65,7 @@ final class PluginNativeExecutor {
         case PluginNativeOp.animate: return try animate(obj)
         case PluginNativeOp.subscribe: return try subscribe(pluginID: pluginID, obj)
         case PluginNativeOp.unsubscribe: return unsubscribe(obj)
-        case PluginNativeOp.invoke: return try invoke(obj)
+        case PluginNativeOp.invoke: return try invoke(pluginID: pluginID, obj)
         case PluginNativeOp.hook: return hook(pluginID: pluginID, obj)
         case PluginNativeOp.unhook: return unhook(pluginID: pluginID, obj)
         case PluginNativeOp.release: return release(obj)
@@ -376,19 +376,29 @@ final class PluginNativeExecutor {
         guard let layer else { throw LurosError(.badRequest, "Not animatable") }
         let duration = obj["duration"]?.doubleValue ?? 0.3
         let keyPath = obj["keyPath"]?.stringValue ?? "opacity"
+        let begin = obj["begin"]?.doubleValue ?? 0
+        let fillMode = CAMediaTimingFillMode(rawValue: obj["fill"]?.stringValue ?? "both")
+        let timingName = obj["timing"]?.stringValue
+        let timingFunction = timingName.map { CAMediaTimingFunction(name: CAMediaTimingFunctionName(rawValue: $0)) }
+        func configure(_ animation: CAPropertyAnimation) {
+            animation.duration = duration
+            animation.beginTime = CACurrentMediaTime() + begin
+            animation.fillMode = fillMode
+            if let timingFunction { animation.timingFunction = timingFunction }
+        }
         if obj["values"]?.arrayValue != nil {
             let animation = CAKeyframeAnimation(keyPath: keyPath)
             animation.values = obj["values"]?.arrayValue?.map { PluginNativeValues.decodeBasic($0) as Any } ?? []
-            animation.duration = duration
             animation.keyTimes = obj["keyTimes"]?.arrayValue?.compactMap(\.doubleValue).map { NSNumber(value: $0) }
+            configure(animation)
             layer.add(animation, forKey: obj["id"]?.stringValue)
         } else {
             let animation = CABasicAnimation(keyPath: keyPath)
             animation.fromValue = PluginNativeValues.decodeBasic(obj["from"] ?? .null)
             animation.toValue = PluginNativeValues.decodeBasic(obj["to"] ?? .null)
-            animation.duration = duration
             animation.autoreverses = obj["autoreverses"]?.boolValue ?? false
             animation.repeatCount = obj["repeat"]?.doubleValue.map(Float.init) ?? 0
+            configure(animation)
             layer.add(animation, forKey: obj["id"]?.stringValue)
         }
         return .object(["ok": .bool(true)])
@@ -484,7 +494,7 @@ final class PluginNativeExecutor {
 
     // MARK: Reflection & hooks
 
-    private func invoke(_ obj: [String: JSONValue]) throws -> JSONValue {
+    private func invoke(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
         let target: NSObject
         if let handle = handleJSON(obj), let object = resolve(handle) {
             target = object
@@ -519,7 +529,12 @@ final class PluginNativeExecutor {
             return NSObject()
         }, error: &error)
         if let error { throw LurosError(.internal, String(error)) }
-        return .object(["result": PluginNativeValues.encode(result)])
+        var response: [String: JSONValue] = ["result": PluginNativeValues.encode(result)]
+        if let object = result as? NSObject {
+            let handle = register(object, pluginID: pluginID, weak: true)
+            if handle >= 0 { response["handle"] = .number(Double(handle)) }
+        }
+        return .object(response)
     }
 
     private func hook(pluginID: String, _ obj: [String: JSONValue]) -> JSONValue {
