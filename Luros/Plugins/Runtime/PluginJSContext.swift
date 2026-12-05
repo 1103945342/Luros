@@ -69,6 +69,9 @@ final class PluginJSContext: @unchecked Sendable {
     private let onUIPresent: @Sendable (PluginUIPresentDirective) -> Void
     private let onTriggerAgent: @Sendable (String?, String) -> Void
     private let onNotify: @Sendable (String, String) -> Void
+    private let onNativeExec: @Sendable (String, String, JSONValue) async throws -> JSONValue
+    private let onNativeGrant: @Sendable (String) async throws -> Bool
+    private var nativeEventHandlers: [String: JSValue] = [:]
 
     private(set) var state: PluginRuntimeState = .stopped
     private(set) var lastError: String?
@@ -81,7 +84,9 @@ final class PluginJSContext: @unchecked Sendable {
         onUISlotsChanged: @escaping @Sendable () -> Void,
         onUIPresent: @escaping @Sendable (PluginUIPresentDirective) -> Void,
         onTriggerAgent: @escaping @Sendable (String?, String) -> Void,
-        onNotify: @escaping @Sendable (String, String) -> Void
+        onNotify: @escaping @Sendable (String, String) -> Void,
+        onNativeExec: @escaping @Sendable (String, String, JSONValue) async throws -> JSONValue,
+        onNativeGrant: @escaping @Sendable (String) async throws -> Bool
     ) {
         self.record = record
         self.pluginID = record.manifest.id
@@ -98,6 +103,18 @@ final class PluginJSContext: @unchecked Sendable {
         self.onUIPresent = onUIPresent
         self.onTriggerAgent = onTriggerAgent
         self.onNotify = onNotify
+        self.onNativeExec = onNativeExec
+        self.onNativeGrant = onNativeGrant
+    }
+
+    /// Executor callback (gesture / KVO / notification / displayLink / hook)
+    /// routed back to the JS subscription handler on the plugin queue.
+    func notifyNativeEvent(subID: String, payload: JSONValue) {
+        queue.async { [weak self] in
+            guard let self, !self.disposed else { return }
+            guard let handler = self.nativeEventHandlers[subID] else { return }
+            handler.call(withArguments: [Self.jsonValueToJSObject(payload)])
+        }
     }
 
     func activate() {
@@ -565,6 +582,58 @@ final class PluginJSContext: @unchecked Sendable {
         }
         ctx.setObject(resolveBlock, forKeyedSubscript: "__lurosNativeResolve" as NSString)
         ctx.setObject(rejectBlock, forKeyedSubscript: "__lurosNativeReject" as NSString)
+
+        // Native capability reverse channel (ctx.native.*). Ops round-trip to
+        // the app executor (socket in standalone host, direct in-process).
+        let nativeExecBlock: @convention(block) (String, JSValue, JSValue, JSValue) -> Void = { [weak self] op, paramsVal, resolve, reject in
+            guard let self else { return }
+            let params = Self.jsValueToJSONValue(paramsVal)
+            let exec = self.onNativeExec
+            let pluginID = self.pluginID
+            Task {
+                do {
+                    let result = try await exec(pluginID, op, params)
+                    self.queue.async {
+                        guard !self.disposed else { return }
+                        resolve.call(withArguments: [Self.jsonValueToJSObject(result)])
+                    }
+                } catch {
+                    self.queue.async {
+                        guard !self.disposed else { return }
+                        reject.call(withArguments: [error.localizedDescription])
+                    }
+                }
+            }
+        }
+        ctx.setObject(nativeExecBlock, forKeyedSubscript: "__lurosNativeExec" as NSString)
+        let nativeGrantBlock: @convention(block) (JSValue, JSValue) -> Void = { [weak self] resolve, reject in
+            guard let self else { return }
+            let grant = self.onNativeGrant
+            let pluginID = self.pluginID
+            Task {
+                do {
+                    let granted = try await grant(pluginID)
+                    self.queue.async {
+                        guard !self.disposed else { return }
+                        resolve.call(withArguments: [granted])
+                    }
+                } catch {
+                    self.queue.async {
+                        guard !self.disposed else { return }
+                        reject.call(withArguments: [error.localizedDescription])
+                    }
+                }
+            }
+        }
+        ctx.setObject(nativeGrantBlock, forKeyedSubscript: "__lurosNativeGrant" as NSString)
+        let nativeOnBlock: @convention(block) (String, JSValue) -> Void = { [weak self] subID, handler in
+            self?.nativeEventHandlers[subID] = handler
+        }
+        ctx.setObject(nativeOnBlock, forKeyedSubscript: "__lurosNativeOn" as NSString)
+        let nativeOffBlock: @convention(block) (String) -> Void = { [weak self] subID in
+            self?.nativeEventHandlers[subID] = nil
+        }
+        ctx.setObject(nativeOffBlock, forKeyedSubscript: "__lurosNativeOff" as NSString)
 
         // Logging
         let logBlock: @convention(block) (String, String) -> Void = { [weak self] level, message in
@@ -1243,6 +1312,60 @@ final class PluginJSContext: @unchecked Sendable {
                     __lurosRegisterHook(String(event), handler);
                 }
             },
+            native: (function() {
+                function call(op, params) {
+                    return new Promise(function(resolve, reject) {
+                        __lurosNativeExec(String(op), params === undefined ? null : params, resolve, reject);
+                    });
+                }
+                function newID(prefix) { return prefix + '-' + Math.random().toString(36).slice(2, 10); }
+                return {
+                    requestGrant: function() {
+                        return new Promise(function(resolve, reject) { __lurosNativeGrant(resolve, reject); });
+                    },
+                    query: function(match, opts) {
+                        var p = Object.assign({ match: match || {} }, opts || {});
+                        return call('query', p);
+                    },
+                    tree: function(opts) { return call('tree', opts || {}); },
+                    create: function(spec) { return call('create', spec || {}); },
+                    set: function(handle, key, value, hint) {
+                        return call('set', { handle: handle, key: String(key), value: value, hint: hint || null });
+                    },
+                    add: function(parent, child, index) {
+                        return call('add', { handle: parent, child: child, index: index === undefined ? null : index });
+                    },
+                    remove: function(handle) { return call('remove', { handle: handle }); },
+                    constrain: function(spec) { return call('constrain', spec || {}); },
+                    animate: function(spec) { return call('animate', spec || {}); },
+                    subscribe: function(spec, handler) {
+                        var s = Object.assign({}, spec || {});
+                        s.id = s.id || newID('sub');
+                        if (typeof handler === 'function') __lurosNativeOn(s.id, handler);
+                        return call('subscribe', s).then(function() { return s.id; });
+                    },
+                    unsubscribe: function(id) {
+                        __lurosNativeOff(String(id));
+                        return call('unsubscribe', { id: String(id) });
+                    },
+                    invoke: function(spec) { return call('invoke', spec || {}); },
+                    hook: function(spec, handler) {
+                        var s = Object.assign({}, spec || {});
+                        s.id = s.id || newID('hook');
+                        if (typeof handler === 'function') __lurosNativeOn(s.id, handler);
+                        return call('hook', s).then(function(r) {
+                            if (r && r.error) throw new Error(r.error);
+                            return s.id;
+                        });
+                    },
+                    unhook: function(id) {
+                        __lurosNativeOff(String(id));
+                        return call('unhook', { id: String(id) });
+                    },
+                    release: function(handle) { return call('release', { handle: handle }); },
+                    restore: function() { return call('restore', {}); }
+                };
+            })(),
             ui: {
                 registerPanel: function(spec) { __lurosRegisterPanel(spec || {}); },
                 onMessage: function(handler) { __lurosOnUIMessage(handler); },
