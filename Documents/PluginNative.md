@@ -48,8 +48,10 @@ are rate-limited (60 ops/s/plugin) and object-capped (256 live handles/plugin).
   `layers: true` adds each view's own `layer` descriptor (no sublayer recursion).
 - `layerTree({ handle, depth })` → `{ layer: descriptor }` for the layer the
   handle names — a view handle gives its own layer — recursing into `children`
-  (default depth 8, max 64). Every node carries a weak `handle`, so a plugin can
-  inspect or address any sublayer it finds. This is the self-check: `class`,
+  (default depth 8, max 64; `0` returns just the node). Without a handle it
+  answers `{ layers: [...] }`, the windows' layers, so a plugin that lost its
+  handle can still see what is on screen. Every node carries a weak `handle`, so
+  a plugin can inspect or address any sublayer it finds. This is the self-check: `class`,
   `frame`, `bounds`, `position`, `anchorPoint`, `opacity`, `hidden`,
   `masksToBounds`, `cornerRadius`, `backgroundColor`, `borderColor`,
   `shadowColor`/`shadowOpacity`/`shadowRadius`/`shadowOffset`/`shadowPath`,
@@ -61,18 +63,22 @@ are rate-limited (60 ops/s/plugin) and object-capped (256 live handles/plugin).
   subclass instantiable by name. A view defaults to `interactive: true`; a
   transparent host view laid over existing content intercepts touches unless
   you pass `interactive: false`. A `CALayer` never does.
-- `set(handle, key, value, hint)` → `{ ok, value? }`. `hint` selects the codec:
-  `color`, `font`, `point`, `size`, `rect`, `transform`, `insets`, `path`;
-  without one it is inferred from the key (`fillColor` → color, `path` → path,
-  `frame` → rect, `position` → point, `transform` → transform, …).
-  A layer's CG-typed properties are assigned through their real types, never
-  KVC: `fillColor`/`strokeColor`/`backgroundColor`/`borderColor`/`shadowColor`
-  take a `CGColor`, `path`/`shadowPath` a `CGPath`, `transform`/`sublayerTransform`
-  a `CATransform3D` (the 2-D description or the full `m11`…`m44` matrix), and
-  `CAGradientLayer.colors` an array of colors. For those keys the answer carries
-  `value`, what the layer holds afterwards. On a view handle a `layer.…` key
-  addresses the view's own layer. Everything else stays KVC, where
-  structs (`CGRect`, `CGPoint`, `CGSize`, `CGAffineTransform`) box themselves.
+- `set(handle, key, value, hint)` → `{ ok, applied, value? }`. `hint` selects
+  the codec: `color`, `font`, `point`, `size`, `rect`, `transform`, `insets`,
+  `path`; without one it is inferred from the key (`fillColor` → color, `path`
+  → path, `frame` → rect, `position` → point, `transform` → transform, …).
+  `applied` says which route took the key: `layer` for a CG-typed property, `kvc`
+  for the rest. A layer's CG-typed properties are assigned through their real
+  types, never KVC: `fillColor`/`strokeColor`/`backgroundColor`/`borderColor`/
+  `shadowColor` take a `CGColor`, `path`/`shadowPath` a `CGPath`,
+  `transform`/`sublayerTransform` a `CATransform3D` (the 2-D description or the
+  full `m11`…`m44` matrix), and `CAGradientLayer.colors` an array of colors. For
+  those keys the answer carries `value`, what the layer holds afterwards. A key
+  the handle's class does not have is refused with its reason — `path` on a plain
+  `CALayer` answers `badRequest: path is a CAShapeLayer property; this handle is
+  CALayer` instead of a KVC exception. On a view handle a `layer.…` key addresses
+  the view's own layer. Everything else stays KVC, where structs (`CGRect`,
+  `CGPoint`, `CGSize`, `CGAffineTransform`) box themselves.
 - `add(parentHandle, childHandle, index?)` → `{ ok, children, parentClass }`.
   addSubview / insertArrangedSubview / addSublayer (UIView→CALayer attaches to
   `view.layer`, honouring `index`). `children` is the parent's child count after
@@ -162,6 +168,17 @@ Decoration must not take touches. Two safe shapes:
   property fed a UIColor paints nothing and raises nothing — the executor
   assigns those through their real types, so a color that reads back `null`
   means the value never decoded (check the JSON and the hint).
+- **An op rejects: read the reason.** The executor's message reaches the plugin
+  (`badRequest: path is a CAShapeLayer property; this handle is CALayer`,
+  `badRequest: Handle 7 is not live: it was released (remove(…, true) or
+  release) or belongs to another plugin`, `unavailable: Native op rate limit
+  exceeded`). A build before `LurosError` carried its message shows only
+  "…LurosError error 1" — install a current one before diagnosing anything else.
+- **`set` answers `applied: "kvc"` for a key you expected to be typed**, or a
+  handle stops working after a rebuild: `remove(root, true)` releases every
+  handle the plugin owns inside the subtree, so re-`create` or re-`query` after
+  it; and a CG-typed key only takes the `layer` route on a class that has it
+  (`fillColor` needs a `CAShapeLayer`, `colors` a `CAGradientLayer`).
 - **The composer stops taking taps, or the keyboard never comes up.** A host
   `UIView` created without `interactive: false` is interactive by default and
   covers the content beneath it. Recreate it with `interactive: false`, or set

@@ -253,17 +253,32 @@ final class PluginNativeExecutor {
 
     /// Read-only self-check: the layer a handle names (a view's own layer when
     /// the handle is a view) and its sublayers, with the paint properties as
-    /// they really are. A plugin can prove its geometry and colors landed
-    /// without asking the user to look at the screen.
+    /// they really are. Without a handle it lists the windows' layers, so a
+    /// plugin that lost its handle can still see what is on screen.
     private func layerTree(_ obj: [String: JSONValue]) throws -> JSONValue {
-        guard let handle = handleJSON(obj), let object = resolve(handle) else {
-            throw LurosError(.badRequest, "Missing handle")
+        let depth = max(0, min(Int(obj["depth"]?.doubleValue ?? 8), 64))
+        var exception: NSString?
+        var result: JSONValue = .null
+        func describe(_ node: @escaping () -> JSONValue) throws -> JSONValue {
+            PluginNativeExceptionGuard.catching({ result = node(); return NSObject() }, error: &exception)
+            if let exception { throw LurosError(.internal, String(exception)) }
+            return result
+        }
+        guard let handle = handleJSON(obj) else {
+            let windows = try describe {
+                .object(["layers": .array(UIApplication.shared.windows.map {
+                    self.layerNode($0.layer, handle: nil, depth: 0, maxDepth: depth)
+                })])
+            }
+            return windows
+        }
+        guard let object = resolve(handle) else {
+            throw LurosError(.badRequest, "Handle \(handle) is not live: it was released (remove(…, true) or release) or belongs to another plugin")
         }
         guard let layer = (object as? CALayer) ?? (object as? UIView)?.layer else {
-            throw LurosError(.badRequest, "Handle is neither a layer nor a view")
+            throw LurosError(.badRequest, "Handle \(handle) is neither a layer nor a view")
         }
-        let maxDepth = min(Int(obj["depth"]?.doubleValue ?? 8), 64)
-        return .object(["layer": layerNode(layer, handle: handle, depth: 0, maxDepth: maxDepth)])
+        return try describe { .object(["layer": self.layerNode(layer, handle: handle, depth: 0, maxDepth: depth)]) }
     }
 
     private func layerNode(_ layer: CALayer, handle: Int64?, depth: Int, maxDepth: Int) -> JSONValue {
@@ -321,9 +336,12 @@ final class PluginNativeExecutor {
     }
 
     private func set(_ obj: [String: JSONValue]) throws -> JSONValue {
-        guard let handle = handleJSON(obj), let object = resolve(handle),
-              var key = obj["key"]?.stringValue
-        else { throw LurosError(.badRequest, "Missing handle or key") }
+        guard let handle = handleJSON(obj), var key = obj["key"]?.stringValue else {
+            throw LurosError(.badRequest, "Missing handle or key")
+        }
+        guard let object = resolve(handle) else {
+            throw LurosError(.badRequest, "Handle \(handle) is not live: it was released (remove(…, true) or release) or belongs to another plugin")
+        }
         let json = obj["value"] ?? .null
         let hint = obj["hint"]?.stringValue
         // `layer.fillColor` on a view handle means the view's own layer, whose
@@ -335,10 +353,27 @@ final class PluginNativeExecutor {
         }
         // A layer's CG-typed properties are not object properties: KVC would
         // hand setFillColor: a UIColor and the layer would paint nothing,
-        // without raising. Assign those through their real types.
-        if let layer = target as? CALayer,
-           PluginNativeValues.applyLayerValue(layer, key: key, json: json, hint: hint) {
-            return .object(["ok": .bool(true), "value": PluginNativeValues.readLayerValue(layer, key: key)])
+        // without raising. Assign those through their real types, inside the
+        // exception guard so a raise becomes an error the plugin can read.
+        if let layer = target as? CALayer {
+            var exception: NSString?
+            var problem: String?
+            var answer: JSONValue?
+            PluginNativeExceptionGuard.catching({
+                switch PluginNativeValues.applyLayerValue(layer, key: key, json: json, hint: hint) {
+                case .applied(let value): answer = value
+                case .unavailable(let reason): problem = reason
+                case .notMine: break
+                }
+                return NSObject()
+            }, error: &exception)
+            if let exception { throw LurosError(.internal, String(exception)) }
+            if let problem { throw LurosError(.badRequest, problem) }
+            if let answer {
+                return .object([
+                    "ok": .bool(true), "applied": .string("layer"), "value": answer,
+                ])
+            }
         }
         let value = PluginNativeValues.decode(json, as: hint ?? PluginNativeValues.hint(forKey: key))
         var error: NSString?
@@ -347,7 +382,7 @@ final class PluginNativeExecutor {
             return NSObject()
         }, error: &error)
         if let error { throw LurosError(.internal, String(error)) }
-        return .object(["ok": .bool(true)])
+        return .object(["ok": .bool(true), "applied": .string("kvc")])
     }
 
     private func add(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
