@@ -118,7 +118,7 @@ final class ComposerCommandTable {
     /// the menu shows them: a bare slash lists everything. One name is one row:
     /// an action answers before a skill of that name, and a skill before a
     /// plugin's.
-    func commands(matching query: String) -> [ComposerCommand] {
+    func matching(_ query: String) -> [ComposerCommand] {
         let lowered = query.lowercased()
         let takes = { (name: String) in lowered.isEmpty || name.lowercased().hasPrefix(lowered) }
         var rows: [ComposerCommand] = []
