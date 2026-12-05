@@ -273,20 +273,28 @@ async function build(ctx, composer, bounds) {
     return canvasLayer.handle;
 }
 
-var state = { canvas: null, composer: null, sub: null, timer: null, building: false };
+var state = { canvas: null, composer: null, sub: null, timer: null, building: false, dirty: false };
 
 async function regrow(ctx) {
-    if (state.building) return;
+    if (state.building) { state.dirty = true; return; }
     state.building = true;
+    state.dirty = false;
     try {
         var found = await ctx.native.query({ className: 'ComposerView' }, { limit: 1 });
         var composer = found.views && found.views[0];
+        if (state.canvas !== null) {
+            await ctx.native.remove(state.canvas, true);
+            state.canvas = null;
+        }
         if (!composer) return;
-        if (state.canvas !== null) await ctx.native.remove(state.canvas);
         state.composer = composer.handle;
         state.canvas = await build(ctx, composer.handle, composer.bounds);
     } finally {
         state.building = false;
+        if (state.dirty) {
+            state.dirty = false;
+            regrow(ctx).catch(function (e) { ctx.log.warn('vines: ' + e); });
+        }
     }
 }
 

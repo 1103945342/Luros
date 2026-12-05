@@ -1335,7 +1335,9 @@ final class PluginJSContext: @unchecked Sendable {
                     add: function(parent, child, index) {
                         return call('add', { handle: parent, child: child, index: index === undefined ? null : index });
                     },
-                    remove: function(handle) { return call('remove', { handle: handle }); },
+                    remove: function(handle, releaseTree) {
+                        return call('remove', { handle: handle, release: releaseTree ? true : false });
+                    },
                     constrain: function(spec) { return call('constrain', spec || {}); },
                     animate: function(spec) { return call('animate', spec || {}); },
                     subscribe: function(spec, handler) {

@@ -28,9 +28,11 @@ final class PluginNativeExecutor {
 
     private final class Subscription {
         let pluginID: String
+        let handle: Int64?
         let remove: () -> Void
-        init(pluginID: String, remove: @escaping () -> Void) {
+        init(pluginID: String, handle: Int64?, remove: @escaping () -> Void) {
             self.pluginID = pluginID
+            self.handle = handle
             self.remove = remove
         }
     }
@@ -60,7 +62,7 @@ final class PluginNativeExecutor {
         case PluginNativeOp.create: return try create(pluginID: pluginID, obj)
         case PluginNativeOp.set: return try set(obj)
         case PluginNativeOp.add: return try add(pluginID: pluginID, obj)
-        case PluginNativeOp.remove: return try remove(obj)
+        case PluginNativeOp.remove: return try remove(pluginID: pluginID, obj)
         case PluginNativeOp.constrain: return try constrain(pluginID: pluginID, obj)
         case PluginNativeOp.animate: return try animate(obj)
         case PluginNativeOp.subscribe: return try subscribe(pluginID: pluginID, obj)
@@ -306,13 +308,64 @@ final class PluginNativeExecutor {
         return .object(["ok": .bool(true)])
     }
 
-    private func remove(_ obj: [String: JSONValue]) throws -> JSONValue {
+    private func remove(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
         guard let handle = handleJSON(obj), let object = resolve(handle) else {
             throw LurosError(.badRequest, "Missing handle")
+        }
+        if obj["release"]?.boolValue == true {
+            let freed = releaseTree(pluginID: pluginID, handle: handle)
+            return .object(["ok": .bool(true), "released": .number(Double(freed))])
         }
         if let view = object as? UIView { view.removeFromSuperview() }
         if let layer = object as? CALayer { layer.removeFromSuperlayer() }
         return .object(["ok": .bool(true)])
+    }
+
+    /// Detach a subtree and reclaim every handle this plugin owns inside it,
+    /// plus observers attached to it, so repeated rebuilds cannot exhaust the
+    /// per-plugin object quota.
+    @objc dynamic func releaseTree(pluginID: String, handle: Int64) -> Int {
+        guard let root = resolve(handle) else { return 0 }
+        let ids = subtreeObjects(root)
+        var freed = 0
+        for (entryHandle, object) in created where ids.contains(ObjectIdentifier(object)) {
+            guard ownedByPlugin[pluginID]?.contains(entryHandle) == true else { continue }
+            created[entryHandle] = nil
+            ownedByPlugin[pluginID]?.remove(entryHandle)
+            freed += 1
+        }
+        for key in queried.keyEnumerator().allObjects {
+            guard let number = key as? NSNumber, let object = queried.object(forKey: number) else { continue }
+            if ids.contains(ObjectIdentifier(object)) {
+                queried.removeObject(forKey: number)
+            }
+        }
+        for (subID, sub) in subscriptions {
+            guard let subHandle = sub.handle, let object = resolve(subHandle) else { continue }
+            if ids.contains(ObjectIdentifier(object)) {
+                sub.remove()
+                subscriptions[subID] = nil
+            }
+        }
+        if let view = root as? UIView { view.removeFromSuperview() }
+        if let layer = root as? CALayer { layer.removeFromSuperlayer() }
+        return freed
+    }
+
+    private func subtreeObjects(_ root: NSObject) -> Set<ObjectIdentifier> {
+        var ids: Set<ObjectIdentifier> = []
+        var stack: [NSObject] = [root]
+        while let object = stack.popLast() {
+            ids.insert(ObjectIdentifier(object))
+            if let view = object as? UIView {
+                stack.append(contentsOf: view.subviews)
+                stack.append(view.layer)
+            }
+            if let layer = object as? CALayer {
+                stack.append(contentsOf: layer.sublayers ?? [])
+            }
+        }
+        return ids
     }
 
     private func constrain(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
@@ -411,11 +464,13 @@ final class PluginNativeExecutor {
         let subID = obj["id"]?.stringValue ?? UUID().uuidString.lowercased()
         let fire: (JSONValue) -> Void = { [weak self] payload in self?.onEvent?(pluginID, subID, payload) }
         let remove: () -> Void
+        var targetHandle: Int64?
         switch event {
         case "tap", "pan":
             guard let handle = handleJSON(obj), let view = resolve(handle) as? UIView else {
                 throw LurosError(.badRequest, "Missing handle")
             }
+            targetHandle = handle
             let recognizer: UIGestureRecognizer
             if event == "tap" {
                 recognizer = UITapGestureRecognizer()
@@ -438,6 +493,7 @@ final class PluginNativeExecutor {
             guard let handle = handleJSON(obj), let control = resolve(handle) as? UIControl else {
                 throw LurosError(.badRequest, "Missing handle")
             }
+            targetHandle = handle
             let action = UIAction { control in
                 fire(.object(["value": PluginNativeValues.encode(control.perform(NSSelectorFromString("value"))?.takeUnretainedValue())]))
             }
@@ -447,12 +503,13 @@ final class PluginNativeExecutor {
             guard let handle = handleJSON(obj), let object = resolve(handle), let keyPath = obj["keyPath"]?.stringValue else {
                 throw LurosError(.badRequest, "Missing handle or keyPath")
             }
+            targetHandle = handle
             let observer = KVOObserver { change in
                 fire(.object(["new": PluginNativeValues.encode(change[.newKey]), "old": PluginNativeValues.encode(change[.oldKey])]))
             }
             object.addObserver(observer, forKeyPath: keyPath, options: [.new, .old], context: nil)
             remove = { object.removeObserver(observer, forKeyPath: keyPath) }
-            subscriptions[subID] = Subscription(pluginID: pluginID, remove: remove)
+            subscriptions[subID] = Subscription(pluginID: pluginID, handle: targetHandle, remove: remove)
             return .object(["id": .string(subID)])
         case "notification":
             guard let name = obj["name"]?.stringValue else { throw LurosError(.badRequest, "Missing name") }
@@ -468,7 +525,7 @@ final class PluginNativeExecutor {
         default:
             throw LurosError(.badRequest, "Unknown event \(event)")
         }
-        subscriptions[subID] = Subscription(pluginID: pluginID, remove: remove)
+        subscriptions[subID] = Subscription(pluginID: pluginID, handle: targetHandle, remove: remove)
         return .object(["id": .string(subID)])
     }
 
