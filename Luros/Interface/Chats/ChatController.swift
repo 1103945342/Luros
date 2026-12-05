@@ -6,6 +6,40 @@ import SPIndicator
 import UIKit
 import os
 
+/// Keep ListView's incremental invalidation, but measure and place its rows
+/// once after the complete streaming batch is installed.
+private final class ChatMessageList: ListView<ChatMessage> {
+    @objc dynamic private var defersLayout = false
+
+    func updateRows(_ rows: [ChatMessage], at indices: [Int]) {
+        guard let first = indices.first else { return }
+        if indices.count == 1 {
+            update(rows[first])
+            return
+        }
+        let wasDeferring = defersLayout
+        defersLayout = true
+        defer {
+            defersLayout = wasDeferring
+            if !wasDeferring {
+                setNeedsLayout()
+                layoutIfNeeded()
+            }
+        }
+        for index in indices { update(rows[index]) }
+    }
+
+    override func layoutContent() {
+        guard !defersLayout else { return }
+        super.layoutContent()
+    }
+
+    override func enqueueReusableRowView(_ view: ListRowView, forRegistrationAt index: Int) {
+        (view as? ChatMessageRow)?.discardEstimatedHeight()
+        super.enqueueReusableRowView(view, forRegistrationAt: index)
+    }
+}
+
 /// The conversation page, the detail column's root while one is picked.
 /// There is one, made once: picking another conversation hands it that
 /// conversation (`use(_:)`), which rolls the title on the bar to the new
@@ -32,7 +66,7 @@ final class ChatController: UIViewController {
     var onOpenGit: (() -> Void)?
     var onNewChat: (() -> Void)?
     private let titleView = ChatTitleView()
-    private var messageList = ListView<ChatMessage>()
+    private var messageList = ChatMessageList(frame: .zero)
     @objc dynamic private var openingQueueEditor = false
     private let composer = ComposerView()
     private let topBlur = ChatTopBlurView()
@@ -506,7 +540,7 @@ final class ChatController: UIViewController {
         messageList.delegate = nil
         messageList.layer.mask = nil
         messageList.removeFromSuperview()
-        messageList = ListView<ChatMessage>()
+        messageList = ChatMessageList(frame: .zero)
         messageList.frame = messageListFrame
         messageList.contentInset = contentInset
         messageList.verticalScrollIndicatorInsets = indicatorInset
@@ -545,7 +579,7 @@ final class ChatController: UIViewController {
                     row.onToggle = { [weak self] in
                         guard let self else { return }
                         self.resizeProcess(anchoredAt: message.id) {
-                            self.messageList.reconfigureRow(with: message.id)
+                            // The tapped view has already updated its body.
                             self.messageList.invalidateLayout(forRowWith: message.id)
                         }
                         self.refreshExpandedProcess()
@@ -602,11 +636,15 @@ final class ChatController: UIViewController {
             ListRow(ChatMessageRow.self)
                 .estimatedHeight(120)
                 .height { [weak self] message, context in
-                    ChatMessageRow.height(
+                    let list = self?.messageList
+                    let isReading = list?.isTracking == true || list?.isDragging == true
+                        || list?.isDecelerating == true || self?.isReadingPanel == true
+                    return ChatMessageRow.height(
                         for: message,
                         width: context.width,
                         maximumAttachmentHeight: self?.attachmentHeightLimit ?? 0,
                         displayScale: self?.displayScale ?? 0,
+                        mountedRow: isReading ? list?.rowView(for: message.id) as? ChatMessageRow : nil,
                     )
                 }
                 .configure { [weak self] row, message, _ in
@@ -621,9 +659,14 @@ final class ChatController: UIViewController {
                     }
                     // A streaming reply laid out at a new height: only this
                     // row's measurement is stale, never the whole list's.
-                    row.onDocumentHeightChange = { [weak self] in
-                        guard let self, chat?.id == chatID else { return }
-                        messageList.invalidateLayout(forRowWith: message.id)
+                    let list = self?.messageList
+                    row.onDocumentHeightChange = { [weak self, weak list] in
+                        // A correction can come from layout or from a row going
+                        // offscreen. Keep it with this list and message ID.
+                        DispatchQueue.main.async { [weak self, weak list] in
+                            guard let self, let list, chat?.id == chatID, messageList === list else { return }
+                            list.invalidateLayout(forRowWith: message.id)
+                        }
                     }
                     row.onPreview = { [weak self] item in self?.onComposerPreviewAttachment(item) }
                     row.onCopy = { [weak self, weak row] in
@@ -1192,18 +1235,26 @@ final class ChatController: UIViewController {
     /// (`followTurn`) while the reader is at the latest message.
     private func updateMessages(_ items: [ChatMessage]) {
         guard Self.differs(messages, items) else { return }
+        let readsPanel = isReadingPanel
+        if readsPanel {
+            if followedTurn != nil || holdsLatestMessage {
+                messageList.cancelCurrentScrolling()
+            }
+            followedTurn = nil
+            holdsLatestMessage = false
+        }
         // A compaction's row comes between turns, with none to follow: a
         // reader at the latest message is shown it.
-        let revealsCompaction = followedTurn == nil && distanceFromLatestMessage <= 2
+        let revealsCompaction = !readsPanel && followedTurn == nil && distanceFromLatestMessage <= 2
             && items.last?.role == .compaction && items.last?.id != messages.last?.id
         // Read before the rows are applied: the new content moves the offset,
         // and what matters is where the reader was before it arrived.
-        let heldLatest = distanceFromLatestMessage <= 2
+        let heldLatest = !readsPanel && distanceFromLatestMessage <= 2
         messages = items
         let message = TurnFollowing.turnMessage(in: items)
         if message != turnMessage {
             turnMessage = message
-            followedTurn = message
+            followedTurn = readsPanel ? nil : message
         }
         showTranscript(items)
         updateWelcome()
@@ -1233,8 +1284,8 @@ final class ChatController: UIViewController {
     /// the latest message; scrolled back into the conversation, they are
     /// reading, and the list stays where they put it.
     private func followTurn(heldLatest: Bool) {
-        guard followedTurn != nil, heldLatest else { return }
-        guard !messageList.isTracking, !messageList.isDecelerating else { return }
+        guard followedTurn != nil, heldLatest, !isReadingPanel else { return }
+        guard !messageList.isTracking, !messageList.isDragging, !messageList.isDecelerating else { return }
         messageList.scrollToBottom(
             animated: !isSwitchingChat && !needsInitialScroll && !UIAccessibility.isReduceMotionEnabled,
         )
@@ -1321,8 +1372,10 @@ final class ChatController: UIViewController {
                 max(offset.y + newTop - top, messageList.minimumContentOffset.y),
                 messageList.maximumContentOffset.y,
             )
-            messageList.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
-            messageList.layoutIfNeeded()
+            if abs(messageList.contentOffset.y - y) > 0.5 {
+                messageList.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
+                messageList.layoutIfNeeded()
+            }
         }
         updateLatestMessageButton()
     }
@@ -1340,7 +1393,8 @@ final class ChatController: UIViewController {
         // laid the whole viewport out again between them. A settled transcript
         // still animates.
         let moves = animated && !isSwitchingChat && !UIAccessibility.isReduceMotionEnabled
-            && chat?.isWorking != true
+            && chat?.isWorking != true && !isReadingPanel
+            && !messageList.isTracking && !messageList.isDragging && !messageList.isDecelerating
         ChatPerformance.measure("apply") {
             applyRows(visible, animated: moves)
         }
@@ -1356,10 +1410,8 @@ final class ChatController: UIViewController {
     /// path, through `ChatRowDelta`.
     private func applyRows(_ visible: [ChatMessage], animated: Bool) {
         let started = CACurrentMediaTime()
-        if let changed = ChatRowDelta.changed(shownRows, visible, limit: Self.updatedRowsLimit) {
-            for index in changed {
-                messageList.update(visible[index])
-            }
+        if let changed = ChatRowDelta.changed(shownRows, visible) {
+            messageList.updateRows(visible, at: changed)
             shownRows = visible
             logSlowRefresh(started, rows: visible.count, mode: "updated \(changed.count)")
             return
@@ -1368,10 +1420,6 @@ final class ChatController: UIViewController {
         shownRows = visible
         logSlowRefresh(started, rows: visible.count, mode: "diffed")
     }
-
-    /// More rows than this changing at once is a projection the list should
-    /// diff and animate as a whole rather than be handed row by row.
-    private static let updatedRowsLimit = 4
 
     /// A refresh that held the main thread: worth a line in the log the first
     /// time a device reports that a conversation stutters.
@@ -1460,7 +1508,7 @@ final class ChatController: UIViewController {
         let bottom = max(covered - view.safeAreaInsets.bottom, 0)
         if messageList.contentInset.bottom != bottom + 16 {
             // a reader at the latest message, or following a turn, stays there
-            let keepsLatest = followedTurn != nil || distanceFromLatestMessage <= 2
+            let keepsLatest = !isReadingPanel && (followedTurn != nil || distanceFromLatestMessage <= 2)
             messageList.contentInset.bottom = bottom + 16
             if keepsLatest, !messageList.isTracking, !messageList.isDecelerating {
                 if UIView.inheritedAnimationDuration > 0 {
@@ -2251,7 +2299,8 @@ extension ChatController: UIScrollViewDelegate {
     }
 
     private func holdLatestMessage() {
-        guard holdsLatestMessage, !messageList.isTracking, !messageList.isDecelerating,
+        guard holdsLatestMessage, !isReadingPanel,
+              !messageList.isTracking, !messageList.isDecelerating,
               distanceFromLatestMessage > 0.5 else { return }
         if UIView.inheritedAnimationDuration > 0 {
             // inside the sidebar's animation, which ListView leaves to the
@@ -2260,6 +2309,11 @@ extension ChatController: UIScrollViewDelegate {
         } else {
             messageList.scrollToBottom(animated: false)
         }
+    }
+
+    @objc dynamic private var isReadingPanel: Bool {
+        guard let panel = BlockScrollView.activeReader, panel.isReading else { return false }
+        return panel.isDescendant(of: messageList)
     }
 
     private var distanceFromLatestMessage: CGFloat {
