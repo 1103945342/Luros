@@ -252,4 +252,283 @@ enum PluginNativeValues {
         }
         return path.cgPath
     }
+
+    /// CALayer.transform is a CATransform3D, not the CGAffineTransform a UIView
+    /// holds. Accept the same 2-D description (`a`, `b`, `c`, `d`, `tx`, `ty`,
+    /// or `rotation` / `scale`) and the full 4×4 matrix.
+    static func decodeTransform3D(_ json: JSONValue) -> CATransform3D {
+        guard let obj = json.objectValue else { return CATransform3DIdentity }
+        if let m11 = obj["m11"]?.doubleValue {
+            func m(_ name: String, _ fallback: Double) -> CGFloat { CGFloat(obj[name]?.doubleValue ?? fallback) }
+            return CATransform3D(
+                m11: CGFloat(m11), m12: m("m12", 0), m13: m("m13", 0), m14: m("m14", 0),
+                m21: m("m21", 0), m22: m("m22", 1), m23: m("m23", 0), m24: m("m24", 0),
+                m31: m("m31", 0), m32: m("m32", 0), m33: m("m33", 1), m34: m("m34", 0),
+                m41: m("m41", 0), m42: m("m42", 0), m43: m("m43", 0), m44: m("m44", 1)
+            )
+        }
+        return CATransform3DMakeAffineTransform(decodeTransform(json) ?? .identity)
+    }
+
+    // MARK: CoreGraphics-typed properties
+
+    /// The codec a property name implies, so `set(handle, "fillColor", "#f00")`
+    /// works without spelling the hint. An explicit hint always wins.
+    static func hint(forKey key: String) -> String? {
+        if key == "color" || key == "colors" || key.hasSuffix("Color") { return "color" }
+        switch key {
+        case "path", "shadowPath": return "path"
+        case "frame", "bounds", "contentsRect", "contentsCenter": return "rect"
+        case "position", "anchorPoint", "center": return "point"
+        case "size", "shadowOffset": return "size"
+        case "transform", "sublayerTransform": return "transform"
+        case "font": return "font"
+        case "layoutMargins", "directionalLayoutMargins", "edgeInsets": return "insets"
+        default: return nil
+        }
+    }
+
+    /// What a CG-typed key did to a layer.
+    enum LayerValueResult {
+        /// The layer holds the value: what `readLayerValue` answers now.
+        case applied(JSONValue)
+        /// Not a key of this kind: the caller carries on with KVC.
+        case notMine
+        /// The key names a property this layer's class does not have — a clear
+        /// refusal instead of a KVC exception nobody can read.
+        case unavailable(String)
+    }
+
+    /// Assign the layer properties whose type KVC cannot carry. `fillColor`,
+    /// `strokeColor`, `backgroundColor`, `borderColor` and `shadowColor` are
+    /// `CGColorRef`, `path` and `shadowPath` are `CGPathRef`, and `transform` is
+    /// a `CATransform3D`; the codec produces UIColor, CGPath and CGAffineTransform.
+    /// Handing a UIColor to `setFillColor:` raises nothing and paints nothing —
+    /// measured on device: 0 pixels through KVC, 2740 through the typed setter.
+    static func applyLayerValue(_ layer: CALayer, key: String, json: JSONValue, hint: String?) -> LayerValueResult {
+        let hint = hint ?? self.hint(forKey: key)
+        switch key {
+        case "colors":
+            guard hint == "color" else { return .notMine }
+            guard let gradient = layer as? CAGradientLayer else {
+                return .unavailable("colors is a CAGradientLayer property; this handle is \(NSStringFromClass(type(of: layer)))")
+            }
+            gradient.colors = (json.arrayValue ?? []).map { decodeColor($0)?.cgColor as Any }
+            return .applied(readLayerValue(layer, key: key))
+        case "path":
+            guard hint == "path" else { return .notMine }
+            guard let shape = layer as? CAShapeLayer else {
+                return .unavailable("path is a CAShapeLayer property; this handle is \(NSStringFromClass(type(of: layer)))")
+            }
+            shape.path = decodePath(json)
+            return .applied(readLayerValue(layer, key: key))
+        case "shadowPath":
+            guard hint == "path" else { return .notMine }
+            layer.shadowPath = decodePath(json)
+            return .applied(readLayerValue(layer, key: key))
+        case "transform", "sublayerTransform":
+            guard hint == "transform" || hint == "transform3d" else { return .notMine }
+            layer.setValue(NSValue(caTransform3D: decodeTransform3D(json)), forKey: key)
+            return .applied(readLayerValue(layer, key: key))
+        default:
+            break
+        }
+        guard hint == "color", key == "color" || key.hasSuffix("Color") else { return .notMine }
+        let color = decodeColor(json)
+        switch key {
+        case "backgroundColor": layer.backgroundColor = color?.cgColor
+        case "borderColor": layer.borderColor = color?.cgColor
+        case "shadowColor": layer.shadowColor = color?.cgColor
+        case "fillColor":
+            guard let shape = layer as? CAShapeLayer else {
+                return .unavailable("fillColor is a CAShapeLayer property; this handle is \(NSStringFromClass(type(of: layer)))")
+            }
+            shape.fillColor = color?.cgColor
+        case "strokeColor":
+            guard let shape = layer as? CAShapeLayer else {
+                return .unavailable("strokeColor is a CAShapeLayer property; this handle is \(NSStringFromClass(type(of: layer)))")
+            }
+            shape.strokeColor = color?.cgColor
+        case "foregroundColor":
+            guard let text = layer as? CATextLayer else {
+                return .unavailable("foregroundColor is a CATextLayer property; this handle is \(NSStringFromClass(type(of: layer)))")
+            }
+            text.foregroundColor = color?.cgColor
+        default:
+            // Another layer subclass with a CGColor property (CAEmitterCell, a
+            // custom layer): KVC with the reference itself, never the UIColor.
+            guard let color else { return .notMine }
+            layer.setValue(cfObject(color.cgColor), forKey: key)
+        }
+        return .applied(readLayerValue(layer, key: key))
+    }
+
+    /// Keep native values, rather than descriptive JSON (a path description
+    /// cannot reconstruct the path and a color description can lose its space).
+    static func layerUndo(_ layer: CALayer, key: String) -> ((NSObject) -> Void)? {
+        func snapshot<T: CALayer, Value>(_ object: T, _ property: ReferenceWritableKeyPath<T, Value>) -> (NSObject) -> Void {
+            let original = object[keyPath: property]
+            return { ($0 as? T)?[keyPath: property] = original }
+        }
+        switch key {
+        case "colors": return (layer as? CAGradientLayer).map { snapshot($0, \.colors) }
+        case "path": return (layer as? CAShapeLayer).map { snapshot($0, \.path) }
+        case "fillColor": return (layer as? CAShapeLayer).map { snapshot($0, \.fillColor) }
+        case "strokeColor": return (layer as? CAShapeLayer).map { snapshot($0, \.strokeColor) }
+        case "foregroundColor": return (layer as? CATextLayer).map { snapshot($0, \.foregroundColor) }
+        case "shadowPath": return snapshot(layer, \.shadowPath)
+        case "backgroundColor": return snapshot(layer, \.backgroundColor)
+        case "borderColor": return snapshot(layer, \.borderColor)
+        case "shadowColor": return snapshot(layer, \.shadowColor)
+        case "transform": return snapshot(layer, \.transform)
+        case "sublayerTransform": return snapshot(layer, \.sublayerTransform)
+        default: return nil
+        }
+    }
+
+    /// What a CG-typed property holds after `applyLayerValue`, so `set` can
+    /// answer with the value the layer really took.
+    static func readLayerValue(_ layer: CALayer, key: String) -> JSONValue {
+        switch key {
+        case "colors":
+            guard let gradient = layer as? CAGradientLayer else { return .null }
+            return .array(((gradient.colors as? [CGColor]) ?? []).map(encodeCGColor))
+        case "path":
+            return describePath((layer as? CAShapeLayer)?.path)
+        case "shadowPath":
+            return describePath(layer.shadowPath)
+        case "transform":
+            return encodeTransform3D(layer.transform)
+        case "sublayerTransform":
+            return encodeTransform3D(layer.sublayerTransform)
+        case "backgroundColor":
+            return encodeCGColor(layer.backgroundColor)
+        case "borderColor":
+            return encodeCGColor(layer.borderColor)
+        case "shadowColor":
+            return encodeCGColor(layer.shadowColor)
+        case "fillColor":
+            return encodeCGColor((layer as? CAShapeLayer)?.fillColor)
+        case "strokeColor":
+            return encodeCGColor((layer as? CAShapeLayer)?.strokeColor)
+        case "foregroundColor":
+            return encodeCGColor((layer as? CATextLayer)?.foregroundColor)
+        default:
+            return .null
+        }
+    }
+
+    /// A CF reference as an object pointer, which KVC passes to the setter
+    /// unchanged. CGColor is not an NSObject: handing it over as `Any` would
+    /// box it in a Swift value the setter cannot read.
+    static func cfObject(_ color: CGColor) -> NSObject {
+        unsafeBitCast(color, to: NSObject.self)
+    }
+
+    // MARK: Layer description
+
+    /// One layer, flat: geometry, the CG-typed paint properties and the
+    /// subclass extras. The executor adds handles and recurses into sublayers.
+    static func describeLayer(_ layer: CALayer) -> [String: JSONValue] {
+        var obj: [String: JSONValue] = [
+            "class": .string(NSStringFromClass(type(of: layer))),
+            "frame": encode(layer.frame),
+            "bounds": encode(layer.bounds),
+            "position": encode(layer.position),
+            "anchorPoint": encode(layer.anchorPoint),
+            "zPosition": .number(Double(layer.zPosition)),
+            "opacity": .number(Double(layer.opacity)),
+            "hidden": .bool(layer.isHidden),
+            "masksToBounds": .bool(layer.masksToBounds),
+            "cornerRadius": .number(Double(layer.cornerRadius)),
+            "borderWidth": .number(Double(layer.borderWidth)),
+            "backgroundColor": encodeCGColor(layer.backgroundColor),
+            "borderColor": encodeCGColor(layer.borderColor),
+            "shadowColor": encodeCGColor(layer.shadowColor),
+            "shadowOpacity": .number(Double(layer.shadowOpacity)),
+            "shadowRadius": .number(Double(layer.shadowRadius)),
+            "shadowOffset": encode(layer.shadowOffset),
+            "shadowPath": describePath(layer.shadowPath),
+            "sublayers": .number(Double(layer.sublayers?.count ?? 0)),
+            "superlayer": layer.superlayer.map { .string(NSStringFromClass(type(of: $0))) } ?? .null,
+        ]
+        if let shape = layer as? CAShapeLayer {
+            obj["fillColor"] = encodeCGColor(shape.fillColor)
+            obj["strokeColor"] = encodeCGColor(shape.strokeColor)
+            obj["path"] = describePath(shape.path)
+            obj["lineWidth"] = .number(Double(shape.lineWidth))
+            obj["strokeStart"] = .number(Double(shape.strokeStart))
+            obj["strokeEnd"] = .number(Double(shape.strokeEnd))
+            obj["miterLimit"] = .number(Double(shape.miterLimit))
+            obj["fillRule"] = .string(shape.fillRule.rawValue)
+            obj["lineCap"] = .string(shape.lineCap.rawValue)
+            obj["lineJoin"] = .string(shape.lineJoin.rawValue)
+        }
+        if let gradient = layer as? CAGradientLayer {
+            obj["colors"] = .array(((gradient.colors as? [CGColor]) ?? []).map(encodeCGColor))
+            obj["locations"] = .array((gradient.locations ?? []).map { .number($0.doubleValue) })
+            obj["startPoint"] = encode(gradient.startPoint)
+            obj["endPoint"] = encode(gradient.endPoint)
+            obj["type"] = .string(gradient.type.rawValue)
+        }
+        if let text = layer as? CATextLayer {
+            obj["string"] = encode(text.string)
+            obj["fontSize"] = .number(Double(text.fontSize))
+            obj["foregroundColor"] = encodeCGColor(text.foregroundColor)
+            obj["alignmentMode"] = .string(text.alignmentMode.rawValue)
+            obj["truncationMode"] = .string(text.truncationMode.rawValue)
+        }
+        if let emitter = layer as? CAEmitterLayer {
+            obj["emitterShape"] = .string(emitter.emitterShape.rawValue)
+            obj["emitterMode"] = .string(emitter.emitterMode.rawValue)
+            obj["birthRate"] = .number(Double(emitter.birthRate))
+        }
+        return obj
+    }
+
+    static func encodeCGColor(_ color: CGColor?) -> JSONValue {
+        guard let color else { return .null }
+        let encoded = encodeColor(UIColor(cgColor: color))
+        if encoded.objectValue != nil { return encoded }
+        guard let components = color.components else { return .null }
+        if components.count == 2 {
+            let white = Double(components[0])
+            return .object(["r": .number(white), "g": .number(white), "b": .number(white), "a": .number(Double(components[1]))])
+        }
+        guard components.count >= 4 else { return .null }
+        return .object([
+            "r": .number(Double(components[0])), "g": .number(Double(components[1])),
+            "b": .number(Double(components[2])), "a": .number(Double(components[3])),
+        ])
+    }
+
+    /// Whether a path is there at all, how many elements it holds and its box —
+    /// enough for a plugin to prove its geometry landed without a screenshot.
+    static func describePath(_ path: CGPath?) -> JSONValue {
+        guard let path else { return .object(["empty": .bool(true), "elements": .number(0)]) }
+        var elements = 0
+        path.applyWithBlock { _ in elements += 1 }
+        var description: [String: JSONValue] = [
+            "empty": .bool(path.isEmpty),
+            "elements": .number(Double(elements)),
+        ]
+        let bounds = path.boundingBox
+        if !bounds.isNull, [bounds.origin.x, bounds.origin.y, bounds.width, bounds.height].allSatisfy(\.isFinite) {
+            description["bounds"] = encode(bounds)
+        }
+        return .object(description)
+    }
+
+    static func encodeTransform3D(_ transform: CATransform3D) -> JSONValue {
+        .object([
+            "m11": .number(Double(transform.m11)), "m12": .number(Double(transform.m12)),
+            "m13": .number(Double(transform.m13)), "m14": .number(Double(transform.m14)),
+            "m21": .number(Double(transform.m21)), "m22": .number(Double(transform.m22)),
+            "m23": .number(Double(transform.m23)), "m24": .number(Double(transform.m24)),
+            "m31": .number(Double(transform.m31)), "m32": .number(Double(transform.m32)),
+            "m33": .number(Double(transform.m33)), "m34": .number(Double(transform.m34)),
+            "m41": .number(Double(transform.m41)), "m42": .number(Double(transform.m42)),
+            "m43": .number(Double(transform.m43)), "m44": .number(Double(transform.m44)),
+        ])
+    }
 }

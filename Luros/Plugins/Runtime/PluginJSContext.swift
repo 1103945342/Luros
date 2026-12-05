@@ -1328,6 +1328,7 @@ final class PluginJSContext: @unchecked Sendable {
                         return call('query', p);
                     },
                     tree: function(opts) { return call('tree', opts || {}); },
+                    layerTree: function(opts) { return call('layerTree', opts || {}); },
                     create: function(spec) { return call('create', spec || {}); },
                     set: function(handle, key, value, hint) {
                         return call('set', { handle: handle, key: String(key), value: value, hint: hint || null });
@@ -2112,7 +2113,8 @@ final class PluginJSContext: @unchecked Sendable {
 
     private static func anyToJSONValue(_ obj: Any) -> JSONValue {
         if obj is NSNull { return .null }
-        if let b = obj as? Bool { return .bool(b) }
+        // JavaScriptCore boxes nested JS numbers as NSNumber; Swift can also
+        // cast NSNumber(0/1) to Bool. Use the actual CF type, not a Swift cast.
         if let n = obj as? NSNumber {
             if CFGetTypeID(n) == CFBooleanGetTypeID() {
                 return .bool(n.boolValue)
