@@ -112,6 +112,30 @@ Colors accept semantic names (`label`, `systemGreen`, …), `#RRGGBB[AA]`, or
 `{r,g,b,a}`. Paths are command lists: `moveTo`, `lineTo`, `curveTo`/`cubicTo`,
 `quadTo`, `close`.
 
+## Decorative overlays
+
+Decoration must not take touches. Two safe shapes:
+
+- **Layers on the target's own layer** (preferred). A `CALayer` never intercepts
+  touches, and it follows the target's layout for free:
+  ```js
+  var found = await ctx.native.query({ className: 'ComposerView' }, { limit: 1 });
+  var composer = found.views[0];
+  var canvas = await ctx.native.create({ class: 'CALayer' });
+  await ctx.native.set(canvas.handle, 'frame', composer.bounds, 'rect');
+  await ctx.native.add(composer.handle, canvas.handle);   // attaches to composer.layer
+  ```
+- **A host view**, when the overlay needs its own `clipsToBounds`, mask or
+  transform. Create it **non-interactive**:
+  ```js
+  var host = await ctx.native.create({ class: 'UIView', interactive: false });
+  ```
+  `interactive` defaults to **true**, so a transparent host view laid over the
+  composer eats every tap on it: the field never takes focus and the keyboard
+  never comes up, while every op still answers ok. Passing `interactive: false`
+  at creation is the fix; `set(handle, 'userInteractionEnabled', false)` afterwards
+  works too (the KVC key is `userInteractionEnabled`, not `isUserInteractionEnabled`).
+
 ## Safety
 
 - Main-actor execution; ObjC exceptions caught by `PluginNativeExceptionGuard`.
@@ -138,6 +162,11 @@ Colors accept semantic names (`label`, `systemGreen`, …), `#RRGGBB[AA]`, or
   property fed a UIColor paints nothing and raises nothing — the executor
   assigns those through their real types, so a color that reads back `null`
   means the value never decoded (check the JSON and the hint).
+- **The composer stops taking taps, or the keyboard never comes up.** A host
+  `UIView` created without `interactive: false` is interactive by default and
+  covers the content beneath it. Recreate it with `interactive: false`, or set
+  `userInteractionEnabled` to false, or attach the decoration as a `CALayer`
+  instead — layers never intercept touches. See Decorative overlays above.
 - `create` rejects with "Object quota exceeded" once a plugin holds 256 live
   handles; the rejection lands in the plugin log. Rebuild loops must call
   `remove(oldRoot, true)` (or `release` each handle) before creating again.
