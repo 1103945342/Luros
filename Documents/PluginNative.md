@@ -19,8 +19,11 @@ restore on revoke.
 3. The user can revoke per-plugin in **Settings ▸ Plugins ▸ <plugin> ▸ Native
    Access**, or flip the global **Native Capability** switch in Settings ▸
    Plugins. Revoking, disabling, uninstalling, or turning the master switch off
-   removes tracked injections, hooks, constraints, and observers. It does not
-   currently roll back arbitrary `set` operations on pre-existing objects.
+   removes tracked injections, hooks, constraints, and observers and restores
+   tracked `set` properties on existing objects. For each object and property
+   key, the first successful writer keeps the original value until restored;
+   other plugins get a conflict for that key, even through a different handle.
+   This does not track side effects of `invoke` or unrelated UIKit properties.
 
 Without a grant every `ctx.native.*` op rejects; the declarative API keeps
 working.

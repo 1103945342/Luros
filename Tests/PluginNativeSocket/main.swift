@@ -9,16 +9,31 @@ final class PluginStore {
     var nativeMasterEnabled = true
     var granted = false
     var enabled = true
+    var otherGranted = false
+    var otherEnabled = true
+
+    struct Entry {
+        let enabled: Bool
+        let nativeGranted: Bool
+    }
 
     struct State {
         let nativeMasterOn: Bool
-        let enabled: Bool
-        let nativeGranted: Bool
-        func entry(for id: String) -> State? { id == "fixture.native" ? self : nil }
+        let entries: [String: Entry]
+        func entry(for id: String) -> Entry? { entries[id] }
     }
 
-    func readState() -> State { State(nativeMasterOn: nativeMasterEnabled, enabled: enabled, nativeGranted: granted) }
-    func nativeGranted(pluginID: String) -> Bool { pluginID == "fixture.native" && granted && enabled }
+    func readState() -> State {
+        State(nativeMasterOn: nativeMasterEnabled, entries: [
+            "fixture.native": Entry(enabled: enabled, nativeGranted: granted),
+            "fixture.other": Entry(enabled: otherEnabled, nativeGranted: otherGranted),
+        ])
+    }
+
+    func nativeGranted(pluginID: String) -> Bool {
+        let entry = readState().entry(for: pluginID)
+        return entry?.enabled == true && entry?.nativeGranted == true
+    }
 }
 
 @MainActor enum PluginNativeGrantPrompt {
@@ -96,6 +111,80 @@ final class NativeSocketFixtureControl: UIView {
         valueAtHook = nil
         hookView.recordFixtureValue(value as NSString)
         return "\(hookView.readFixtureValue() as String? ?? "<nil>")|\(valueAtHook ?? "<nil>")"
+    }
+
+    func verifyIsolation(over bridge: PluginNativeBridge) async throws {
+        let store = PluginStore.shared
+        let a = "fixture.native", b = "fixture.other"
+        let shape = CAShapeLayer()
+        let original = CGMutablePath()
+        original.move(to: CGPoint(x: 2, y: 3))
+        original.addQuadCurve(to: CGPoint(x: 7, y: 9), control: CGPoint(x: 5, y: 8))
+        shape.path = original
+        settings.layer.addSublayer(shape)
+        defer { shape.removeFromSuperlayer(); PluginNativeExecutor.shared.restoreAll() }
+        func call(_ plugin: String, _ op: String, _ fields: [String: JSONValue] = [:]) async throws -> JSONValue {
+            try await bridge.call(method: PluginNativeRPC.exec, params: .object([
+                "pluginID": .string(plugin), "op": .string(op), "params": .object(fields),
+            ]), timeout: 2)
+        }
+        func require(_ passed: Bool, _ label: String) throws {
+            if !passed { throw LurosError(.internal, "isolation assertion: \(label)") }
+        }
+        func rejects(_ reason: String, _ body: () async throws -> JSONValue) async throws {
+            do { _ = try await body() }
+            catch { try require(error.localizedDescription.contains(reason), error.localizedDescription); return }
+            try require(false, "missing refusal: \(reason)")
+        }
+        func view(_ plugin: String) async throws -> JSONValue {
+            try await call(plugin, "query", ["match": .object(["identifier": .string("fixture-settings")])])
+                .objectValue?["views"]?.arrayValue?.first?.objectValue?["handle"] ?? .null
+        }
+        func set(_ plugin: String, _ handle: JSONValue, _ key: String, _ value: JSONValue) async throws -> JSONValue {
+            try await call(plugin, "set", ["handle": handle, "key": .string(key), "value": value])
+        }
+        for first in [a, b] {
+            store.granted = true
+            store.otherGranted = true
+            store.otherEnabled = true
+            let handleA = try await view(a), handleB = try await view(b)
+            try require(handleA != .null && handleB != .null && handleA != handleB, "private query handles")
+            try await rejects("not live") { try await set(b, handleA, "alpha", .number(0.2)) }
+            try await rejects("not live") { try await call(b, "tree", ["handle": handleA]) }
+            let released = try await call(b, "release", ["handle": handleA])
+            try require(released.objectValue?["ok"] == .bool(false), "other plugin cannot release handle")
+            let layer = try await call(a, "layerTree", ["handle": handleA, "depth": .number(1)])
+            let shapeHandle = layer.objectValue?["layer"]?.objectValue?["children"]?.arrayValue?.first(where: {
+                $0.objectValue?["class"] == .string("CAShapeLayer")
+            })?.objectValue?["handle"] ?? .null
+            _ = try await set(a, shapeHandle, "path", .object(["commands": .array([])]))
+            _ = try await set(a, handleA, "alpha", .number(0.4))
+            _ = try await set(a, handleA, "alpha", .number(0.5))
+            try await rejects("already edited") { try await set(b, handleB, "alpha", .number(0.3)) }
+            _ = try await set(b, handleB, "hidden", .bool(true))
+            try require(settings.alpha == 0.5 && settings.isHidden && shape.path?.isEmpty == true, "both edits applied")
+            if first == a { store.granted = false } else { store.otherEnabled = false }
+            PluginNativeExecutor.shared.sweepRestores()
+            if first == a {
+                try require(settings.alpha == 1 && settings.isHidden && shape.path == original, "A revoke preserves B")
+                store.otherEnabled = false
+            } else {
+                try require(settings.alpha == 0.5 && !settings.isHidden && shape.path?.isEmpty == true, "B disable preserves A")
+                store.granted = false
+            }
+            PluginNativeExecutor.shared.sweepRestores()
+            try require(settings.alpha == 1 && !settings.isHidden && shape.path == original, "exact original restored")
+            store.granted = true
+            store.otherEnabled = true
+            try await rejects("not live") { try await set(a, handleA, "alpha", .number(0.2)) }
+            try await rejects("not live") { try await set(b, handleB, "hidden", .bool(true)) }
+        }
+        let handle = try await view(a)
+        _ = try await set(a, handle, "hidden", .bool(true))
+        store.nativeMasterEnabled = false
+        PluginNativeExecutor.shared.sweepRestores()
+        try require(!settings.isHidden, "master off rolls back existing views")
+        try await rejects("turned off") { try await view(a) }
     }
 
     func check(_ step: String) -> Bool {
@@ -248,7 +337,20 @@ func makeListener(_ path: String) -> Int32 {
         print("FAIL plugin native socket: \(fixture.outcome ?? "fixture timed out")")
         return 1
     }
-    print("PASS plugin native socket: JS promises, real Unix frames, main-actor view/layer state, event and fixture revocation")
+    fixture.outcome = nil
+    Task { @MainActor in
+        do { try await fixture.verifyIsolation(over: bridge); fixture.outcome = "PASS" }
+        catch { fixture.outcome = error.localizedDescription }
+    }
+    let isolationEnd = Date().addingTimeInterval(15)
+    while fixture.outcome == nil && Date() < isolationEnd {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    guard fixture.outcome == "PASS" else {
+        print("FAIL plugin native isolation: \(fixture.outcome ?? "fixture timed out")")
+        return 1
+    }
+    print("PASS plugin native socket: JS promises, real Unix frames, UIKit effects, events, and two-plugin rollback")
     return 0
 }
 

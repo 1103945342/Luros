@@ -20,10 +20,26 @@ final class PluginNativeExecutor {
     private var created: [Int64: NSObject] = [:]
     private var queried = NSMapTable<NSNumber, NSObject>.strongToWeakObjects()
     private var ownedByPlugin: [String: Set<Int64>] = [:]
+    private var handleOwners: [Int64: String] = [:]
+    private struct ResourceID: Hashable {
+        let pluginID: String
+        let id: String
+    }
+    private struct PropertyID: Hashable {
+        let object: ObjectIdentifier
+        let key: String
+    }
+    private struct PropertyEdit {
+        weak var target: NSObject?
+        let owner: String
+        let undo: (NSObject) -> Void
+    }
+    private var propertyEdits: [PropertyID: PropertyEdit] = [:]
+    private var propertyOrder: [PropertyID] = []
     private var injected: [(pluginID: String, view: UIView)] = []
     private var injectedLayers: [(pluginID: String, layer: CALayer)] = []
     private var constraints: [(pluginID: String, handle: Int64, constraint: NSLayoutConstraint)] = []
-    private var subscriptions: [String: Subscription] = [:]
+    private var subscriptions: [ResourceID: Subscription] = [:]
     private var opStamps: [String: [TimeInterval]] = [:]
 
     private let objectCap = 256
@@ -60,21 +76,21 @@ final class PluginNativeExecutor {
         }
         let obj = params.objectValue ?? [:]
         switch op {
-        case PluginNativeOp.query: return query(obj)
-        case PluginNativeOp.tree: return tree(obj)
-        case PluginNativeOp.layerTree: return try layerTree(obj)
+        case PluginNativeOp.query: return try query(pluginID: pluginID, obj)
+        case PluginNativeOp.tree: return try tree(pluginID: pluginID, obj)
+        case PluginNativeOp.layerTree: return try layerTree(pluginID: pluginID, obj)
         case PluginNativeOp.create: return try create(pluginID: pluginID, obj)
-        case PluginNativeOp.set: return try set(obj)
+        case PluginNativeOp.set: return try set(pluginID: pluginID, obj)
         case PluginNativeOp.add: return try add(pluginID: pluginID, obj)
         case PluginNativeOp.remove: return try remove(pluginID: pluginID, obj)
         case PluginNativeOp.constrain: return try constrain(pluginID: pluginID, obj)
-        case PluginNativeOp.animate: return try animate(obj)
+        case PluginNativeOp.animate: return try animate(pluginID: pluginID, obj)
         case PluginNativeOp.subscribe: return try subscribe(pluginID: pluginID, obj)
-        case PluginNativeOp.unsubscribe: return unsubscribe(obj)
+        case PluginNativeOp.unsubscribe: return unsubscribe(pluginID: pluginID, obj)
         case PluginNativeOp.invoke: return try invoke(pluginID: pluginID, obj)
         case PluginNativeOp.hook: return hook(pluginID: pluginID, obj)
         case PluginNativeOp.unhook: return unhook(pluginID: pluginID, obj)
-        case PluginNativeOp.release: return release(obj)
+        case PluginNativeOp.release: return release(pluginID: pluginID, obj)
         case PluginNativeOp.restore:
             restore(pluginID: pluginID)
             return .object(["ok": .bool(true)])
@@ -89,17 +105,17 @@ final class PluginNativeExecutor {
         PluginNativeSwizzle.shared.restore(pluginID: pluginID)
         for sub in subscriptions.values where sub.pluginID == pluginID { sub.remove() }
         subscriptions = subscriptions.filter { $0.value.pluginID != pluginID }
+        for entry in constraints where entry.pluginID == pluginID { entry.constraint.isActive = false }
+        constraints.removeAll { $0.pluginID == pluginID }
+        restoreProperties(pluginID: pluginID)
         for entry in injected where entry.pluginID == pluginID { entry.view.removeFromSuperview() }
         injected.removeAll { $0.pluginID == pluginID }
         for entry in injectedLayers where entry.pluginID == pluginID { entry.layer.removeFromSuperlayer() }
         injectedLayers.removeAll { $0.pluginID == pluginID }
-        for entry in constraints where entry.pluginID == pluginID { entry.constraint.isActive = false }
-        constraints.removeAll { $0.pluginID == pluginID }
-        if let handles = ownedByPlugin[pluginID] {
-            for handle in handles { created[handle] = nil }
-        }
+        for handle in handleOwners.keys.filter({ handleOwners[$0] == pluginID }) { forget(handle, pluginID: pluginID) }
         ownedByPlugin[pluginID] = nil
-        onLog?(pluginID, "info", "native: restored all injected views, layers, hooks and observers")
+        opStamps[pluginID] = nil
+        onLog?(pluginID, "info", "native: restored plugin UI changes")
     }
 
     @objc dynamic func restoreAll() {
@@ -112,8 +128,12 @@ final class PluginNativeExecutor {
         injectedLayers.removeAll()
         for entry in constraints { entry.constraint.isActive = false }
         constraints.removeAll()
+        restoreProperties()
         created.removeAll()
+        queried.removeAllObjects()
+        handleOwners.removeAll()
         ownedByPlugin.removeAll()
+        opStamps.removeAll()
     }
 
     /// Drop everything belonging to plugins that are no longer enabled and
@@ -125,7 +145,9 @@ final class PluginNativeExecutor {
             restoreAll()
             return
         }
-        var owned = Set(ownedByPlugin.keys)
+        var owned = Set(handleOwners.values)
+        owned.formUnion(propertyEdits.values.map(\.owner))
+        owned.formUnion(injectedLayers.map(\.pluginID))
         owned.formUnion(injected.map(\.pluginID))
         owned.formUnion(subscriptions.values.map(\.pluginID))
         owned.formUnion(PluginNativeSwizzle.shared.pluginIDs)
@@ -149,17 +171,52 @@ final class PluginNativeExecutor {
             created[handle] = object
             ownedByPlugin[pluginID, default: []].insert(handle)
         }
+        handleOwners[handle] = pluginID
         return handle
     }
 
-    private func resolve(_ handle: Int64) -> NSObject? {
-        if let object = created[handle] { return object }
-        return queried.object(forKey: NSNumber(value: handle))
+    private func resolve(_ handle: Int64, pluginID: String) -> NSObject? {
+        guard handleOwners[handle] == pluginID,
+              let object = created[handle] ?? queried.object(forKey: NSNumber(value: handle)),
+              canAddress(object, pluginID: pluginID) else { return nil }
+        return object
     }
 
-    private func handleJSON(_ obj: [String: JSONValue]) -> Int64? {
-        if let number = obj["handle"]?.doubleValue { return Int64(number) }
-        return nil
+    private func forget(_ handle: Int64, pluginID: String) {
+        guard handleOwners[handle] == pluginID else { return }
+        handleOwners[handle] = nil
+        created[handle] = nil
+        queried.removeObject(forKey: NSNumber(value: handle))
+        ownedByPlugin[pluginID]?.remove(handle)
+    }
+
+    private func numberHandle(_ value: JSONValue?) -> Int64? {
+        guard case let .number(number) = value else { return nil }
+        return Int64(exactly: number)
+    }
+
+    private func handleJSON(_ obj: [String: JSONValue]) -> Int64? { numberHandle(obj["handle"]) }
+
+    private func unavailableHandle(_ handle: Int64?) -> LurosError {
+        LurosError(.badRequest, "Handle \(handle.map(String.init) ?? "(invalid)") is not live or belongs to another plugin")
+    }
+
+    private func canAddress(_ object: NSObject, pluginID: String) -> Bool {
+        let layer = (object as? UIView)?.layer ?? (object as? CALayer)
+        var cursor = layer
+        while let current = cursor {
+            if injectedLayers.contains(where: { $0.layer === current && $0.pluginID != pluginID })
+                || injected.contains(where: { $0.view.layer === current && $0.pluginID != pluginID }) {
+                return false
+            }
+            cursor = current.superlayer
+        }
+        return true
+    }
+
+    private func isInjection(_ object: NSObject, pluginID: String) -> Bool {
+        injected.contains { $0.view === object && $0.pluginID == pluginID }
+            || injectedLayers.contains { $0.layer === object && $0.pluginID == pluginID }
     }
 
     private func rateAllow(_ pluginID: String) -> Bool {
@@ -174,9 +231,11 @@ final class PluginNativeExecutor {
 
     // MARK: Query
 
-    private func roots(_ obj: [String: JSONValue]) -> [UIView] {
-        if let handle = handleJSON(obj), let view = resolve(handle) as? UIView { return [view] }
-        return windows()
+    private func roots(pluginID: String, _ obj: [String: JSONValue]) throws -> [UIView] {
+        guard let input = obj["handle"], input != .null else { return windows() }
+        let handle = handleJSON(obj)
+        guard let handle, let view = resolve(handle, pluginID: pluginID) as? UIView else { throw unavailableHandle(handle) }
+        return [view]
     }
 
     private func matches(_ view: UIView, _ match: [String: JSONValue]) -> Bool {
@@ -218,24 +277,23 @@ final class PluginNativeExecutor {
         return nil
     }
 
-    private func query(_ obj: [String: JSONValue]) -> JSONValue {
+    private func query(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
         let match = obj["match"]?.objectValue ?? [:]
-        let limit = min(Int(obj["limit"]?.doubleValue ?? 200), 1000)
+        let limit = min(Int(exactly: obj["limit"]?.doubleValue ?? 200) ?? 200, 1000)
         var results: [JSONValue] = []
-        var stack = roots(obj)
-        while let view = stack.popLast() {
-            if matches(view, match) {
-                let handle = register(view, pluginID: obj["pluginID"]?.stringValue ?? "", weak: true)
+        var stack = try roots(pluginID: pluginID, obj)
+        while results.count < limit, let view = stack.popLast() {
+            if matches(view, match), canAddress(view, pluginID: pluginID) {
+                let handle = register(view, pluginID: pluginID, weak: true)
                 results.append(descriptor(view, handle: handle))
-                if results.count >= limit { break }
             }
             stack.append(contentsOf: view.subviews)
         }
         return .object(["views": .array(results)])
     }
 
-    private func tree(_ obj: [String: JSONValue]) -> JSONValue {
-        let maxDepth = Int(obj["depth"]?.doubleValue ?? 64)
+    private func tree(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
+        let maxDepth = Int(exactly: obj["depth"]?.doubleValue ?? 64) ?? 64
         let includeLayers = obj["layers"]?.boolValue == true
         func walk(_ view: UIView, _ depth: Int) -> JSONValue {
             var node = descriptor(view, handle: nil)
@@ -249,15 +307,15 @@ final class PluginNativeExecutor {
             node = .object(fields)
             return node
         }
-        return .object(["windows": .array(roots(obj).map { walk($0, 0) })])
+        return .object(["windows": .array(try roots(pluginID: pluginID, obj).map { walk($0, 0) })])
     }
 
     /// Read-only self-check: the layer a handle names (a view's own layer when
     /// the handle is a view) and its sublayers, with the paint properties as
     /// they really are. Without a handle it lists the windows' layers, so a
     /// plugin that lost its handle can still see what is on screen.
-    private func layerTree(_ obj: [String: JSONValue]) throws -> JSONValue {
-        let depth = max(0, min(Int(obj["depth"]?.doubleValue ?? 8), 64))
+    private func layerTree(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
+        let depth = max(0, min(Int(exactly: obj["depth"]?.doubleValue ?? 8) ?? 8, 64))
         var exception: NSString?
         var result: JSONValue = .null
         func describe(_ node: @escaping () -> JSONValue) throws -> JSONValue {
@@ -265,29 +323,28 @@ final class PluginNativeExecutor {
             if let exception { throw LurosError(.internal, String(exception)) }
             return result
         }
-        guard let handle = handleJSON(obj) else {
-            let windows = try describe {
+        if obj["handle"] == nil || obj["handle"] == .null {
+            return try describe {
                 .object(["layers": .array(self.windows().map {
-                    self.layerNode($0.layer, handle: nil, depth: 0, maxDepth: depth)
+                    self.layerNode($0.layer, pluginID: pluginID, handle: nil, depth: 0, maxDepth: depth)
                 })])
             }
-            return windows
         }
-        guard let object = resolve(handle) else {
-            throw LurosError(.badRequest, "Handle \(handle) is not live: it was released (remove(…, true) or release) or belongs to another plugin")
-        }
+        let handle = handleJSON(obj)
+        guard let handle, let object = resolve(handle, pluginID: pluginID) else { throw unavailableHandle(handle) }
         guard let layer = (object as? CALayer) ?? (object as? UIView)?.layer else {
             throw LurosError(.badRequest, "Handle \(handle) is neither a layer nor a view")
         }
-        return try describe { .object(["layer": self.layerNode(layer, handle: handle, depth: 0, maxDepth: depth)]) }
+        return try describe { .object(["layer": self.layerNode(layer, pluginID: pluginID, handle: handle, depth: 0, maxDepth: depth)]) }
     }
 
-    private func layerNode(_ layer: CALayer, handle: Int64?, depth: Int, maxDepth: Int) -> JSONValue {
+    private func layerNode(_ layer: CALayer, pluginID: String, handle: Int64?, depth: Int, maxDepth: Int) -> JSONValue {
         var fields = PluginNativeValues.describeLayer(layer)
         if let handle { fields["handle"] = .number(Double(handle)) }
         if depth < maxDepth, let children = layer.sublayers, !children.isEmpty {
-            fields["children"] = .array(children.map { child in
-                layerNode(child, handle: register(child, pluginID: "", weak: true), depth: depth + 1, maxDepth: maxDepth)
+            fields["children"] = .array(children.compactMap { child in
+                guard canAddress(child, pluginID: pluginID) else { return nil }
+                return layerNode(child, pluginID: pluginID, handle: register(child, pluginID: pluginID, weak: true), depth: depth + 1, maxDepth: maxDepth)
             })
         }
         return .object(fields)
@@ -336,11 +393,46 @@ final class PluginNativeExecutor {
         return .object(["handle": .number(Double(handle))])
     }
 
-    private func set(_ obj: [String: JSONValue]) throws -> JSONValue {
+    private func restoreProperties(pluginID: String? = nil, only objects: Set<ObjectIdentifier>? = nil) {
+        for id in propertyOrder.reversed() {
+            guard let edit = propertyEdits[id], pluginID == nil || edit.owner == pluginID,
+                  objects == nil || objects?.contains(id.object) == true else { continue }
+            propertyEdits[id] = nil
+            guard let target = edit.target else { continue }
+            var error: NSString?
+            PluginNativeExceptionGuard.catching({ edit.undo(target); return NSObject() }, error: &error)
+            if let error { onLog?(edit.owner, "warn", "native: could not restore \(id.key): \(error)") }
+        }
+        propertyOrder.removeAll { propertyEdits[$0] == nil }
+    }
+
+    private func propertySnapshot(pluginID: String, target: NSObject, key: String) throws -> (PropertyID, PropertyEdit)? {
+        let id = PropertyID(object: ObjectIdentifier(target), key: key)
+        if let edit = propertyEdits[id], edit.target != nil {
+            guard edit.owner == pluginID else { throw LurosError(.conflict, "Property \(key) is already edited by another plugin") }
+            return nil
+        }
+        if propertyEdits.removeValue(forKey: id) != nil { propertyOrder.removeAll { $0 == id } }
+        if let layer = target as? CALayer, let undo = PluginNativeValues.layerUndo(layer, key: key) {
+            return (id, PropertyEdit(target: target, owner: pluginID, undo: undo))
+        }
+        var error: NSString?
+        let value = PluginNativeExceptionGuard.catching({ target.value(forKey: key) }, error: &error)
+        if let error { throw LurosError(.badRequest, "Cannot snapshot \(key): \(error)") }
+        return (id, PropertyEdit(target: target, owner: pluginID) { $0.setValue(value, forKey: key) })
+    }
+
+    private func remember(_ snapshot: (PropertyID, PropertyEdit)?) {
+        guard let (id, edit) = snapshot else { return }
+        propertyEdits[id] = edit
+        propertyOrder.append(id)
+    }
+
+    private func set(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
         guard let handle = handleJSON(obj), var key = obj["key"]?.stringValue else {
             throw LurosError(.badRequest, "Missing handle or key")
         }
-        guard let object = resolve(handle) else {
+        guard let object = resolve(handle, pluginID: pluginID) else {
             throw LurosError(.badRequest, "Handle \(handle) is not live: it was released (remove(…, true) or release) or belongs to another plugin")
         }
         let json = obj["value"] ?? .null
@@ -352,6 +444,10 @@ final class PluginNativeExecutor {
             target = view.layer
             key = String(key.dropFirst("layer.".count))
         }
+        guard !key.isEmpty, !key.contains("."), !key.hasPrefix("_") else {
+            throw LurosError(.badRequest, "Expected a single native property key")
+        }
+        let snapshot = try propertySnapshot(pluginID: pluginID, target: target, key: key)
         // A layer's CG-typed properties are not object properties: KVC would
         // hand setFillColor: a UIColor and the layer would paint nothing,
         // without raising. Assign those through their real types, inside the
@@ -371,6 +467,7 @@ final class PluginNativeExecutor {
             if let exception { throw LurosError(.internal, String(exception)) }
             if let problem { throw LurosError(.badRequest, problem) }
             if let answer {
+                remember(snapshot)
                 return .object([
                     "ok": .bool(true), "applied": .string("layer"), "value": answer,
                 ])
@@ -383,14 +480,19 @@ final class PluginNativeExecutor {
             return NSObject()
         }, error: &error)
         if let error { throw LurosError(.internal, String(error)) }
+        remember(snapshot)
         return .object(["ok": .bool(true), "applied": .string("kvc")])
     }
 
     private func add(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
-        guard let parentHandle = handleJSON(obj), let parent = resolve(parentHandle),
-              let childHandle = obj["child"]?.doubleValue.map(Int64.init), let child = resolve(childHandle)
-        else { throw LurosError(.badRequest, "Missing parent or child") }
-        let index = obj["index"]?.doubleValue.map(Int.init)
+        guard let parentHandle = handleJSON(obj), let parent = resolve(parentHandle, pluginID: pluginID),
+              let childHandle = numberHandle(obj["child"]), let child = resolve(childHandle, pluginID: pluginID)
+        else { throw LurosError(.badRequest, "Missing or foreign parent or child handle") }
+        guard isInjection(child, pluginID: pluginID), canAddress(parent, pluginID: pluginID) else {
+            throw LurosError(.denied, "Only this plugin's injected views or layers may be moved")
+        }
+        let index = obj["index"]?.doubleValue.flatMap(Int.init(exactly:))
+        if let index, index < 0 || index > Int(UInt32.max) { throw LurosError(.badRequest, "Invalid child index") }
         let children: Int
         if let stack = parent as? UIStackView, let view = child as? UIView {
             if let index { stack.insertArrangedSubview(view, at: index) } else { stack.addArrangedSubview(view) }
@@ -428,8 +530,11 @@ final class PluginNativeExecutor {
     }
 
     private func remove(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
-        guard let handle = handleJSON(obj), let object = resolve(handle) else {
+        guard let handle = handleJSON(obj), let object = resolve(handle, pluginID: pluginID) else {
             throw LurosError(.badRequest, "Missing handle")
+        }
+        guard isInjection(object, pluginID: pluginID) else {
+            throw LurosError(.denied, "Only this plugin's injected views or layers may be removed")
         }
         if obj["release"]?.boolValue == true {
             let freed = releaseTree(pluginID: pluginID, handle: handle)
@@ -444,37 +549,27 @@ final class PluginNativeExecutor {
     /// plus observers attached to it, so repeated rebuilds cannot exhaust the
     /// per-plugin object quota.
     @objc dynamic func releaseTree(pluginID: String, handle: Int64) -> Int {
-        guard let root = resolve(handle) else { return 0 }
+        guard let root = resolve(handle, pluginID: pluginID), isInjection(root, pluginID: pluginID) else { return 0 }
         let ids = subtreeObjects(root)
-        // Drop the tracking entries while the objects are still alive, so a
-        // rebuild loop neither retains detached views nor grows these arrays.
-        injected.removeAll { ids.contains(ObjectIdentifier($0.view)) }
-        injectedLayers.removeAll { ids.contains(ObjectIdentifier($0.layer)) }
+        let handles = handleOwners.keys.filter { handle in
+            guard let object = resolve(handle, pluginID: pluginID) else { return false }
+            return ids.contains(ObjectIdentifier(object))
+        }
+        let freed = handles.filter { created[$0] != nil }.count
+        for (id, sub) in subscriptions where sub.pluginID == pluginID {
+            guard let handle = sub.handle, handles.contains(handle) else { continue }
+            sub.remove()
+            subscriptions[id] = nil
+        }
         constraints.removeAll { entry in
-            guard let object = resolve(entry.handle), ids.contains(ObjectIdentifier(object)) else { return false }
+            guard entry.pluginID == pluginID, handles.contains(entry.handle) else { return false }
             entry.constraint.isActive = false
             return true
         }
-        var freed = 0
-        for (entryHandle, object) in created where ids.contains(ObjectIdentifier(object)) {
-            guard ownedByPlugin[pluginID]?.contains(entryHandle) == true else { continue }
-            created[entryHandle] = nil
-            ownedByPlugin[pluginID]?.remove(entryHandle)
-            freed += 1
-        }
-        for key in queried.keyEnumerator().allObjects {
-            guard let number = key as? NSNumber, let object = queried.object(forKey: number) else { continue }
-            if ids.contains(ObjectIdentifier(object)) {
-                queried.removeObject(forKey: number)
-            }
-        }
-        for (subID, sub) in subscriptions {
-            guard let subHandle = sub.handle, let object = resolve(subHandle) else { continue }
-            if ids.contains(ObjectIdentifier(object)) {
-                sub.remove()
-                subscriptions[subID] = nil
-            }
-        }
+        restoreProperties(pluginID: pluginID, only: ids)
+        injected.removeAll { $0.pluginID == pluginID && ids.contains(ObjectIdentifier($0.view)) }
+        injectedLayers.removeAll { $0.pluginID == pluginID && ids.contains(ObjectIdentifier($0.layer)) }
+        for handle in handles { forget(handle, pluginID: pluginID) }
         if let view = root as? UIView { view.removeFromSuperview() }
         if let layer = root as? CALayer { layer.removeFromSuperlayer() }
         return freed
@@ -497,11 +592,17 @@ final class PluginNativeExecutor {
     }
 
     private func constrain(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
-        guard let handle = handleJSON(obj), let view = resolve(handle) as? UIView,
+        guard let handle = handleJSON(obj), let view = resolve(handle, pluginID: pluginID) as? UIView,
               let anchorName = obj["anchor"]?.stringValue
         else { throw LurosError(.badRequest, "Missing handle or anchor") }
-        let other = obj["toHandle"]?.doubleValue.map(Int64.init).flatMap { resolve($0) as? UIView }
-        let otherView = other ?? view.superview ?? view
+        let otherView: UIView
+        if let input = obj["toHandle"], input != .null {
+            let other = numberHandle(input)
+            guard let other, let target = resolve(other, pluginID: pluginID) as? UIView else { throw unavailableHandle(other) }
+            otherView = target
+        } else {
+            otherView = view.superview ?? view
+        }
         let otherAnchor = obj["toAnchor"]?.stringValue ?? anchorName
         let constant = obj["constant"]?.doubleValue ?? 0
         let constraint: NSLayoutConstraint
@@ -514,10 +615,12 @@ final class PluginNativeExecutor {
         } else {
             throw LurosError(.badRequest, "Unknown or mismatched anchor")
         }
+        let snapshot = try propertySnapshot(pluginID: pluginID, target: view, key: "translatesAutoresizingMaskIntoConstraints")
         constraint.priority = UILayoutPriority(Float(obj["priority"]?.doubleValue ?? 1000))
         constraint.isActive = obj["active"]?.boolValue ?? true
         constraints.append((pluginID, handle, constraint))
         view.translatesAutoresizingMaskIntoConstraints = false
+        remember(snapshot)
         return .object(["ok": .bool(true)])
     }
 
@@ -549,8 +652,8 @@ final class PluginNativeExecutor {
         }
     }
 
-    private func animate(_ obj: [String: JSONValue]) throws -> JSONValue {
-        guard let handle = handleJSON(obj), let object = resolve(handle) else {
+    private func animate(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
+        guard let handle = handleJSON(obj), let object = resolve(handle, pluginID: pluginID) else {
             throw LurosError(.badRequest, "Missing handle")
         }
         let layer = (object as? UIView)?.layer ?? (object as? CALayer)
@@ -598,12 +701,14 @@ final class PluginNativeExecutor {
     private func subscribe(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
         guard let event = obj["event"]?.stringValue else { throw LurosError(.badRequest, "Missing event") }
         let subID = obj["id"]?.stringValue ?? UUID().uuidString.lowercased()
+        let resource = ResourceID(pluginID: pluginID, id: subID)
+        guard subscriptions[resource] == nil else { throw LurosError(.conflict, "Subscription ID already in use") }
         let fire: (JSONValue) -> Void = { [weak self] payload in self?.onEvent?(pluginID, subID, payload) }
         let remove: () -> Void
         var targetHandle: Int64?
         switch event {
         case "tap", "pan":
-            guard let handle = handleJSON(obj), let view = resolve(handle) as? UIView else {
+            guard let handle = handleJSON(obj), let view = resolve(handle, pluginID: pluginID) as? UIView else {
                 throw LurosError(.badRequest, "Missing handle")
             }
             targetHandle = handle
@@ -628,7 +733,7 @@ final class PluginNativeExecutor {
                 view.removeGestureRecognizer(recognizer)
             }
         case "valueChanged":
-            guard let handle = handleJSON(obj), let control = resolve(handle) as? UIControl else {
+            guard let handle = handleJSON(obj), let control = resolve(handle, pluginID: pluginID) as? UIControl else {
                 throw LurosError(.badRequest, "Missing handle")
             }
             targetHandle = handle
@@ -638,7 +743,7 @@ final class PluginNativeExecutor {
             control.addAction(action, for: .valueChanged)
             remove = { control.removeAction(action, for: .valueChanged) }
         case "kvo":
-            guard let handle = handleJSON(obj), let object = resolve(handle), let keyPath = obj["keyPath"]?.stringValue else {
+            guard let handle = handleJSON(obj), let object = resolve(handle, pluginID: pluginID), let keyPath = obj["keyPath"]?.stringValue else {
                 throw LurosError(.badRequest, "Missing handle or keyPath")
             }
             targetHandle = handle
@@ -647,7 +752,7 @@ final class PluginNativeExecutor {
             }
             object.addObserver(observer, forKeyPath: keyPath, options: [.new, .old], context: nil)
             remove = { object.removeObserver(observer, forKeyPath: keyPath) }
-            subscriptions[subID] = Subscription(pluginID: pluginID, handle: targetHandle, remove: remove)
+            subscriptions[resource] = Subscription(pluginID: pluginID, handle: targetHandle, remove: remove)
             return .object(["id": .string(subID)])
         case "notification":
             guard let name = obj["name"]?.stringValue else { throw LurosError(.badRequest, "Missing name") }
@@ -663,16 +768,16 @@ final class PluginNativeExecutor {
         default:
             throw LurosError(.badRequest, "Unknown event \(event)")
         }
-        subscriptions[subID] = Subscription(pluginID: pluginID, handle: targetHandle, remove: remove)
+        subscriptions[resource] = Subscription(pluginID: pluginID, handle: targetHandle, remove: remove)
         return .object(["id": .string(subID)])
     }
 
-    private func unsubscribe(_ obj: [String: JSONValue]) -> JSONValue {
-        guard let subID = obj["id"]?.stringValue, let sub = subscriptions[subID] else {
+    private func unsubscribe(pluginID: String, _ obj: [String: JSONValue]) -> JSONValue {
+        guard let subID = obj["id"]?.stringValue,
+              let sub = subscriptions.removeValue(forKey: ResourceID(pluginID: pluginID, id: subID)) else {
             return .object(["ok": .bool(false)])
         }
         sub.remove()
-        subscriptions[subID] = nil
         return .object(["ok": .bool(true)])
     }
 
@@ -691,7 +796,7 @@ final class PluginNativeExecutor {
 
     private func invoke(pluginID: String, _ obj: [String: JSONValue]) throws -> JSONValue {
         let target: NSObject
-        if let handle = handleJSON(obj), let object = resolve(handle) {
+        if let handle = handleJSON(obj), let object = resolve(handle, pluginID: pluginID) {
             target = object
         } else if let className = obj["class"]?.stringValue, let cls = NSClassFromString(className) {
             target = unsafeBitCast(cls, to: NSObject.self)
@@ -751,15 +856,9 @@ final class PluginNativeExecutor {
         return .object(["ok": .bool(PluginNativeSwizzle.shared.unhook(pluginID: pluginID, hookID: hookID))])
     }
 
-    private func release(_ obj: [String: JSONValue]) -> JSONValue {
-        guard let handle = handleJSON(obj) else { return .object(["ok": .bool(false)]) }
-        created[handle] = nil
-        queried.removeObject(forKey: NSNumber(value: handle))
-        for (plugin, handles) in ownedByPlugin {
-            if handles.contains(handle) {
-                ownedByPlugin[plugin] = handles.subtracting([handle])
-            }
-        }
+    private func release(pluginID: String, _ obj: [String: JSONValue]) -> JSONValue {
+        guard let handle = handleJSON(obj), handleOwners[handle] == pluginID else { return .object(["ok": .bool(false)]) }
+        forget(handle, pluginID: pluginID)
         return .object(["ok": .bool(true)])
     }
 }

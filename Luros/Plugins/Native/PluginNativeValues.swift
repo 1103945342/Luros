@@ -363,6 +363,29 @@ enum PluginNativeValues {
         return .applied(readLayerValue(layer, key: key))
     }
 
+    /// Keep native values, rather than descriptive JSON (a path description
+    /// cannot reconstruct the path and a color description can lose its space).
+    static func layerUndo(_ layer: CALayer, key: String) -> ((NSObject) -> Void)? {
+        func snapshot<T: CALayer, Value>(_ object: T, _ property: ReferenceWritableKeyPath<T, Value>) -> (NSObject) -> Void {
+            let original = object[keyPath: property]
+            return { ($0 as? T)?[keyPath: property] = original }
+        }
+        switch key {
+        case "colors": return (layer as? CAGradientLayer).map { snapshot($0, \.colors) }
+        case "path": return (layer as? CAShapeLayer).map { snapshot($0, \.path) }
+        case "fillColor": return (layer as? CAShapeLayer).map { snapshot($0, \.fillColor) }
+        case "strokeColor": return (layer as? CAShapeLayer).map { snapshot($0, \.strokeColor) }
+        case "foregroundColor": return (layer as? CATextLayer).map { snapshot($0, \.foregroundColor) }
+        case "shadowPath": return snapshot(layer, \.shadowPath)
+        case "backgroundColor": return snapshot(layer, \.backgroundColor)
+        case "borderColor": return snapshot(layer, \.borderColor)
+        case "shadowColor": return snapshot(layer, \.shadowColor)
+        case "transform": return snapshot(layer, \.transform)
+        case "sublayerTransform": return snapshot(layer, \.sublayerTransform)
+        default: return nil
+        }
+    }
+
     /// What a CG-typed property holds after `applyLayerValue`, so `set` can
     /// answer with the value the layer really took.
     static func readLayerValue(_ layer: CALayer, key: String) -> JSONValue {
