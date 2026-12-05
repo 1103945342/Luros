@@ -737,11 +737,13 @@ final class PluginNativeExecutor {
                 throw LurosError(.badRequest, "Missing handle")
             }
             targetHandle = handle
-            let action = UIAction { control in
-                fire(.object(["value": PluginNativeValues.encode(control.perform(NSSelectorFromString("value"))?.takeUnretainedValue())]))
+            let proxy = ControlValueProxy { sender in
+                fire(.object(["value": Self.controlValue(sender)]))
             }
-            control.addAction(action, for: .valueChanged)
-            remove = { control.removeAction(action, for: .valueChanged) }
+            control.addTarget(proxy, action: #selector(ControlValueProxy.fire(_:)), for: .valueChanged)
+            remove = {
+                control.removeTarget(proxy, action: #selector(ControlValueProxy.fire(_:)), for: .valueChanged)
+            }
         case "kvo":
             guard let handle = handleJSON(obj), let object = resolve(handle, pluginID: pluginID), let keyPath = obj["keyPath"]?.stringValue else {
                 throw LurosError(.badRequest, "Missing handle or keyPath")
@@ -779,6 +781,23 @@ final class PluginNativeExecutor {
         }
         sub.remove()
         return .object(["ok": .bool(true)])
+    }
+
+    private static func controlValue(_ sender: UIControl) -> JSONValue {
+        switch sender {
+        case let slider as UISlider: return .number(Double(slider.value))
+        case let toggle as UISwitch: return .bool(toggle.isOn)
+        case let stepper as UIStepper: return .number(stepper.value)
+        case let segments as UISegmentedControl: return .number(Double(segments.selectedSegmentIndex))
+        case let pages as UIPageControl: return .number(Double(pages.currentPage))
+        case let picker as UIDatePicker: return .number(picker.date.timeIntervalSince1970)
+        case let field as UITextField: return field.text.map(JSONValue.string) ?? .null
+        default:
+            guard sender.responds(to: NSSelectorFromString("value")) else { return .null }
+            var exception: NSString?
+            let value = PluginNativeExceptionGuard.catching({ sender.value(forKey: "value") }, error: &exception)
+            return exception == nil ? PluginNativeValues.encode(value) : .null
+        }
     }
 
     static func stateName(_ state: UIGestureRecognizer.State) -> String {
@@ -869,6 +888,13 @@ private final class GestureProxy: NSObject {
     private let handler: (UIGestureRecognizer) -> Void
     init(handler: @escaping (UIGestureRecognizer) -> Void) { self.handler = handler }
     @objc func fire(_ gesture: UIGestureRecognizer) { handler(gesture) }
+}
+
+/// Target for UIControl events: receives the sender, not a UIAction object.
+private final class ControlValueProxy: NSObject {
+    private let handler: (UIControl) -> Void
+    init(handler: @escaping (UIControl) -> Void) { self.handler = handler }
+    @objc func fire(_ control: UIControl) { handler(control) }
 }
 
 /// KVO bridge that forwards changes to a closure.
