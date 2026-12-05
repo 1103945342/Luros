@@ -14,6 +14,7 @@ final class PluginNativeExecutor {
     /// (pluginID, subscriptionOrHookID, payload) → host → JS.
     var onEvent: ((String, String, JSONValue) -> Void)?
     var onLog: ((String, String, String) -> Void)?
+    var windows: () -> [UIWindow] = { UIApplication.shared.windows }
 
     private var nextHandle: Int64 = 1
     private var created: [Int64: NSObject] = [:]
@@ -175,7 +176,7 @@ final class PluginNativeExecutor {
 
     private func roots(_ obj: [String: JSONValue]) -> [UIView] {
         if let handle = handleJSON(obj), let view = resolve(handle) as? UIView { return [view] }
-        return UIApplication.shared.windows
+        return windows()
     }
 
     private func matches(_ view: UIView, _ match: [String: JSONValue]) -> Bool {
@@ -266,7 +267,7 @@ final class PluginNativeExecutor {
         }
         guard let handle = handleJSON(obj) else {
             let windows = try describe {
-                .object(["layers": .array(UIApplication.shared.windows.map {
+                .object(["layers": .array(self.windows().map {
                     self.layerNode($0.layer, handle: nil, depth: 0, maxDepth: depth)
                 })])
             }

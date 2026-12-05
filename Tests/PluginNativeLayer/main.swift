@@ -1,3 +1,4 @@
+import JavaScriptCore
 import UIKit
 
 /// The plugin native codec's CG-typed layer properties, measured in pixels.
@@ -78,6 +79,35 @@ private func filledShape() -> CAShapeLayer {
     set(layer, "fillColor", redJSON, "color")
     return layer
 }
+
+// MARK: JS bridge regression
+
+let js = JSContext()!
+let input = PluginJSContext.jsValueToJSONValue(js.evaluateScript("""
+    ({handle: 1, flags: [true, false], path: {commands: [
+        {op: 'moveTo', args: [0, 1]}, {op: 'lineTo', args: [10, 10]}
+    ]}})
+    """)).objectValue!
+precondition(input["handle"] == .number(1), "numeric handle 1 must cross JS as a number")
+precondition(input["flags"] == .array([.bool(true), .bool(false)]), "real booleans stay booleans")
+let commands = input["path"]?.objectValue?["commands"]?.arrayValue
+precondition(commands?.first?.objectValue?["args"] == .array([.number(0), .number(1)]))
+let fromJS = PluginNativeValues.describePath(PluginNativeValues.decodePath(input["path"]!)).objectValue!
+precondition(fromJS["elements"] == .number(2) && fromJS["bounds"]?.objectValue?["x"] == .number(0))
+
+let nonNilEmpty = PluginNativeValues.decodePath(.object(["commands": .array([])]))!
+precondition(nonNilEmpty.boundingBox.isNull)
+let encodedEmpty = try JSONEncoder().encode(PluginNativeValues.describePath(nonNilEmpty))
+let decodedEmpty = try JSONDecoder().decode(JSONValue.self, from: encodedEmpty).objectValue!
+precondition(decodedEmpty["empty"] == .bool(true) && decodedEmpty["elements"] == .number(0))
+precondition(decodedEmpty["bounds"] == nil, "an empty path has no finite bounds")
+let invalidReply = PluginRPCResponse(id: "request-1", result: .object(["nested": .number(.infinity)]))
+let fallbackReply = try JSONDecoder().decode(PluginRPCResponse.self, from: invalidReply.encodedReply())
+precondition(fallbackReply.id == invalidReply.id && fallbackReply.result == nil)
+precondition(fallbackReply.error == "Unable to encode plugin RPC result")
+let validReply = PluginRPCResponse(id: "request-2", result: .object(decodedEmpty))
+let roundTrip = try JSONDecoder().decode(PluginRPCResponse.self, from: validReply.encodedReply())
+precondition(roundTrip.id == validReply.id && roundTrip.result == validReply.result && roundTrip.error == nil)
 
 // MARK: Hint inference
 

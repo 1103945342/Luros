@@ -485,11 +485,15 @@ enum PluginNativeValues {
         guard let path else { return .object(["empty": .bool(true), "elements": .number(0)]) }
         var elements = 0
         path.applyWithBlock { _ in elements += 1 }
-        return .object([
+        var description: [String: JSONValue] = [
             "empty": .bool(path.isEmpty),
             "elements": .number(Double(elements)),
-            "bounds": encode(path.boundingBox),
-        ])
+        ]
+        let bounds = path.boundingBox
+        if !bounds.isNull, [bounds.origin.x, bounds.origin.y, bounds.width, bounds.height].allSatisfy(\.isFinite) {
+            description["bounds"] = encode(bounds)
+        }
+        return .object(description)
     }
 
     static func encodeTransform3D(_ transform: CATransform3D) -> JSONValue {

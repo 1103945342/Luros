@@ -19,7 +19,8 @@ restore on revoke.
 3. The user can revoke per-plugin in **Settings ▸ Plugins ▸ <plugin> ▸ Native
    Access**, or flip the global **Native Capability** switch in Settings ▸
    Plugins. Revoking, disabling, uninstalling, or turning the master switch off
-   restores everything the plugin injected, hooked, constrained or observed.
+   removes tracked injections, hooks, constraints, and observers. It does not
+   currently roll back arbitrary `set` operations on pre-existing objects.
 
 Without a grant every `ctx.native.*` op rejects; the declarative API keeps
 working.
@@ -107,8 +108,10 @@ are rate-limited (60 ops/s/plugin) and object-capped (256 live handles/plugin).
   view's layer handle to subscribe to).
 - `hook({ class, selector, mode, signature, id }, handler)` → hook id.
   `mode`: `before`, `after`, `replace`; `signature`: `v`, `o`, `vo`.
-  One active hook per (class, selector). `replace` suppresses the original and
-  fires the event (JS cannot return a value synchronously).
+  The class must declare the Objective-C instance method itself and its runtime
+  signature must match. A subclass cannot hook an inherited method through the
+  subclass name. One active hook per (class, selector). `replace` suppresses the
+  original and fires the event (JS cannot return a value synchronously).
 - `unhook(id)`, `restore()`.
 
 View descriptors carry `handle`, `class`, `frame`, `bounds`, `center`, `alpha`,
@@ -191,10 +194,36 @@ Decoration must not take touches. Two safe shapes:
   above 60 ops/s/plugin; batch work and debounce layout-driven rebuilds.
 - "Plugin has not been granted the native capability" / "Native capability is
   turned off": call `requestGrant()` and check Settings ▸ Plugins.
-- `Scripts/test-plugin-native-layer.py` (device only, needs the Luros toolchain
-  environment and ldid) compiles the real codec and counts the pixels each
-  assignment paints offscreen — the regression check for the invisible-layer
-  bug. It is not part of `make check`, whose harnesses build for macOS.
+
+## Verification
+
+On a device with the Luros toolchain environment and `ldid`, run:
+
+```sh
+python3 Scripts/test-plugin-native-layer.py
+python3 Scripts/test-plugin-native-socket.py
+```
+
+The first compiles the production codec and JS value conversion. It counts
+pixels offscreen, checks that JS numbers `0`/`1` stay numbers, and that an
+empty path has no `bounds` field. It also checks that an unencodable RPC result
+becomes an error with the same request ID.
+
+The second compiles the production JS native bindings, frame codec, host
+bridge, app socket client, and main-actor executor into an isolated device
+executable. A real, private Unix socket carries requests and events. Its
+listener, grant store and UIKit window are fixtures; it does not start the
+full plugin host or the installed app. It checks composer hit-testing,
+settings view/constraint removal, and the order, arguments and rollback of
+`vo` hooks. The device SDK lacks the `UIAction` Swift overlay link stub, so the
+fixture excludes the `valueChanged` branch and verifies notification delivery
+and removal instead. Neither script installs a package or opens an app.
+
+The release gate still needs the full Luros app and host on Xcode, with a
+private socket and test store. Run `make check` there as well. In that harness,
+exercise production registration, disable, grant revocation and master-off;
+check restoration of properties on pre-existing objects and conflicts between
+two plugins. The device subset does not establish those guarantees.
 
 ## Example
 
