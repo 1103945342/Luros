@@ -917,7 +917,7 @@ final class PluginNativeExecutor {
     ) async {
         guard depth < 8 else { return }
         for element in elements {
-            if let action = element as? UIAction {
+            if let action = element as? UIKit.UIAction {
                 var item: [String: JSONValue] = [
                     "title": .string(action.title),
                     "identifier": .string(action.identifier.rawValue),
