@@ -140,6 +140,28 @@ public final class BuildWorker: @unchecked Sendable {
                         ),
                     ],
                 ),
+                DevelopmentExtension(
+                    id: AndroidTemplateID.extensionID,
+                    version: "1",
+                    kind: .app,
+                    displayName: "Android (Gradle + Kotlin)",
+                    templates: AndroidTemplateID.allCases.map { template in
+                        TemplateSummary(
+                            id: template.rawValue,
+                            displayName: template.displayName,
+                            summary: template.summary,
+                            byteCount: nil,
+                            parameters: [
+                                TemplateParameter(
+                                    name: "applicationId",
+                                    kind: "string",
+                                    summary: "Android application ID (for example, com.example.myapp).",
+                                    defaultValue: .string("com.example.myapp"),
+                                ),
+                            ],
+                        )
+                    },
+                ),
             ] + catalog.extensions.map { found in
                 guard let manifest = found.manifest else {
                     return DevelopmentExtension(
@@ -212,6 +234,16 @@ public final class BuildWorker: @unchecked Sendable {
         if request.templateID == Self.emptyWorkspaceTemplateID {
             return try store.createEmpty(name: request.name, automaticallyName: request.automaticallyName == true)
         }
+        if let androidTemplate = AndroidTemplateID(rawValue: request.templateID) {
+            let appID = request.values["applicationId"]?.stringValue
+                ?? "com.luros.\(request.name.lowercased().filter { $0.isLetter || $0.isNumber })"
+            return try store.createAndroid(
+                name: request.name,
+                template: androidTemplate,
+                applicationId: appID,
+                automaticallyName: request.automaticallyName == true,
+            )
+        }
         let values = request.values.mapValues(JSONDocument.init)
         let created = try store.create(
             templateID: request.templateID,
@@ -235,6 +267,11 @@ public final class BuildWorker: @unchecked Sendable {
     /// registered is `notFound`. A project file that does not read has no
     /// binding to switch: its check answers, field by field, with none.
     public func projectCheck(_ request: ProjectCheckRequest) throws -> ProjectCheckResponse {
+        if let (name, root) = try? store.root(of: request.projectID),
+           let android = AndroidProject.resolve(projectID: request.projectID, name: name, root: root)
+        {
+            return androidCheck(android)
+        }
         if let (_, root) = try? store.root(of: request.projectID), let manifest = Workspace.manifest(at: root) {
             return Self.workspaceCheck(manifest, root: root)
         }
@@ -297,6 +334,12 @@ public final class BuildWorker: @unchecked Sendable {
             // heard; this run writes its own.
             try? FileManager.default.removeItem(at: ArtifactStore(store: store).url(of: taskID.rawValue))
         }
+        if let (name, root) = try? store.root(of: request.projectID),
+           let android = AndroidProject.resolve(projectID: request.projectID, name: name, root: root)
+        {
+            try androidBuildStart(request, project: android, taskID: taskID, emit: emit)
+            return
+        }
         if let (_, root) = try? store.root(of: request.projectID), let manifest = Workspace.manifest(at: root) {
             try externalBuildStart(request, manifest: manifest, root: root, taskID: taskID, emit: emit)
             return
@@ -320,6 +363,65 @@ public final class BuildWorker: @unchecked Sendable {
         let store = store
         run(taskID, emit: emit) { reporter, cancellation in
             try BuildService.build(inputs: inputs, store: store, reporter: reporter, cancellation: cancellation).record
+        }
+    }
+
+    /// Checks that an Android Gradle project has the required on-device
+    /// Android runtime (and CMake/NDK when `ndkEnabled` is true).
+    private func androidCheck(_ project: ResolvedAndroidProject) -> ProjectCheckResponse {
+        var diagnostics: [ProjectDiagnostic] = []
+        do {
+            let runtime = try AndroidGradleBuild.resolveRuntime(dataFolder: dataFolder, installRoot: installRoot)
+            if project.config.ndkEnabled {
+                let cmakeBin = runtime.sdkRoot.appendingPathComponent("cmake/3.22.1/bin/cmake")
+                let ndkDir = runtime.sdkRoot.appendingPathComponent("ndk/27.3.13750724")
+                if !FileManager.default.fileExists(atPath: cmakeBin.path)
+                    || !FileManager.default.fileExists(atPath: ndkDir.path)
+                {
+                    diagnostics.append(ProjectDiagnostic(
+                        code: "android.ndk.missing",
+                        severity: .error,
+                        message: "Android NDK r27d and CMake 3.22.1 are required for this project. Install the NDK component in Settings ▸ Environment ▸ Android.",
+                        field: "/android/ndkEnabled",
+                    ))
+                }
+            }
+        } catch {
+            diagnostics.append(ProjectDiagnostic(
+                code: "android.runtime.missing",
+                severity: .error,
+                message: (error as? CustomStringConvertible)?.description ?? "\(error)",
+                field: "/android",
+            ))
+        }
+        return ProjectCheckResponse(
+            passed: diagnostics.allSatisfy { $0.severity != .error },
+            diagnostics: diagnostics,
+            buildSystem: .external,
+        )
+    }
+
+    private func androidBuildStart(
+        _ request: BuildStartRequest,
+        project: ResolvedAndroidProject,
+        taskID: TaskID,
+        emit: @escaping Emit,
+    ) throws {
+        let inputs = AndroidGradleBuild.Inputs(
+            buildID: taskID.rawValue,
+            project: project,
+            configuration: request.configuration == .debug ? .debug : .release,
+            bootstrap: request.bootstrap.flatMap { Bootstrap(rawValue: $0.rawValue) }
+                ?? BootstrapResolution.bootstrap(installRoot: installRoot, home: home),
+            workDirectory: store.buildsDirectory
+                .appendingPathComponent(request.projectID, isDirectory: true)
+                .appendingPathComponent(taskID.rawValue, isDirectory: true),
+            installRoot: installRoot,
+            home: home,
+        )
+        let store = store
+        run(taskID, emit: emit) { reporter, cancellation in
+            try AndroidGradleBuild.run(inputs: inputs, store: store, reporter: reporter, cancellation: cancellation)
         }
     }
 

@@ -128,15 +128,30 @@ final class DistributionBuildController: TableController {
     /// `anchor`, the item whose menu they were chosen from.
     @objc private dynamic func distributionActions(anchor: UIBarButtonItem) -> [UIMenuElement] {
         let attributes: UIMenuElement.Attributes = isPreparingPackage ? .disabled : []
+        let shareTitle: String = if artifact?.isIPA == true {
+            String(localized: "Share .ipa")
+        } else if artifact?.isAPK == true {
+            String(localized: "Share .apk")
+        } else {
+            String(localized: "Share Package")
+        }
         let share = UIAction(
-            title: artifact?.isIPA == true
-                ? String(localized: "Share .ipa")
-                : String(localized: "Share Package"),
+            title: shareTitle,
             image: UIImage(systemName: "square.and.arrow.up"),
             attributes: attributes,
         ) { [weak self, weak anchor] _ in
             guard let anchor else { return }
             self?.sharePackage(from: anchor)
+        }
+        if artifact?.isAPK == true {
+            let wirelessInstall = UIAction(
+                title: String(localized: "Install via Wireless ADB"),
+                image: UIImage(systemName: "wifi"),
+                attributes: attributes,
+            ) { [weak self] _ in
+                self?.installAPKViaADB()
+            }
+            return [share, wirelessInstall]
         }
         guard artifact?.isIPA != true else { return [share] }
         return [
@@ -329,9 +344,13 @@ final class DistributionBuildController: TableController {
                 try Task.checkCancellation()
                 artifact = try await build(projectID: id)
                 finishedState = .succeeded
-                outcome = artifact?.isIPA == true
-                    ? String(localized: "The .ipa is ready to share and sign for a device.")
-                    : String(localized: "The package is ready to export.")
+                outcome = if artifact?.isIPA == true {
+                    String(localized: "The .ipa is ready to share and sign for a device.")
+                } else if artifact?.isAPK == true {
+                    String(localized: "The .apk is ready to share or install via Wireless ADB.")
+                } else {
+                    String(localized: "The package is ready to export.")
+                }
                 StarPrompt.buildsCompleted(1, from: self)
             } catch is CancellationError {
                 finishedState = .cancelled
@@ -349,6 +368,35 @@ final class DistributionBuildController: TableController {
         }
         updateNavigation()
         updateRows()
+    }
+
+    private func installAPKViaADB() {
+        guard let artifact else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await LurosService.app.androidInstallAPK(artifactID: artifact.artifactID)
+                await MainActor.run {
+                    let alert = UIAlertController(
+                        title: String(localized: "Installed on Android"),
+                        message: "\(result.serial)\n\(result.output)",
+                        preferredStyle: .alert,
+                    )
+                    alert.addAction(UIAlertAction(title: String(localized: "Close"), style: .default))
+                    self.present(alert, animated: true)
+                }
+            } catch {
+                await MainActor.run {
+                    let alert = UIAlertController(
+                        title: String(localized: "Wireless ADB Install Failed"),
+                        message: error.readableMessage,
+                        preferredStyle: .alert,
+                    )
+                    alert.addAction(UIAlertAction(title: String(localized: "Close"), style: .default))
+                    self.present(alert, animated: true)
+                }
+            }
+        }
     }
 
     private func build(projectID: String) async throws -> BuildArtifact {
