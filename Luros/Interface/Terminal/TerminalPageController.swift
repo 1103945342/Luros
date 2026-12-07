@@ -39,6 +39,8 @@ final class TerminalPageController: UIViewController {
     private var initialAttachTask: Task<Void, Never>?
     private var keyboardDebounceTask: Task<Void, Never>?
     private var keyboardShrinkTask: Task<Void, Never>?
+    private var resizeSnapshotTask: Task<Void, Never>?
+    private var resizeSnapshot: UIView?
     private var keyboardExtraBottomInset: CGFloat = 0
     private var focusRequested = false
     private var isShownOnce = false
@@ -514,6 +516,7 @@ final class TerminalPageController: UIViewController {
     private func unmountSurfaceView() {
         initialAttachTask?.cancel()
         initialAttachTask = nil
+        clearResizeSnapshot()
         surfaceCancellables.removeAll()
         terminalView?.removeFromSuperview()
         terminalView = nil
@@ -833,6 +836,21 @@ final class TerminalPageController: UIViewController {
 
     private func applyKeyboardBottomInset(_ inset: CGFloat) {
         guard abs(inset - keyboardExtraBottomInset) >= 0.5 else { return }
+        // Freeze the current GPU-composited terminal image over `terminalView`
+        // while Ghostty's Metal layer rebuilds its swapchain for the new size.
+        if resizeSnapshot == nil,
+           let tv = terminalView,
+           tv.window != nil,
+           tv.bounds.width > 0,
+           tv.bounds.height > 0,
+           let snap = tv.snapshotView(afterScreenUpdates: false)
+        {
+            snap.isUserInteractionEnabled = false
+            snap.frame = tv.frame
+            terminalHolder.addSubview(snap)
+            resizeSnapshot = snap
+        }
+
         keyboardExtraBottomInset = inset
         UIView.performWithoutAnimation {
             CATransaction.begin()
@@ -841,5 +859,19 @@ final class TerminalPageController: UIViewController {
             view.layoutIfNeeded()
             CATransaction.commit()
         }
+
+        resizeSnapshotTask?.cancel()
+        resizeSnapshotTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            guard !Task.isCancelled else { return }
+            self?.clearResizeSnapshot()
+        }
+    }
+
+    private func clearResizeSnapshot() {
+        resizeSnapshotTask?.cancel()
+        resizeSnapshotTask = nil
+        resizeSnapshot?.removeFromSuperview()
+        resizeSnapshot = nil
     }
 }
