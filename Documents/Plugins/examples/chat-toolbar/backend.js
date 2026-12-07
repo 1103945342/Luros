@@ -166,14 +166,35 @@ async function findNativeMoreHandle(chat) {
         handle: chat.navigationItemHandle,
         selector: 'rightBarButtonItems'
     });
-    if (res && Array.isArray(res.handles) && res.handles.length > 0) {
-        return res.handles[0];
+    var handles = (res && Array.isArray(res.handles)) ? res.handles : [];
+    for (var i = 0; i < handles.length; i++) {
+        var menuCheck = await ctx.native.invoke({
+            handle: handles[i],
+            selector: 'menu'
+        });
+        if (menuCheck && menuCheck.handle) {
+            return handles[i];
+        }
     }
     var single = await ctx.native.invoke({
         handle: chat.navigationItemHandle,
         selector: 'rightBarButtonItem'
     });
     return (single && single.handle) || null;
+}
+
+async function syncNativeMoreVisibility(hidden) {
+    if (!state.granted) return;
+    try {
+        var chat = await findController('ChatController');
+        var moreHandle = await findNativeMoreHandle(chat);
+        if (!moreHandle) return;
+        await ctx.native.invoke({
+            handle: moreHandle,
+            selector: 'setHidden:',
+            args: [Boolean(hidden)]
+        });
+    } catch (e) {}
 }
 
 async function dismissOverflowMenu() {
@@ -223,7 +244,7 @@ async function showOverflowMenu(overflowItems) {
     await ctx.native.set(card.handle, 'layer.masksToBounds', false);
     await ctx.native.set(card.handle, 'layer.shadowOpacity', 0.2);
     await ctx.native.set(card.handle, 'layer.shadowRadius', 16);
-    await ctx.native.set(card.handle, 'layer.shadowOffset', { x: 0, y: 6 }, 'size');
+    await ctx.native.set(card.handle, 'layer.shadowOffset', { w: 0, h: 6 }, 'size');
     await ctx.native.add(backdrop.handle, card.handle);
 
     for (var i = 0; i < overflowItems.length; i++) {
@@ -313,6 +334,7 @@ function applyToolbar() {
         });
         state.registeredNavIDs.push(navID);
     }
+    syncNativeMoreVisibility(cfg.hideNativeMore);
 }
 
 async function ensureGrant() {
@@ -346,11 +368,15 @@ async function executeItem(item) {
             throw new Error('未找到聊天导航控制器');
         }
         var vc = await ctx.native.create({ class: clsName });
-        await ctx.native.invoke({
-            handle: chat.navigationControllerHandle,
-            selector: 'pushViewController:animated:',
-            args: [{ $handle: vc.handle }, true]
-        });
+        try {
+            await ctx.native.invoke({
+                handle: chat.navigationControllerHandle,
+                selector: 'pushViewController:animated:',
+                args: [{ $handle: vc.handle }, true]
+            });
+        } finally {
+            try { await ctx.native.release(vc.handle); } catch (e) {}
+        }
         return;
     }
 
@@ -430,11 +456,15 @@ async function executeItem(item) {
                 throw new Error('未找到导航控制器');
             }
             var page = await ctx.native.create({ class: targetClass });
-            await ctx.native.invoke({
-                handle: hostChat.navigationControllerHandle,
-                selector: 'pushViewController:animated:',
-                args: [{ $handle: page.handle }, true]
-            });
+            try {
+                await ctx.native.invoke({
+                    handle: hostChat.navigationControllerHandle,
+                    selector: 'pushViewController:animated:',
+                    args: [{ $handle: page.handle }, true]
+                });
+            } finally {
+                try { await ctx.native.release(page.handle); } catch (e) {}
+            }
             return;
         }
         var matchedVC = await findController(targetClass);
@@ -496,7 +526,9 @@ module.exports = {
         });
 
         applyToolbar();
-        ensureGrant().catch(function(err) {
+        ensureGrant().then(function(ok) {
+            if (ok) syncNativeMoreVisibility(loadConfig().hideNativeMore);
+        }).catch(function(err) {
             ctx.log.warn('chat-toolbar grant request: ' + String(err));
         });
     },
@@ -507,6 +539,7 @@ module.exports = {
             for (var i = 0; i < oldIDs.length; i++) {
                 try { ctx.ui.navbar.removeItem(oldIDs[i]); } catch (e) {}
             }
+            syncNativeMoreVisibility(false).catch(function() {});
             dismissOverflowMenu().catch(function() {});
         }
     }
