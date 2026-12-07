@@ -33,6 +33,7 @@ final class PluginJSContext: @unchecked Sendable {
     private let vm: JSVirtualMachine
     private var context: JSContext?
     private var disposed = false
+    private var isActivating = false
 
     private var tools: [String: RegisteredTool] = [:]
     private var hooks: [PluginHookEvent: [JSValue]] = [:]
@@ -170,6 +171,8 @@ final class PluginJSContext: @unchecked Sendable {
                     }
                 })();
                 """
+                isActivating = true
+                defer { isActivating = false }
                 ctx.evaluateScript(bootstrap, withSourceURL: URL(fileURLWithPath: mainReal))
             }
 
@@ -407,6 +410,7 @@ final class PluginJSContext: @unchecked Sendable {
     }
 
     private func notifyUISlotsChangedAsync() {
+        guard !isActivating else { return }
         let cb = onUISlotsChanged
         DispatchQueue.global(qos: .userInitiated).async { cb() }
     }
