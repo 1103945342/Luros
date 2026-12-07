@@ -520,6 +520,12 @@ public struct ApprovalPolicy: Sendable, Hashable {
         case .fileWrite, .fileEdit, .fileCreate, .memorySave, .memoryDelete, .todoWrite, .conversationPlan:
             return .allow(.notRequired)
 
+        // These update the project's collaboration record and execution
+        // state. The host checks team roles and reader continuation; each
+        // member's tools still follow their own approval policy.
+        case .teamUpdate, .teamMessage, .teamControl:
+            return .allow(.notRequired)
+
         // A banner from Luros to the user, never a preset to edit away:
         // it reads, writes and runs nothing, and it shows only while Luros
         // is not in front, plain, bounded and a few per turn
@@ -759,7 +765,7 @@ public struct ApprovalPolicy: Sendable, Hashable {
              .templateList, .projectList, .gitStatus, .gitDiff, .gitReadSettings, .gitRemoteList,
              .gitBranches, .gitLog, .gitCommitDetail,
              .conversationList, .conversationRead, .toolchainList, .sdkList, .webSearch, .webFetch, .feedbackRead,
-             .todoList:
+             .todoList, .teamRead:
             if presets.readTools.contains(tool) {
                 return .allow(.preset(tool.rawValue))
             }

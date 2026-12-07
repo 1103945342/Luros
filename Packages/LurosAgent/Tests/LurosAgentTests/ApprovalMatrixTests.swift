@@ -105,6 +105,18 @@ struct ApprovalMatrixTests {
     }
 
     @Test
+    func `Confirm: team coordination follows project edits and team reads respect presets`() {
+        defer { home.remove() }
+        let noReadPresets = ApprovalPresets(readTools: [], systemTools: [], commands: [])
+        for tool in [AgentToolName.teamUpdate, .teamMessage, .teamControl] {
+            #expect(verdict(.confirm, InvocationFacts(tool: .local(tool)), presets: noReadPresets) == .allow(.notRequired))
+        }
+        let read = InvocationFacts(tool: .local(.teamRead))
+        #expect(verdict(.confirm, read) == .allow(.preset(AgentToolName.teamRead.rawValue)))
+        #expect(isAsk(verdict(.confirm, read, presets: noReadPresets)))
+    }
+
+    @Test
     func `Confirm: a web fetch asks unless the user presets it, and runs in Relaxed and Full`() {
         defer { home.remove() }
         let facts = InvocationFacts(tool: .local(.webFetch))
