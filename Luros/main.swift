@@ -1,4 +1,13 @@
+import Foundation
+import LurosProtocol
 import UIKit
+
+// 1.0.x kept this state in `/var/tmp/com.fluoxetine.luros.<uid>`, a name that
+// reads as the app's and is what a jailbreak check looks for; the control
+// directory is `LurosControlDirectory` now. What the old one holds is removed
+// here, once per launch and best effort — `lurosd` does the same at its own
+// start, since the app may not be launched before the daemon is.
+LurosControlDirectory.removeLegacyDirectory()
 
 if CommandLine.arguments.contains("--plugin-host") {
     PluginHostServer().runForever()

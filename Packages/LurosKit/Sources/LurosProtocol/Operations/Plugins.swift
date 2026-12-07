@@ -17,16 +17,18 @@ public enum PluginPaths {
     public static let uiSlotsNotification = "com.fluoxetine.luros.plugins.ui-slots"
     public static let screenChangedNotification = "com.fluoxetine.luros.plugins.screen-changed"
 
+    // The plugin host's socket and lock live in `LurosControlDirectory`, the
+    // one place the app, lurosd and the workers agree on.
     public static func socketPath(uid: UInt32 = 501) -> String {
-        "/tmp/com.fluoxetine.luros.\(uid)/plugin-host.sock"
+        LurosControlDirectory.entry(LurosControlDirectory.pluginHostSocketName, uid: uid)
     }
 
     public static func lockPath(uid: UInt32 = 501) -> String {
-        "/tmp/com.fluoxetine.luros.\(uid)/plugin-host.lock"
+        LurosControlDirectory.entry(LurosControlDirectory.pluginHostLockName, uid: uid)
     }
 
     public static func socketDirectory(uid: UInt32 = 501) -> String {
-        "/tmp/com.fluoxetine.luros.\(uid)"
+        LurosControlDirectory.path(uid: uid)
     }
 }
 

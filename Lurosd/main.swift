@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import LurosProtocol
 
 // lurosd is two processes from one executable:
 //
@@ -24,6 +25,14 @@ private let installRoot: String = {
     let root = String(ownPath.dropLast(executableSuffix.count))
     return root.isEmpty ? "/" : root
 }()
+
+// The control directory is `LurosControlDirectory`; what 1.0.x left in the
+// bundle-identifier-named one is removed at every start, best effort, as the
+// app does at its own. The install job below runs as root and needs no
+// sockets, so it is left alone.
+if CommandLine.arguments.dropFirst().first != InstallerMode.argument {
+    LurosControlDirectory.removeLegacyDirectory()
+}
 
 if CommandLine.arguments.dropFirst().first == InstallerMode.argument {
     // One install job as root, spawned by the session host with a job on

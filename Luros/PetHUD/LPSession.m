@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #import "LPSession.h"
+#import "LurosControlDirectory.h"
 #import <crt_externs.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -131,7 +132,10 @@ void LPSaveAvatarID(NSString *avatarID) {
 }
 
 static NSString *ControlDirectory(void) {
-    return [NSString stringWithFormat:@"/tmp/com.fluoxetine.luros.%u", (unsigned)geteuid()];
+    return [NSString stringWithFormat:@"%s/%s.%u",
+                                      LUROS_CONTROL_DIRECTORY_PARENT,
+                                      LUROS_CONTROL_DIRECTORY_TOKEN,
+                                      (unsigned)geteuid()];
 }
 
 static int SecureDirectory(BOOL create) {

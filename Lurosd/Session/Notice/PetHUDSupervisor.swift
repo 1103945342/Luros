@@ -35,7 +35,7 @@ final class PetHUDSupervisor: @unchecked Sendable {
         self.installRoot = installRoot
         self.home = home
         self.desiredStateURL = dataRoot.appendingPathComponent(PetHUDPaths.desiredStateFileName)
-        self.lockPath = "/tmp/com.fluoxetine.luros.\(WorkerRole.mobileUID)/pet-hud.lock"
+        self.lockPath = LurosControlDirectory.entry(LurosControlDirectory.petHUDLockName, uid: WorkerRole.mobileUID)
     }
 
     func start() {
