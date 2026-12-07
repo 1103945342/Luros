@@ -109,7 +109,7 @@ final class SidebarSessionsController: UIViewController {
         switch item {
         case .chat: title = summary?.displayTitle ?? ""
         case .group(_, .branch): title = String(localized: "Branches")
-        case .group(_, .derived): title = String(localized: "Delegated Chats")
+        case .group(_, .derived): title = String(localized: "Members")
         }
         cell.configure(row: row, summary: summary, title: title)
         cell.onToggle = { [weak self] in self?.toggle(item) }

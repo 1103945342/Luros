@@ -113,7 +113,8 @@ public enum AgentWorker {
                 // keeps (the sender the host named stays). A report never
                 // names this chat and never wakes a stopped queue — both are
                 // the session's to decide (`AgentSession.prompt`).
-                try await session.prompt(prompt.text, messageID: prompt.messageID, fileDescriptors: files, from: sender, source: prompt.source, delivery: prompt.delivery ?? .queue, modelChoice: choice, reports: prompt.reports)
+                try await session.prompt(prompt.text, messageID: prompt.messageID, fileDescriptors: files, from: sender, source: prompt.source, delivery: prompt.delivery ?? .queue, modelChoice: choice, reports: prompt.reports,
+                    teamRevision: prompt.teamRevision)
                 // Only the app's own message names the chat: a host account
                 // message, even one carrying no turn, never does.
                 if prompt.reports == nil {
@@ -139,7 +140,7 @@ public enum AgentWorker {
             }
         case .agentAbort:
             await WorkerMain.serve(AgentAbortRequest.self, request) { abort in
-                try await (state.session(abort.sessionID)).abort()
+                try await (state.session(abort.sessionID)).abort(teamRevision: abort.teamRevision)
                 return Acknowledged()
             }
         case .agentCompact:
@@ -625,9 +626,9 @@ actor WorkerState {
     /// message queued behind it (#59), so the session's task is ended
     /// instead (`endUnstopped`). Each stop is timed by itself: a second
     /// one does not give the run more time.
-    func abort() async {
+    func abort(teamRevision: UInt64? = nil) async {
         guard let session else { return }
-        let stopped = await session.abort()
+        let stopped = await session.abort(teamRevision: teamRevision)
         Task { [weak self] in
             try? await Task.sleep(for: Self.stopPatience)
             if !stopped.hasEnded {

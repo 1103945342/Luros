@@ -65,6 +65,11 @@ final class ComposerModelBar: ComposerSectionView {
 
     /// The run is going: with nothing typed the send becomes a stop.
     private var sendIsStop = false
+    @objc dynamic var stopScopeLabel: String? {
+        didSet {
+            if sendIsStop { sendButton.accessibilityLabel = stopScopeLabel ?? String(localized: "Stop Generating") }
+        }
+    }
     /// Dynamic plugin controls (usage rings, badges, icons) placed beside the context ring.
     private var pluginSlotButtons: [PluginComposerSlotButton] = []
     private var pluginSlotsObserver: NSObjectProtocol?
@@ -225,7 +230,7 @@ final class ComposerModelBar: ComposerSectionView {
             : .secondaryLabel
         sendButton.isUserInteractionEnabled = able
         sendButton.accessibilityLabel = stop
-            ? String(localized: "Stop Generating")
+            ? (stopScopeLabel ?? String(localized: "Stop Generating"))
             : String(localized: "Send")
     }
 

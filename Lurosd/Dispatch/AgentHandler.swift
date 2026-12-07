@@ -22,6 +22,8 @@ enum AgentHandler: DomainHandler {
 
     static func handle(_ request: HostRequest, host: SessionHost) async -> HostReply {
         switch request.operation {
+        case .agentTeamRead, .agentTeamUpdate, .agentTeamMessage, .agentTeamControl:
+            return await AgentTeamHandler.handle(request, host: host)
         case .agentDelegation:
             return await AgentDelegationHandler.handle(request, host: host)
         case .agentOpen:
@@ -37,9 +39,24 @@ enum AgentHandler: DomainHandler {
         // The composer's row picked another model: the session applies it
         // between runs, and records the total that model reads.
         case .agentQueue:
-            return await forward(request, AgentQueueRequest.self, host: host) { $0.sessionID }
+            do {
+                let id = try await reachable(request, AgentQueueRequest.self, host: host) { $0.sessionID }
+                var queue = try request.decode(AgentQueueRequest.self)
+                queue.teamRevision = nil // Only team control stamps execution ordering.
+                var wire = try WireRequest(queue)
+                wire.requestID = request.requestID
+                return await deliver(request, wire, to: id, host: host)
+            } catch { return request.fail(error) }
         case .agentConfigure:
-            return await forward(request, AgentConfigureRequest.self, host: host) { $0.sessionID }
+            let reply = await forward(request, AgentConfigureRequest.self, host: host) { $0.sessionID }
+            if case .success = reply.0.result, let config = try? request.decode(AgentConfigureRequest.self),
+               let project = try? await host.teams.project(for: config.sessionID) {
+                do { try await host.teams.configured(project: project, session: config.sessionID,
+                    provider: config.provider, model: config.model, accountID: config.accountID,
+                    effort: config.reasoningEffort, tier: config.serviceTier, parameters: config.modelParameters) }
+                catch { return request.fail(error) }
+            }
+            return reply
         case .agentSetRunMode:
             return await forward(request, AgentSetRunModeRequest.self, host: host) { $0.sessionID }
         // The reader's changes to the history, the app's alone (CallerPolicy):
@@ -94,6 +111,24 @@ enum AgentHandler: DomainHandler {
         case .agentClose:
             // Closing a conversation ends a run it has: the turn that ends
             // says who closed it.
+            do {
+                let close = try request.decode(AgentCloseRequest.self)
+                if close.deleted == true, request.caller == .app,
+                   let project = try await host.teams.project(for: close.sessionID) {
+                    try await host.teams.retire(project: project, session: close.sessionID)
+                    if let team = try await host.teams.read(project: project, session: close.sessionID),
+                       team.leaderSessionID == close.sessionID {
+                        // The leader cannot coordinate after deletion. The
+                        // durable historical state precedes stopping members.
+                        for member in team.members where !(team.retiredSessionIDs ?? []).contains(member.sessionID) {
+                            let stop = HostRequest(request: try WireRequest(AgentAbortRequest(sessionID: member.sessionID)),
+                                descriptors: [], caller: .app, trustedTeamRevision: team.revision)
+                            let stopped = await abort(stop, host: host)
+                            if case let .failure(error) = stopped.0.result, error.code != .notFound { throw error }
+                        }
+                    }
+                }
+            } catch { return request.fail(error) }
             let reply = await forward(request, AgentCloseRequest.self, host: host) { $0.sessionID }
             if case .success = reply.0.result, let close = try? request.decode(AgentCloseRequest.self) {
                 await forgetClosed(close.sessionID, host: host)
@@ -210,6 +245,7 @@ enum AgentHandler: DomainHandler {
             guard let worker = await host.workers.existing(.agent, instance: entry.sessionID), !worker.channel.isClosed else {
                 continue
             }
+            try await host.teams.retire(project: projectID, session: entry.sessionID)
             do {
                 let (reply, _) = try await worker.call(WireRequest(AgentCloseRequest(sessionID: entry.sessionID,
                                                                                      deleted: true)),
@@ -362,28 +398,14 @@ enum AgentHandler: DomainHandler {
         // No other open of this session runs until this one has answered
         // (`AgentOpenTurns`), so none registers it between this lookup and
         // the add below, however long the worker takes to open it.
+        if let worker = await host.workers.existing(.agent, instance: sessionID), worker.channel.isClosed {
+            await endDetachedSession(sessionID, host: host)
+        }
         let existing = await AgentSessionTable.shared.entry(sessionID)
         // A session an agent opened, opened again after the host restarted.
         let saved = existing == nil && opener == nil && open.sessionID != nil
             ? AgentSessionLineage.load(session: sessionID, state: host.stateDirectory)
             : nil
-        let authority: AgentDelegationStore.Record?
-        do {
-            authority = try await host.delegations.record(sessionID)
-            if let authority, authority.projectID != project.id {
-                throw LurosError(.conflict, "The saved assignment belongs to another project.")
-            }
-            if authority != nil {
-                // A record written before the marker existed is marked here,
-                // so retiring it later still closes the conversation.
-                try? AgentDelegatedMarker.mark(session: sessionID, state: host.stateDirectory)
-            } else if opener == nil, AgentDelegatedMarker.exists(session: sessionID, state: host.stateDirectory) {
-                // It was opened from a brief whose record is gone. A chat an
-                // agent opened before briefs existed has no marker: it never
-                // had an authority to lose, and reopens as it always did.
-                throw LurosError(.denied, "This delegated chat has no saved brief. Start a new structured assignment; it cannot reopen unrestricted.")
-            }
-        } catch { return request.fail(error) }
         if let existing {
             guard existing.project == project else {
                 return request.fail(LurosError(.conflict, "This chat belongs to another project. Start a new chat."))
@@ -406,28 +428,20 @@ enum AgentHandler: DomainHandler {
                 return request.fail(LurosError(.conflict, "This chat belongs to another project. Start a new chat."))
             }
         }
-        if opener != nil {
-            guard await AgentSessionTable.shared.reserveChild(project: project.id, registry: host.registry) else {
-                return request.fail(LurosError(
-                    .conflict,
-                    "\(AgentConversations.maximumOpenChildren) conversations agents opened are already running in this project; stop one first"
-                ))
-            }
-        }
-        if let opener {
+        var newTeamMember = false
+        if let opener, opener.project.id == project.id {
             do {
-                guard let brief = open.delegationBrief else {
-                    throw LurosError(.badRequest, "A delegated conversation requires a brief.")
+                let team = try await host.teams.create(project: project.id, leader: opener.sessionID,
+                    objective: open.delegationBrief?.objective ?? open.prompt ?? "Team collaboration")
+                guard team.leaderSessionID == opener.sessionID else {
+                    throw LurosError(.denied, "Ask the team leader to recruit the additional member.")
                 }
-                _ = try await host.delegations.register(child: sessionID, opener: opener.sessionID,
-                                                        projectID: project.id, brief: brief)
-                try AgentDelegatedMarker.mark(session: sessionID, state: host.stateDirectory)
-                _ = try await host.assignments.register(child: sessionID, opener: opener.sessionID,
-                                                       brief: brief, request: request.requestID)
-            } catch {
-                await AgentSessionTable.shared.releaseChild(project: project.id)
-                return request.fail(LurosError(.denied, error.localizedDescription))
-            }
+                try await host.teams.addMember(project: project.id, leader: opener.sessionID, child: sessionID,
+                    name: open.title ?? "Member", responsibility: open.prompt ?? "")
+                try await host.teams.startMemberTask(project: project.id, leader: opener.sessionID, member: sessionID,
+                    objective: open.prompt ?? "", acceptance: open.delegationBrief?.acceptance ?? [], workItemID: open.teamWorkItemID)
+                newTeamMember = true
+            } catch { return request.fail(error) }
         }
         // Whether the worker is told the host restarted is the host's
         // decision (`AgentHostRun`), never the caller's.
@@ -436,9 +450,12 @@ enum AgentHandler: DomainHandler {
         resolved.projectName = project.name
         // The opener the worker and the report relay read is the host's, never
         // the caller's: one the app or the child wrote itself is dropped.
-        resolved.openerSessionID = opener?.sessionID ?? authority?.opener ?? existing?.parentSessionID ?? saved?.parentSessionID
-        resolved.delegationBrief = opener == nil ? authority?.plan.brief : open.delegationBrief
+        resolved.openerSessionID = opener?.sessionID ?? existing?.parentSessionID ?? saved?.parentSessionID
+        resolved.delegationBrief = nil
+        if newTeamMember { resolved.prompt = nil }
         // Spelled out, so the worker and the host read it the same way.
+        do { try await host.teams.recordOpen(project: project.id, session: sessionID, request: resolved) }
+        catch { return request.fail(error) }
         let asksBeforeScreen = ScreenConsent.asks(open.asksBeforeScreen)
         resolved.asksBeforeScreen = asksBeforeScreen
         let allowsUnlock = ScreenConsent.allowsUnlock(open.allowsUnlock)
@@ -462,6 +479,7 @@ enum AgentHandler: DomainHandler {
         // Registered before the worker is handed the open: the child's events
         // arrive while that call is under way, and the turn its opening prompt
         // starts has to be read from its first one.
+        if !newTeamMember {
         await AgentReportRelay.shared.registered(
             child: sessionID,
             opener: resolved.openerSessionID,
@@ -469,6 +487,7 @@ enum AgentHandler: DomainHandler {
             title: title ?? existing?.title,
             openedByOpener: opener != nil && open.prompt?.isEmpty == false
         )
+        }
         // Authenticate early callbacks against the task before its worker starts.
         // A failed open leaves a terminal task, which cannot mutate authority.
         await AgentSessionTable.shared.add(
@@ -484,9 +503,9 @@ enum AgentHandler: DomainHandler {
                 createdAt: Date(),
                 parentSessionID: resolved.openerSessionID,
                 origin: opener == nil ? resolved.origin : nil,
-                depth: opener.map { $0.depth + 1 } ?? existing?.depth ?? saved?.depth ?? (authority == nil ? 0 : 1)
+                depth: opener.map { $0.depth + 1 } ?? existing?.depth ?? saved?.depth ?? 0
             ),
-            releasingReservation: opener != nil
+            releasingReservation: false
         )
         do {
             var wire = try WireRequest(resolved)
@@ -503,6 +522,10 @@ enum AgentHandler: DomainHandler {
             // This is safe even if accounting fails: only an untouched opening
             // seed is removed, never an observed turn or a pending report.
             await AgentReportRelay.shared.abandoned(child: sessionID, task: handle.taskID)
+            if newTeamMember {
+                do { try await host.teams.openFailed(project: project.id, session: sessionID, reason: failure.message) }
+                catch { NSLog("lurosd-session: failed member open could not be recorded: %@", error.localizedDescription) }
+            }
             let failureReason = failure.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "The delegated worker could not be started (\(failure.code.rawValue))." : failure.message
             if let opener {
@@ -527,6 +550,8 @@ enum AgentHandler: DomainHandler {
             }
             return request.fail(failure)
         }
+        do { try await host.teams.opened(project: project.id, session: sessionID) }
+        catch { return request.fail(error) }
         // the worker took the open's prompt as the conversation's message
         if open.prompt?.isEmpty == false {
             await AgentHostRun.shared.messageReached(sessionID)
@@ -546,7 +571,9 @@ enum AgentHandler: DomainHandler {
         }
         // The conversation runs again: what its own children reported while it
         // was away is offered now.
-        await AgentReportRelay.shared.reopened(sessionID)
+        if let teamProject = try? await host.teams.project(for: sessionID) {
+            _ = await AgentTeamHandler.flush(project: teamProject, session: sessionID, host: host)
+        }
         return (.success(request.requestID, AgentOpenResponse(sessionID: sessionID, task: handle)), [])
     }
 
@@ -602,6 +629,10 @@ enum AgentHandler: DomainHandler {
         } catch {
             return request.fail(error)
         }
+        if !fromAgent, let entry = await AgentSessionTable.shared.entry(prompt.sessionID) {
+            do { try await host.teams.readerInput(project: entry.project.id, session: prompt.sessionID, prompt: prompt) }
+            catch { return request.fail(error) }
+        }
         let reply = await deliver(request, wire, to: prompt.sessionID, host: host) {
             // Applied before forwarding: the worker can start tools before its reply arrives.
             if let asks = prompt.asksBeforeScreen {
@@ -625,11 +656,6 @@ enum AgentHandler: DomainHandler {
         }
         if case .success = reply.0.result {
             await AgentHostRun.shared.messageReached(prompt.sessionID)
-            // The reader is here: what their children reported while they were
-            // away goes out behind their own message.
-            if !fromAgent {
-                await AgentReportRelay.shared.readerInput(prompt.sessionID)
-            }
         }
         return reply
     }
@@ -723,12 +749,29 @@ enum AgentHandler: DomainHandler {
         } catch {
             return request.fail(error)
         }
+        var teamRevision = request.trustedTeamRevision
+        if request.caller == .app, teamRevision == nil, let project = try? await host.teams.project(for: id) {
+            do {
+                if let team = try await host.teams.read(project: project, session: id) {
+                    if team.state != .paused {
+                        let member = id == team.leaderSessionID ? nil : id
+                        teamRevision = try await host.teams.control(project: project, session: id, action: .stop, member: member).revision
+                    } else { teamRevision = team.revision }
+                }
+            } catch { return request.fail(error) }
+        }
+        let wire: WireRequest
+        do {
+            var rewritten = try WireRequest(AgentAbortRequest(sessionID: id, teamRevision: teamRevision))
+            rewritten.requestID = request.requestID
+            wire = rewritten
+        } catch { return request.fail(error) }
         // The stop is bound to the turn this session's task is in before the
         // request is forwarded, so the report that turn closes says who
         // stopped it without guessing from a clock.
         let by: AgentTurnStoppedBy = request.caller == .app ? .user : .opener
         let taken = await Patience.answer(within: stopPatience) {
-            await deliver(request, request.request, to: id, host: host, stopping: by)
+            await deliver(request, wire, to: id, host: host, stopping: by)
         }
         guard let reply = taken else {
             NSLog("lurosd-session: agent session %@ did not take a stop; ending its worker", id)
@@ -744,6 +787,12 @@ enum AgentHandler: DomainHandler {
                 await endDetachedSession(id, host: host)
             }
         } else {
+            if let teamRevision, let project = try? await host.teams.project(for: id),
+               let current = try? await host.teams.read(project: project, session: id),
+               current.revision > teamRevision, current.state == .active,
+               current.members.first(where: { $0.sessionID == id })?.paused != true {
+                return reply // A newer explicit continuation superseded this stop.
+            }
             // The shell_run calls the stopped run was waiting on stop with it.
             AgentRunCode.stop(session: id)
         }

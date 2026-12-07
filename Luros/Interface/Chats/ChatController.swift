@@ -65,6 +65,8 @@ final class ChatController: UIViewController {
     /// used to carry.
     var onOpenGit: (() -> Void)?
     var onNewChat: (() -> Void)?
+    private let teamRuntime = TeamRuntime()
+    private let teamButton = UIButton(type: .system)
     private let titleView = ChatTitleView()
     private var messageList = ChatMessageList(frame: .zero)
     @objc dynamic private var openingQueueEditor = false
@@ -300,6 +302,21 @@ final class ChatController: UIViewController {
 
         replaceMessageList()
         view.addSubview(topBlur)
+        teamButton.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        teamButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        teamButton.titleLabel?.numberOfLines = 0
+        teamButton.backgroundColor = .secondarySystemBackground
+        teamButton.isHidden = true
+        teamButton.addAction(UIAction { [weak self] _ in self?.teamContextTapped() }, for: .touchUpInside)
+        teamButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(teamButton)
+        NSLayoutConstraint.activate([
+            teamButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            teamButton.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            teamButton.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor)
+        ])
+        teamRuntime.onChange = { [weak self] in self?.refreshTeamContext() }
+
 
         pluginBannerView.isHidden = true
         pluginBannerView.onAction = { [weak self] item in
@@ -715,6 +732,7 @@ final class ChatController: UIViewController {
         }
         sayUnsent()
         watchRuns()
+        teamRuntime.follow(chat.flatMap { runtime.records[$0.id]?.sessionID })
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -722,6 +740,7 @@ final class ChatController: UIViewController {
         ChatPerformance.stop()
         runReconcile?.cancel()
         runReconcile = nil
+        teamRuntime.stopFollowing()
     }
 
     /// One host question every few seconds while the page is up, so a run a
@@ -906,6 +925,7 @@ final class ChatController: UIViewController {
             modelSheet = nil
         }
         self.chat = chat
+        teamRuntime.follow(runtime.records[chat.id]?.sessionID)
         ConversationNotices.shared.withdraw(session: runtime.records[chat.id]?.sessionID)
         Task { [weak self] in
             guard let self else { return }
@@ -1050,6 +1070,7 @@ final class ChatController: UIViewController {
 
     func refreshRuntime() {
         guard let chat else { return }
+        if viewIfLoaded?.window != nil { teamRuntime.follow(runtime.records[chat.id]?.sessionID) }
         if let summary = runtime.summary(chat.id) {
             self.chat = summary
             if title != summary.displayTitle {
@@ -1059,7 +1080,7 @@ final class ChatController: UIViewController {
             titleView.setTitle(summary.titlePresentation, animated: view.window != nil)
             let transcript = runtime.transcript(chat.id)
             updateMessages(transcript.messages)
-            composer.setBusy(summary.isWorking)
+            composer.setBusy(summary.isWorking || teamIsWorking)
             composer.queuePanel.show(transcript.pendingMessages, paused: transcript.pendingPaused,
                                      held: transcript.pendingHeld, canSteer: summary.isWorking)
             // The agent writes the list through a tool; check the file's stat
@@ -1082,7 +1103,7 @@ final class ChatController: UIViewController {
                     }
                 }
                 let shown = TodoListHiding.isHidden(list, for: sessionID) ? TodoList() : list
-                composer.todoPanel.show(shown, for: sessionID)
+                composer.todoPanel.show(teamRuntime.team == nil ? shown : TodoList(), for: teamRuntime.team == nil ? sessionID : nil)
             } else {
                 todoCache = nil
                 composer.todoPanel.show(TodoList(), for: nil)
@@ -1495,8 +1516,41 @@ final class ChatController: UIViewController {
         }
     }
 
+    @objc dynamic private var teamIsWorking: Bool {
+        guard let team = teamRuntime.team, team.state == .active,
+              let session = chat.flatMap({ runtime.records[$0.id]?.sessionID }),
+              team.members.first(where: { $0.sessionID == session })?.paused != true else { return false }
+        return team.workItems.contains { $0.state == .working && (session == team.leaderSessionID || $0.memberSessionID == session) }
+    }
+
     /// The list scrolls clear of the composer, and of the keyboard under it.
+    @objc dynamic private func refreshTeamContext() {
+        guard isViewLoaded else { return }
+        if let team = teamRuntime.team {
+            let session = chat.flatMap { runtime.records[$0.id]?.sessionID }
+            let label = session == team.leaderSessionID ? String(localized: "Team") : String(localized: "Return to Leader")
+            composer.modelBar.stopScopeLabel = session == team.leaderSessionID ? String(localized: "Stop Team") : String(localized: "Stop Member")
+            teamButton.setTitle(label + "\n" + TeamText.summary(team), for: .normal)
+            teamButton.accessibilityLabel = label
+            teamButton.accessibilityValue = TeamText.summary(team)
+            teamButton.isHidden = false
+            composer.todoPanel.show(TodoList(), for: nil)
+            view.bringSubviewToFront(teamButton)
+        } else { teamButton.isHidden = true; composer.modelBar.stopScopeLabel = nil }
+        if let chat, let summary = runtime.summary(chat.id) { composer.setBusy(summary.isWorking || teamIsWorking) }
+        view.setNeedsLayout()
+    }
+    @objc dynamic private func teamContextTapped() {
+        if let team = teamRuntime.team,
+           chat.flatMap({ runtime.records[$0.id]?.sessionID }) != team.leaderSessionID {
+            openTeamMember(team.leaderSessionID)
+        } else { showTeam() }
+    }
+
     private func updateMessageListInsets() {
+        let teamHeight = teamButton.isHidden ? 0 : teamButton.systemLayoutSizeFitting(CGSize(width: max(1, view.bounds.width - 32), height: UIView.layoutFittingCompressedSize.height)).height + 16
+        if messageList.contentInset.top != teamHeight { messageList.contentInset.top = teamHeight }
+
         let covered = max(view.bounds.height - composer.frame.minY + 8, 0)
         let bottom = max(covered - view.safeAreaInsets.bottom, 0)
         if messageList.contentInset.bottom != bottom + 16 {
@@ -1873,10 +1927,10 @@ extension ChatController: ComposerCommandContext {
 
     /// The conversation's team, read from the host's assignment ledger: which
     /// conversations it opened, what each was asked for, what the host
-    /// verified and what is still missing. Read-only — no accept, amend or
-    /// stop — and a member is opened through the root's own open, never by
-    /// moving the sidebar from here.
-    func showTeam() {
+    /// verified and what is still missing. Work changes stay conversational;
+    /// stop controls target the team or its member. Conversation navigation
+    /// goes through the root so the sidebar follows the page.
+    @objc dynamic func showTeam() {
         guard let chat else { return }
         guard let sessionID = runtime.records[chat.id]?.sessionID else {
             presentNotice(
@@ -1885,8 +1939,11 @@ extension ChatController: ComposerCommandContext {
             )
             return
         }
-        let page = TeamLedgerController(sessionID: sessionID)
-        page.onOpenChild = { [weak self] child in
+        let page = TeamWorkspaceController(sessionID: sessionID, projectRoot: chat.projectName.map { DataFolder.app.projects.appendingPathComponent($0) })
+        page.onDiscussTask = { [weak self] leader, title in
+            self?.dismiss(animated: true) { [weak self] in self?.openTeamMember(leader, draft: title + "\n\n") }
+        }
+        page.onOpenConversation = { [weak self] child in
             guard let self else { return }
             dismiss(animated: true) { [weak self] in
                 self?.openTeamMember(child)
@@ -1900,12 +1957,13 @@ extension ChatController: ComposerCommandContext {
     /// A member conversation, by its session ID: taken in by the runtime when
     /// the app has no row for it yet, then handed to the root's open
     /// (`onOpenChat`), which moves the sidebar's highlight with the page.
-    private func openTeamMember(_ sessionID: String) {
+    @objc dynamic private func openTeamMember(_ sessionID: String, draft: String? = nil) {
         Task { @MainActor in
             guard let destination = await ChatLinkTarget.resolve(.conversation(sessionID), in: runtime),
                   case let .chat(summary) = destination
             else { return }
             onOpenChat?(summary)
+            if let draft { fillComposer(with: draft) }
         }
     }
 
@@ -1997,7 +2055,14 @@ extension ChatController: ComposerView.Delegate {
         guard let chat else { return }
         Task { [weak self] in
             guard let self else { return }
-            do { try await runtime.stop(chat.id) }
+            do {
+                if let session = runtime.records[chat.id]?.sessionID,
+                   let team = try await LurosService.app.agentTeamRead(AgentTeamReadRequest(sessionID: session)).team {
+                    let member = team.leaderSessionID == session ? nil : session
+                    let answer = try await LurosService.app.agentTeamControl(AgentTeamControlRequest(sessionID: session, action: .stop, memberSessionID: member))
+                    if !answer.deliveryFailures.isEmpty { presentNotice(title: "Unable to Stop", message: answer.deliveryFailures.joined(separator: "\n")) }
+                } else { try await runtime.stop(chat.id) }
+            }
             catch { presentNotice(title: "Unable to Stop", message: error.readableMessage) }
         }
     }

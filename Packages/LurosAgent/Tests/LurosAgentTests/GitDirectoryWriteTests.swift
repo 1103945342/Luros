@@ -169,7 +169,9 @@ struct GitDirectoryWriteTests {
     func `reading a git directory, and writing beside one, is still allowed`() throws {
         defer { home.remove() }
         #expect(try tools.readFile(["path": ".git/config"]).contains("bare = false"))
-        _ = try tools.writeFile(["path": "Sources/Tweak.m", "content": "int a = 2;\n"])
+        let read = try tools.readFile(["path": "Sources/Tweak.m"])
+        let digest = String(read.split(separator: "\n")[0].dropFirst("SHA256: ".count))
+        _ = try tools.writeFile(["path": "Sources/Tweak.m", "content": "int a = 2;\n", "expected_sha256": .string(digest)])
         _ = try tools.writeFile(["path": "gitnotes/.gitignore", "content": "build/\n"])
         _ = try tools.writeFile(["path": ".github/workflows/ci.yml", "content": "on: push\n"])
         #expect(try home.read("gitnotes/.gitignore") == "build/\n")

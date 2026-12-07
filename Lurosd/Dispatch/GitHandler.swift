@@ -12,6 +12,14 @@ enum GitHandler: DomainHandler {
         {
             return request.fail(refusal)
         }
+        if request.operation == .gitCheckpointRestore {
+            do {
+                let restore = try request.decode(GitCheckpointRestoreRequest.self)
+                if try await host.teams.active(project: restore.projectID) != nil {
+                    return request.fail(LurosError(.conflict, "Stop this project's collaboration before restoring code. A checkpoint restores the shared project, including other conversations' changes."))
+                }
+            } catch { return request.fail(error) }
+        }
         switch request.operation {
         case .gitStatus, .gitDiff, .gitStage, .gitUnstage, .gitCommit, .gitInit,
              .gitRemoteList, .gitRemoteSet, .gitRemoteRemove,

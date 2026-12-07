@@ -22,6 +22,8 @@ extension GitService {
     }
 
     func checkpointRestore(_ request: GitCheckpointRestoreRequest) throws -> GitCheckpointRestoreResponse {
+        let coordination = try coordinate(request.projectID, exclusive: true)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         let author = checkpointAuthor(repository)
         let restored = try mapped {

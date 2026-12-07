@@ -1,20 +1,125 @@
 # Team collaboration: implementation contract
 
-Status: **implementation in progress, not released**. Requirements confirmed by
-owner on 2026-11-17. Baseline: `203520a`. This replaces the withdrawn
-`Team-Conversations.md`; neither an old checklist nor an unconnected source
-file is evidence that a feature works.
+Status: **implementation in progress, not released**. The persistent-team
+contract below was confirmed by the owner on 2026-12-07. It supersedes the
+2026-11-17 implementation contract retained after the historical boundary.
 
-> **2026-11-30 (owner): capability confinement is retired.** A conversation an
-> agent opens is an ordinary conversation in the opener's own project: it has
-> the opener's approval mode, every tool and every permission that mode gives
-> it. Nothing about a brief's steps, write roots or capabilities gates a call,
-> and the host no longer consults `AgentDelegationAdmission`. The brief remains
-> only as the opener's record, on which reports and the assignment ledger are
-> kept. Sections 2, 7 and 8 below describe the rule that was removed; the code
-> is kept as its record and is no longer reached from a request. A project's
-> chat cannot open a conversation in another project; only General Chat, which
-> runs in no project, names the project a hand-off goes to.
+## Current contract — 2026-12-07
+
+A team is a continuing working relationship attached to a main conversation.
+The reader talks to the leader there; a separate public room carries team
+discussion. Tasks have their own IDs, acceptance, dependencies, expected files,
+attempts, outputs and missing checks. Reusing a member does not reuse a task.
+The leader recruits autonomously, integrates and accepts results, chooses
+independent review according to risk, and gives one accountable delivery. A
+member asks the leader for extra help. There is no numeric member cap and no
+nested team. New members follow the reader's derived-model defaults; manual
+member choices survive reopening.
+
+Only one team runs in a project. Another team requires an explicit stop and
+switch; ordinary conversations still use that project's shared directory.
+Different files can proceed together; overlapping file or folder declarations
+require a handoff. These are cooperation records, never permission roots or
+capability admission. Every conversation retains its approval mode and tools.
+Whole-file replacements require the version from `file_read`; patches match
+the current text under a per-file lock. The app editor also checks the version
+it opened. Builds take a cross-process exclusive project lease while ordinary
+app, tool and Git work-tree mutations take shared leases. Native builds recheck
+the complete declared input digest before recording an artifact. External
+processes do not participate in the lease; an external build script still owns
+its own source provenance and receives no native build digest.
+
+Public messages are attributed to their authenticated source. Only addressed
+members wake immediately, and an unaddressed reader message goes to the leader.
+Other members read the room at their next input boundary. Durable enqueue,
+actual receipt and task acceptance are separate facts. Retries retain the
+message UUID, stop after a bounded backoff, and leave persistent failures
+visible as pending. A clear reader instruction in a member conversation must
+be summarized to the leader; exploratory discussion is synchronized once a
+decision is settled. This synchronization is an agent responsibility, with a
+visible public message, rather than host interpretation of arbitrary prose.
+
+The host owns one atomic versioned JSON record per team under its state folder.
+It authenticates the caller before resolving team scope and checks optimistic
+revisions. A member reports only its own task; the leader accepts it. Successful
+check IDs name actual successful host tasks of the same project. Other checks
+remain explicitly unverified. Output paths are canonicalized and stored relative
+to the project or data folder. A completed turn can request review only after
+the assignment was actually taken; historical transcript events neither close
+new attempts nor add their usage again. Pending approvals open their original
+member conversation, where the reader answers them.
+
+Stop is durable before aborting workers. Host control revisions also reach the
+worker's execution fence, so an older in-flight delivery or resume cannot
+reverse a newer Stop, and an old Stop cannot cancel a newer explicit
+continuation. Ordinary queue retries cannot bypass a team pause.
+A leader's Stop acts on the whole team;
+a member's acts on that member. The leader cannot resume a stopped team or
+member from a report: it needs fresh reader input, and cannot reassign stopped
+work to bypass that stop. Failed work can be diagnosed and retried. A host
+restart preserves tasks and queues in a paused state and records interrupted
+attempts. Deleting a conversation leaves a durable historical identity, removes
+its delivery targets and prevents automatic reopening. Deleting the leader also
+stops its remaining members after the historical state is durable. Code checkpoint restore
+is refused while a project team is active, and takes an exclusive project lease
+when allowed.
+
+The main chat shows team status and a return to the leader from a member. The
+team workspace presents Tasks, Members, Team Room and Deliveries. Task changes
+stay conversational; direct controls discuss a task, open a conversation,
+inspect actual outputs or stop work. Task details follow current host state.
+The previous ledger and conversations remain accessible as Team History. Old
+briefs, ledger actions and report outboxes never enter the new runtime or replay
+automatically; old helper implementations stay as the record of the retired rule.
+
+Implementation: `AgentTeam.swift` (wire), `AgentTeamStore` and
+`AgentTeamHandler` (host), four `luros_team_*` tools, `TeamRuntime` and
+`TeamWorkspaceController` (app), and `ProjectWorkspaceLock` (shared coordination).
+The leader may create a task before recruiting and pass its `work_item_id`, so
+acceptance and file handoff rules exist before the new member's first turn.
+
+### Validation record
+
+- Prepared-device checks compile the production store and handler against the
+  actual LurosCore/LurosProtocol modules: persistent state, independent task
+  identity, same-file handoff, explicit continuation, deletion, failure-safe
+  saves, historical-event isolation, authenticated scope, delivery dedupe,
+  public-room paging, canonical paths, saved manual model choices and execution
+  ordering across stop/resume races. These checks pass on the prepared device.
+  Run `python3 Scripts/test-team-workspace.py`.
+- `Scripts/test-team-workspace.sh` runs the same checks on the Mac and is part
+  of `make harness`. It has not been executed on a Mac in this environment.
+- The new UIKit workspace and app file model have an isolated iOS typecheck
+  with application dependencies stubbed. This does not validate presentation
+  or the full application build. The updated catalog has all twelve shipped
+  translations.
+- The historical delegation handler's 97 checks and report relay's 115 checks
+  pass on the prepared device. The relay is suspended in the production host;
+  these checks preserve its historical implementation, rather than exercise
+  current multi-worker integration.
+- All 41 changed production Swift sources pass a Swift 5 syntax parse after
+  staging newer syntax for the device compiler. Accessibility, persisted reads,
+  Objective-C/Data, stale-string, prompt-embedding and whitespace checks pass.
+- Full `make check`, `make harness`, Swift 6 agent compilation, the Objective-C
+  selector audit, iPhone/iPad UI and multi-worker integration are still owed.
+  This device has no make, Xcode or swiftformat, its full host build table names
+  an absent IrisinExternalClient source directory, and its build/environment
+  module attempt cannot resolve the available libarchive C interface. The full
+  translation script also stops at this device's incompatible `plutil`; the
+  catalog-only check passes. The shell-delete scan includes ignored vendored
+  scripts with pre-existing unchecked variables; no exception was added.
+- Before release, test long-running members, resource exhaustion, concurrent
+  editor/Git/build work, an approval while the app is closed, lost RPC replies,
+  a host restart with pending work, deliberate continuation, user stops,
+  deleted conversations, corrupted records, and artifact navigation on device.
+
+---
+
+## Historical contract — 2026-11-17 (superseded)
+
+The sections below document the retired design. They are not current execution
+requirements. Capability confinement was retired on 2026-11-30; the remaining
+ledger runtime was retired by the persistent-team redesign on 2026-12-07.
 
 ## 1. The result the user must see
 

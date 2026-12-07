@@ -1,3 +1,7 @@
+import enum LurosCore.ProjectWorkspaceLock
+import struct LurosProtocol.AgentTeamReadRequest
+import struct LurosProtocol.AgentTeamMessageRequest
+import struct LurosProtocol.AgentTeamControlRequest
 import struct LurosCore.MemorySnapshot
 import struct LurosCore.MemoryStore
 import enum LurosCore.MemoryStoreError
@@ -42,6 +46,7 @@ public struct ToolStoppedError: Error, LocalizedError {
 actor ToolRunner {
     let sessionID: String
     let project: ProjectIdentity
+    var teamRoomSequence: UInt64 = 0
     let root: ScopedRoot
     private var policy: ApprovalPolicy
     let backend: any AgentHostBackend
@@ -173,6 +178,8 @@ actor ToolRunner {
                 return nil
             case .shellRun:
                 return readOnlyCommandVerdict(arguments)
+            case .teamControl where arguments.argString("action") == "stop":
+                return nil
             case .conversationPlan:
                 // The agent's own report of its step: a plan may read it,
                 // report it blocked and ask for its review. Moving the plan
@@ -392,8 +399,23 @@ actor ToolRunner {
         case let .toolExtension(tool): tool.name
         case let .plugin(binding): binding.name
         }
+        let needsProjectLease: Bool
+        switch tool {
+        case let .local(name):
+            needsProjectLease = name != .projectBuild && name != .teamRead && name != .teamUpdate
+                && name != .teamMessage && name != .teamControl && name != .conversationCreate
+                && name != .conversationRead && name != .conversationSend
+                && name.risk != .readOnly
+        case .mcp, .toolExtension, .plugin: needsProjectLease = true
+        }
         let isCreatorPluginTool: Bool = if case let .plugin(binding) = tool { binding.isCreatorTool } else { false }
-        if !isCreatorPluginTool {
+        let stopsTeam: Bool
+        if case .local(.teamControl) = tool { stopsTeam = arguments.argString("action") == "stop" }
+        else { stopsTeam = false }
+        if !isCreatorPluginTool && !stopsTeam {
+            let hookLease = !project.isTemporary
+                ? try await ProjectWorkspaceLock.wait(root: URL(fileURLWithPath: root.path), exclusive: false) : nil
+            defer { hookLease?.finish() }
             let preOutcome = await pluginClient.runHook(
                 event: .preToolUse,
                 payload: .object([
@@ -455,6 +477,10 @@ actor ToolRunner {
         }
         try cancellation?.throwIfCancelled()
 
+        var projectLease = !project.isTemporary && needsProjectLease
+            ? try await ProjectWorkspaceLock.wait(root: URL(fileURLWithPath: root.path), exclusive: false) : nil
+        defer { projectLease?.finish() }
+
         if let mcp {
             let raw = try await mcp(arguments)
             return await applyPostToolHook(toolName: toolName, toolCallID: toolCallID, arguments: arguments, result: raw, skipHook: false)
@@ -494,7 +520,7 @@ actor ToolRunner {
                 context: context,
                 cancellation: cancellation,
             )
-            return await applyPostToolHook(toolName: toolName, toolCallID: toolCallID, arguments: arguments, result: raw, skipHook: false)
+            return await applyPostToolHook(toolName: toolName, toolCallID: toolCallID, arguments: arguments, result: raw, skipHook: stopsTeam)
         } catch let refusal as HostRefusedPresetError {
             // The host's preset rule is the one that counts: where it does
             // not count this call, the user decides, as for any command no
@@ -503,7 +529,11 @@ actor ToolRunner {
             // repository (a `.git` made, a `.gitmodules` removed), so the
             // next call is sent as a preset again and the host decides.
             guard case .preset = evidence, let command = facts.command else { throw refusal }
+            projectLease?.finish(); projectLease = nil
             context.approval = try await ask(hostRefusal, .command(command))
+            if !project.isTemporary && needsProjectLease {
+                projectLease = try await ProjectWorkspaceLock.wait(root: URL(fileURLWithPath: root.path), exclusive: false)
+            }
             try cancellation?.throwIfCancelled()
             let raw = try await execute(
                 name,
@@ -524,6 +554,16 @@ actor ToolRunner {
         skipHook: Bool
     ) async -> AgentToolResult {
         guard !skipHook else { return result }
+        let hookLease: ProjectWorkspaceLock.Lease?
+        do {
+            hookLease = !project.isTemporary
+                ? try await ProjectWorkspaceLock.wait(root: URL(fileURLWithPath: root.path), exclusive: false) : nil
+        } catch {
+            var updated = result
+            updated.content.append(.text(TextContent(text: "Post-tool hook did not run: \(error.localizedDescription)")))
+            return updated
+        }
+        defer { hookLease?.finish() }
         let outputText = result.content.compactMap { block -> String? in
             if case let .text(t) = block { return t.text }
             return nil
@@ -1288,6 +1328,20 @@ actor ToolRunner {
                 body: issue.body,
             )))
 
+        case .teamRead:
+            return try await json(backend.teamRead(AgentTeamReadRequest(sessionID: sessionID, afterMessageSequence: arguments.argInt("after_message_sequence").flatMap { $0 >= 0 ? UInt64($0) : nil })))
+        case .teamUpdate:
+            return try await json(backend.teamUpdate(teamUpdateCall(arguments)))
+        case .teamMessage:
+            return try await json(backend.teamMessage(AgentTeamMessageRequest(sessionID: sessionID,
+                text: arguments.requireString("text"), recipients: arguments.argStrings("recipients") ?? [],
+                workItemID: arguments.argNonEmptyString("work_item_id"),
+                messageID: Self.teamMessageID(session: sessionID, call: context.toolCallID))))
+        case .teamControl:
+            let action = try arguments.requireString("action")
+            guard let control = AgentTeamControlRequest.Action(rawValue: action) else { throw ToolArgumentError("action must be stop or resume") }
+            return try await json(backend.teamControl(AgentTeamControlRequest(sessionID: sessionID,
+                action: control, memberSessionID: arguments.argNonEmptyString("member_session_id"))))
         case .conversationCreate:
             let prompt = try arguments.requireString("prompt")
             guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1300,6 +1354,7 @@ actor ToolRunner {
                 title: arguments.argNonEmptyString("title"),
                 target: facts.targetProject,
                 brief: brief,
+                workItemID: arguments.argNonEmptyString("work_item_id"),
             )))
 
         case .conversationPlan:

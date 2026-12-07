@@ -1,3 +1,4 @@
+import struct LurosProtocol.AgentTeamExecutionFence
 import LurosCore
 import LurosProtocol
 import Foundation
@@ -34,6 +35,7 @@ public actor AgentSession {
     var pendingDrain: Task<Void, Never>?
     var historyMutation = false
     private var pendingBlocked = false
+    private var teamExecution = AgentTeamExecutionFence()
     private var pendingEvents: Task<Void, Error>?
     private var pendingSteers: Set<UUID> = []
     private var dispatchedSteers: Set<UUID> = []
@@ -882,7 +884,9 @@ public actor AgentSession {
         delivery: AgentMessageDelivery = .queue,
         modelChoice: PendingModelChoice? = nil,
         reports: [AgentTurnReport]? = nil,
+        teamRevision: UInt64? = nil,
     ) async throws {
+        try teamExecution.receive(at: teamRevision)
         let id = messageID ?? UUID()
         // A prompt arrives with the mode the app has now: what it said before
         // this message is spent.
@@ -1010,7 +1014,7 @@ public actor AgentSession {
     /// A reader send with backlog and Resume use this path.
     /// Do not clear the pause until the old run and its preparation have
     /// finished: either can still publish a pause while unwinding a Stop.
-    private func resumePending(after generation: UInt64) async throws {
+    private func resumePending(after generation: UInt64, includingEmpty: Bool = false) async throws {
         if aborted || runEnding || runFailed {
             await runTask?.value
             await compaction?.value
@@ -1028,9 +1032,9 @@ public actor AgentSession {
         guard !historyMutation else {
             throw LurosError(.conflict, "Wait for the history change before retrying pending input.")
         }
-        // An empty queue needs no continuation. Keep a stopped chat paused
-        // so a later source delivery does not wake it on its own.
-        guard !pending.state.messages.isEmpty || !pending.state.handoffs.isEmpty else { return }
+        // Ordinary retries leave an empty stopped chat paused. Explicit host
+        // team continuation also prepares it to take the next assignment.
+        guard includingEmpty || !pending.state.messages.isEmpty || !pending.state.handoffs.isEmpty else { return }
         var repairing = false
         defer { if repairing { endHistoryMutation() } }
         if !pending.state.handoffs.isEmpty {
@@ -1059,8 +1063,9 @@ public actor AgentSession {
     }
 
     public func manageQueue(_ request: AgentQueueRequest) async throws {
+        if request.action == .resume { try teamExecution.resume(at: request.teamRevision) }
         if request.action == .resume, request.messageID == nil {
-            try await resumePending(after: stopGeneration)
+            try await resumePending(after: stopGeneration, includingEmpty: request.teamRevision != nil)
             return
         }
         if request.action == .steer {
@@ -1571,7 +1576,8 @@ public actor AgentSession {
     /// already-emitted message events settle, untaken reader and source
     /// messages are dropped separately; sources never return to the composer.
     @discardableResult
-    public func abort() async -> StoppedWork {
+    public func abort(teamRevision: UInt64? = nil) async -> StoppedWork {
+        guard teamExecution.stop(at: teamRevision) else { return StoppedWork([]) }
         let stopped = StoppedWork([runTask, compaction].compactMap { $0 })
         aborted = true
         stopGeneration &+= 1

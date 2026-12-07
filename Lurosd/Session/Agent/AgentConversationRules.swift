@@ -38,35 +38,31 @@ enum AgentConversationRules {
         guard !target.isTemporary else {
             throw LurosError(.denied, "an agent opens conversations only in a project; name one with its projectID or folder")
         }
-        guard opener.depth < AgentConversations.maximumDepth else {
-            throw LurosError(
-                .denied,
-                "a conversation another agent opened \(opener.depth) deep cannot open more; do the work here"
-            )
+        guard opener.project.isTemporary || target == opener.project else {
+            throw LurosError(.denied, "A project's conversation recruits only in its own project. Only General Chat can name a handoff project.")
         }
         guard let prompt = open.prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw LurosError(.badRequest, "a conversation an agent opens starts with a prompt")
         }
-        guard let brief = open.delegationBrief else {
-            throw LurosError(.badRequest, "A delegated conversation needs a structured brief; prompt prose grants no authority.")
-        }
-        do { try brief.validate() }
-        catch { throw LurosError(.badRequest, error.localizedDescription) }
         return AgentOpenRequest(
             projectID: target.id,
             projectName: target.name,
             provider: open.provider,
             model: open.model,
+            modelDefaults: open.modelDefaults,
             approvalMode: opener.mode,
             asksBeforeScreen: opener.asksBeforeScreen,
             allowsUnlock: opener.allowsUnlock,
+            accountID: open.accountID,
             reasoningEffort: open.reasoningEffort,
             serviceTier: open.serviceTier,
             modelLimits: open.modelLimits,
+            modelParameters: open.modelParameters,
             promptInjection: opener.promptInjection,
             prompt: prompt,
             title: title(open.title),
-            delegationBrief: brief
+            delegationBrief: open.delegationBrief,
+            teamWorkItemID: open.teamWorkItemID
         )
     }
 
@@ -106,6 +102,7 @@ enum AgentConversationRules {
         var prompt = prompt
         prompt.fromSessionID = nil
         prompt.reports = nil
+        prompt.teamRevision = nil // Only the host stamps team ordering.
         prompt.delivery = nil // Reader steering goes through agentQueue, not an untrusted prompt field.
         return prompt
     }
@@ -159,11 +156,12 @@ enum AgentConversationRules {
               let detail = asked["detail"]?[otherProjectDetail],
               detail["action"]?.stringValue == "create"
         else { return false }
-        guard let brief = open.delegationBrief,
-              let approvedBrief = detail["brief"],
-              let data = try? JSONEncoder().encode(approvedBrief),
-              let decoded = try? JSONDecoder().decode(AgentDelegationBrief.self, from: data),
-              decoded == brief else { return false }
+        if let brief = open.delegationBrief {
+            guard let approvedBrief = detail["brief"],
+                  let data = try? JSONEncoder().encode(approvedBrief),
+                  let decoded = try? JSONDecoder().decode(AgentDelegationBrief.self, from: data),
+                  decoded == brief else { return false }
+        } else if detail["brief"] != nil { return false }
         return detail["projectID"]?.stringValue == target.id && detail["text"]?.stringValue == open.prompt
     }
 

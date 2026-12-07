@@ -455,6 +455,7 @@ check:
 # module maps; passing those too redefines every C module, so they are left
 # out.
 harness:
+	@bash "$(ROOT_DIR)/Scripts/test-team-workspace.sh"
 	@bash "$(ROOT_DIR)/Scripts/test-team-brief.sh"
 	@bash "$(ROOT_DIR)/Scripts/test-team-ledger.sh"
 	@bash "$(ROOT_DIR)/Scripts/test-team-delegation-store.sh"

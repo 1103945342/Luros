@@ -99,7 +99,9 @@ struct PathEscapeTests {
         #expect(try home.read("Sources/New/Hook.m") == "// new\n")
         #expect(throws: PathPolicyError.self) { _ = try tools.createFile(["path": "Sources/New/Hook.m", "content": "again"]) }
 
-        _ = try tools.writeFile(["path": "Sources/Tweak.m", "content": "int a = 2;\nint b = 3;\n"])
+        let read = try tools.readFile(["path": "Sources/Tweak.m"])
+        let digest = String(read.split(separator: "\n")[0].dropFirst("SHA256: ".count))
+        _ = try tools.writeFile(["path": "Sources/Tweak.m", "content": "int a = 2;\nint b = 3;\n", "expected_sha256": .string(digest)])
         let result = try tools.patchFile(["path": "Sources/Tweak.m", "old_text": "int b = 3;", "new_text": "int b = 4;"])
         #expect(result.contains("-int b = 3;"))
         #expect(result.contains("+int b = 4;"))
@@ -114,6 +116,21 @@ struct PathEscapeTests {
         #expect(try tools.find(["pattern": "*.m"]).contains("Sources/New/Hook.m"))
         #expect(try tools.grep(["pattern": "int b"]).contains("Sources/Tweak.m:2:"))
         #expect(try tools.list(["depth": 2]).contains("Sources/"))
+    }
+
+    @Test
+    func `a stale whole-file write preserves another member's edit`() throws {
+        defer { home.remove() }
+        let read = try tools.readFile(["path": "Sources/Tweak.m"])
+        let digest = String(read.split(separator: "\n")[0].dropFirst("SHA256: ".count))
+        _ = try tools.patchFile(["path": "Sources/Tweak.m", "old_text": "int a = 1;", "new_text": "int a = 3;"])
+        #expect(throws: ToolArgumentError.self) {
+            _ = try tools.writeFile(["path": "Sources/Tweak.m", "content": "int a = 2;\n", "expected_sha256": .string(digest)])
+        }
+        #expect(try home.read("Sources/Tweak.m") == "int a = 3;\n")
+        #expect(throws: ToolArgumentError.self) {
+            _ = try tools.writeFile(["path": "Sources/Tweak.m", "content": "int a = 2;\n"])
+        }
     }
 
     @Test

@@ -71,7 +71,8 @@ public extension FeedbackRules {
 
         /// "`3ce304f…` (reads as a device identifier; …) on line 4 of the body".
         public var description: String {
-            let details = [kind.label, note].compactMap(\.self).joined(separator: "; ")
+            let parts: [String?] = [kind.label, note]
+            let details = parts.compactMap { $0 }.joined(separator: "; ")
             let place = switch place {
             case .title: "in the title"
             case let .body(line): "on line \(line) of the body"

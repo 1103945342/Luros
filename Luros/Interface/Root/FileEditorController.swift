@@ -504,6 +504,7 @@ final class FileEditorController: UIViewController {
         isSaving = true
         let text = textView.text
         let url = url
+        let expectedText = openedText
         let guardAtWrite = writeGuard
         Task { [weak self] in
             do {
@@ -515,7 +516,7 @@ final class FileEditorController: UIViewController {
                     if let refusal = guardAtWrite?() {
                         throw WriteRefused(sentence: refusal)
                     }
-                    try ProjectFileContent.write(text, to: url)
+                    try ProjectFileContent.write(text, to: url, expectedText: expectedText)
                 }.value
                 guard let self else { return }
                 isSaving = false

@@ -1,3 +1,4 @@
+import LurosCore
 import Foundation
 
 /// One entry of a project's folder, as the files page lists it and the
@@ -254,18 +255,24 @@ final class ProjectFiles {
     }
 
     func createFile(named name: String, in directory: String) throws {
+        let coordination = try ProjectWorkspaceLock.acquire(root: root, exclusive: false)
+        defer { coordination.finish() }
         let relative = directory.isEmpty ? name : directory + "/" + name
         try Data().write(to: url(of: relative), options: .withoutOverwriting)
         cache[directory] = nil
     }
 
     func createFolder(named name: String, in directory: String) throws {
+        let coordination = try ProjectWorkspaceLock.acquire(root: root, exclusive: false)
+        defer { coordination.finish() }
         let relative = directory.isEmpty ? name : directory + "/" + name
         try FileManager.default.createDirectory(at: url(of: relative), withIntermediateDirectories: false)
         cache[directory] = nil
     }
 
     func rename(_ file: ProjectFile, to name: String) throws {
+        let coordination = try ProjectWorkspaceLock.acquire(root: root, exclusive: false)
+        defer { coordination.finish() }
         let directory = file.relativePath.split(separator: "/").dropLast().joined(separator: "/")
         let destination = directory.isEmpty ? name : directory + "/" + name
         try FileManager.default.moveItem(at: url(of: file.relativePath), to: url(of: destination))
@@ -274,6 +281,8 @@ final class ProjectFiles {
     }
 
     func delete(_ file: ProjectFile) throws {
+        let coordination = try ProjectWorkspaceLock.acquire(root: root, exclusive: false)
+        defer { coordination.finish() }
         try FileManager.default.removeItem(at: url(of: file.relativePath))
         let directory = file.relativePath.split(separator: "/").dropLast().joined(separator: "/")
         collapse(file.relativePath)
@@ -284,6 +293,8 @@ final class ProjectFiles {
     /// that is already there becomes `name 2`, `name 3`, as Finder does.
     @discardableResult
     func transfer(_ file: ProjectFile, into directory: String, moving: Bool) throws -> String {
+        let coordination = try ProjectWorkspaceLock.acquire(root: root, exclusive: false)
+        defer { coordination.finish() }
         let destination = uniqueName(for: file.name, in: directory)
         let target = directory.isEmpty ? destination : directory + "/" + destination
         if moving {
@@ -348,7 +359,20 @@ enum ProjectFileContent {
 
     /// Writes it back where it was, and nowhere else: the file is the one
     /// the editor was opened on, and a save never creates a path.
-    static func write(_ text: String, to url: URL) throws {
+    static func write(_ text: String, to url: URL, expectedText: String? = nil) throws {
+        let coordination = try ProjectWorkspaceLock.projectRoot(containing: url).map { try ProjectWorkspaceLock.acquire(root: $0, exclusive: false) }
+        defer { coordination?.finish() }
+        let fileLease: ProjectWorkspaceLock.Lease?
+        if let root = ProjectWorkspaceLock.projectRoot(containing: url),
+           let path = CanonicalPath.resolve(url.path), let realRoot = CanonicalPath.resolve(root.path),
+           CanonicalPath.isCanonical(path, inside: realRoot) {
+            let relative = CanonicalPath.components(path).dropFirst(CanonicalPath.components(realRoot).count).joined(separator: "/")
+            fileLease = try ProjectWorkspaceLock.acquire(root: root, exclusive: true, resource: relative)
+        } else { fileLease = nil }
+        defer { fileLease?.finish() }
+        if let expectedText, try read(at: url) != expectedText {
+            throw NSError(domain: "Luros.FileConflict", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "The file changed. Reopen it before saving.")])
+        }
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 }

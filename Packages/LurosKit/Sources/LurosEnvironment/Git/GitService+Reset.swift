@@ -83,6 +83,8 @@ public extension GitService {
     /// `progress` {stage: fetching, then resetting}, then {remote, branch,
     /// commit, previousHead?, backupBranch?, projectFile}.
     func reset(_ target: ResetTarget, _ request: GitResetToRemoteRequest, reporter: TaskReporter) throws -> JSONValue {
+        let coordination = try coordinate(root: target.project.root)
+        defer { coordination.finish() }
         reporter.stage("fetching")
         _ = try mapped {
             try target.repository.fetchBranch(

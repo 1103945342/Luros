@@ -11,7 +11,7 @@ import Foundation
 /// and under Strict reaches another project only as the user approved.
 public struct ConversationCreateToolRequest: Sendable, Hashable, Codable {
     public var context: HostCallContext
-    /// The first message, read by the other agent as the user's.
+    /// The opener's assignment, attributed to the cooperating conversation.
     public var prompt: String
     public var title: String?
     /// Another project to open it in; nil for the session's own.
@@ -20,18 +20,21 @@ public struct ConversationCreateToolRequest: Sendable, Hashable, Codable {
     /// opens: the objective, the acceptance criteria and the steps that bound
     /// its work. Nil opens it with no brief; the host validates it again.
     public var brief: AgentDelegationBrief?
+    public var workItemID: String?
     public init(
         context: HostCallContext,
         prompt: String,
         title: String? = nil,
         target: ProjectIdentity? = nil,
         brief: AgentDelegationBrief? = nil,
+        workItemID: String? = nil,
     ) {
         self.context = context
         self.prompt = prompt
         self.title = title
         self.target = target
         self.brief = brief
+        self.workItemID = workItemID
     }
 }
 

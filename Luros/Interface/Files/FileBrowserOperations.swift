@@ -56,6 +56,8 @@ enum FileBrowserOperations {
 
     @discardableResult
     static func createFile(named name: String, in directory: URL, policy: FileBrowserPolicy) throws -> URL {
+        let coordination = try ProjectWorkspaceLock.projectRoot(containing: directory.appendingPathComponent("_new_")).map { try ProjectWorkspaceLock.acquire(root: $0, exclusive: false) }
+        defer { coordination?.finish() }
         let target = try destination(named: name, in: directory, policy: policy)
         do {
             try Data().write(to: target, options: .withoutOverwriting)
@@ -65,6 +67,8 @@ enum FileBrowserOperations {
 
     @discardableResult
     static func createFolder(named name: String, in directory: URL, policy: FileBrowserPolicy) throws -> URL {
+        let coordination = try ProjectWorkspaceLock.projectRoot(containing: directory.appendingPathComponent("_new_")).map { try ProjectWorkspaceLock.acquire(root: $0, exclusive: false) }
+        defer { coordination?.finish() }
         let target = try destination(named: name, in: directory, policy: policy)
         do {
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
@@ -78,6 +82,8 @@ enum FileBrowserOperations {
     /// folder; what it leads to never moves, and is not written through.
     @discardableResult
     static func rename(_ url: URL, to name: String, policy: FileBrowserPolicy) throws -> URL {
+        let coordination = try ProjectWorkspaceLock.projectRoot(containing: url).map { try ProjectWorkspaceLock.acquire(root: $0, exclusive: false) }
+        defer { coordination?.finish() }
         let source = url.path
         guard !CanonicalPath.containsNUL(source) else { throw FileBrowserFailure.invalidName }
         // A link that leads nowhere is still a name here, and one a new name
@@ -115,6 +121,8 @@ enum FileBrowserOperations {
     /// Removes the entry itself: a symbolic link goes, and what it pointed at
     /// stays.
     static func remove(_ url: URL, policy: FileBrowserPolicy) throws {
+        let coordination = try ProjectWorkspaceLock.projectRoot(containing: url).map { try ProjectWorkspaceLock.acquire(root: $0, exclusive: false) }
+        defer { coordination?.finish() }
         guard !CanonicalPath.containsNUL(url.path) else { throw FileBrowserFailure.invalidName }
         guard let effective = FileBrowserPolicy.effectivePath(of: url) else { throw FileBrowserFailure.missing }
         guard effective.path != "/" else { throw FileBrowserFailure.atRoot }
@@ -132,6 +140,10 @@ enum FileBrowserOperations {
         moving: Bool,
         policy: FileBrowserPolicy
     ) throws -> URL {
+        let roots = Set([ProjectWorkspaceLock.projectRoot(containing: url), ProjectWorkspaceLock.projectRoot(containing: directory.appendingPathComponent("_new_"))].compactMap { $0 })
+        var coordination: [ProjectWorkspaceLock.Lease] = []
+        defer { coordination.forEach { $0.finish() } }
+        for root in roots.sorted(by: { $0.path < $1.path }) { coordination.append(try ProjectWorkspaceLock.acquire(root: root, exclusive: false)) }
         guard let effective = FileBrowserPolicy.effectivePath(of: url) else { throw FileBrowserFailure.missing }
         let folder = try canonical(directory)
         if moving {

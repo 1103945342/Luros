@@ -543,72 +543,21 @@ struct DelegationHandlerChecks {
             .app, AgentDelegationRequest(sessionID: child, action: .blocked, expectedRevision: memberRevision),
         ))
 
-        // Only the assignment's opener disposes of it, and only its own.
-        refused("a child cannot cancel its assignment", try await call(
-            .worker(.agent, instance: child),
-            AgentDelegationRequest(
-                sessionID: child, action: .cancelAssignment,
-                expectedRevision: memberRevision, note: "The user ended it",
-            ),
-        ))
-        refused("a child cannot seal another group", try await call(
-            .worker(.agent, instance: child),
-            AgentDelegationRequest(
-                sessionID: opener, action: .seal,
-                expectedRevision: (try await assignments.read(opener: opener))?.groups.first?.revision ?? 0,
-            ),
-        ))
-        let cancelled = try succeeded("the opener cancels the assignment", try await call(
-            .worker(.agent, instance: opener),
-            AgentDelegationRequest(
-                sessionID: child, action: .cancelAssignment,
-                expectedRevision: memberRevision, note: "The user ended it",
-            ),
-        ))
-        check(cancelled.ledger?.groups.first?.assignments.first { $0.id == child }?.state == .cancelled,
-              "the ledger says cancelled")
-        check(await AgentReportRelay.shared.accountChanges.contains(opener), "the opener's account heard it")
-
-        // A terminal assignment takes no further mutation, and still reads.
-        let planRevision = try await store.record(child)?.plan.revision ?? 0
-        refused("a cancelled child cannot write", try await call(
-            .worker(.agent, instance: child),
-            AgentDelegationRequest(
-                sessionID: child, action: .admit, expectedRevision: planRevision,
-                tool: "file_write", path: "Sources/a.txt",
-            ),
-        ))
-        _ = try succeeded("a cancelled child can still read its plan", try await call(
-            .worker(.agent, instance: child), AgentDelegationRequest(sessionID: child, action: .read),
-        ))
-        let ledgerRead = try succeeded("the opener reads the whole account", try await call(
-            .worker(.agent, instance: opener), AgentDelegationRequest(sessionID: child, action: .read),
-        ))
-        check(ledgerRead.ledger != nil, "the opener's read carries the ledger")
-
-        // Seal fixes the membership, then the last working member is ended.
-        let groupRevision = try await assignments.read(opener: opener)?.groups.first?.revision ?? 0
-        let sealed = try succeeded("the opener seals the group", try await call(
-            .worker(.agent, instance: opener),
-            AgentDelegationRequest(sessionID: opener, action: .seal, expectedRevision: groupRevision),
-        ))
-        check(sealed.ledger?.groups.first?.isSealed == true, "the group is sealed")
-        do {
-            _ = try await assignments.register(child: UUID().uuidString, opener: opener, brief: brief)
-            fatalError("allowed: a member after seal")
-        } catch {
-            check(true, "a sealed group takes no new member")
+        // The implementation helpers above preserve the retired design's
+        // history. The live wire accepts reads only, even from its opener.
+        for action in [AgentDelegationRequest.Action.admit, .blocked, .review, .accept, .amend, .check,
+                       .acceptAssignment, .cancelAssignment, .failAssignment, .seal] {
+            refused("historical action \(action.rawValue) cannot execute", try await call(
+                .worker(.agent, instance: opener),
+                AgentDelegationRequest(sessionID: child, action: action, expectedRevision: memberRevision, note: "Historical")))
         }
-        let second = try await assignments.assignment(child: child2, opener: opener)
-        let final = try succeeded("the opener ends the remaining member", try await call(
-            .worker(.agent, instance: opener),
-            AgentDelegationRequest(
-                sessionID: child2, action: .failAssignment,
-                expectedRevision: second?.revision ?? 0, note: "The service went away",
-            ),
-        ))
-        check(final.ledger?.groups.first?.assignments.first { $0.id == child2 }?.state == .failed,
-              "the ledger says failed")
+        _ = try succeeded("the child reads its historical plan", try await call(
+            .worker(.agent, instance: child), AgentDelegationRequest(sessionID: child, action: .read)))
+        let ledgerRead = try succeeded("the opener reads the historical account", try await call(
+            .worker(.agent, instance: opener), AgentDelegationRequest(sessionID: child, action: .read)))
+        check(ledgerRead.ledger != nil, "the opener's read carries the ledger")
+        check(try await assignments.assignment(child: child, opener: opener)?.state == member?.state,
+              "wire requests leave the historical state unchanged")
 
         print("ok: \(count) delegation-handler checks")
     }

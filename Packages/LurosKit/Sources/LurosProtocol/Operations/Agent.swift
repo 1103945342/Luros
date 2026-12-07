@@ -117,9 +117,9 @@ public struct AgentSessionSummary: Codable, Sendable, Equatable {
 /// reaching another project takes the user's approval: an open or a prompt
 /// one the app gave for exactly it, a list or an attach one the app gave
 /// this session for that project. `agentApprove`, `agentSteer` and
-/// `agentCompact` stay the app's. At most `maximumOpenChildren` sessions an
-/// agent opened run in a project at once, and a chain of openings is at
-/// most `maximumDepth` deep.
+/// `agentCompact` stay the app's. Team recruitment has no numeric cap;
+/// members ask the leader for additional help. The constants below belong
+/// to the retired reservation helper and its historical tests.
 public enum AgentConversations {
     public static let maximumOpenChildren = 6
     /// A conversation the app opened is depth 0; one it opens is 1.
@@ -568,6 +568,8 @@ public struct AgentOpenRequest: OperationRequest {
     /// it works to; holding it grants nothing — every mutation is still the
     /// host's to enforce. Nil for a conversation with no delegation.
     public var delegationBrief: AgentDelegationBrief?
+    /// Existing team task to assign to a recruited member; no execution authority.
+    public var teamWorkItemID: String?
 
     public init(
         projectID: String? = nil,
@@ -593,6 +595,7 @@ public struct AgentOpenRequest: OperationRequest {
         origin: String? = nil,
         openerSessionID: String? = nil,
         delegationBrief: AgentDelegationBrief? = nil,
+        teamWorkItemID: String? = nil,
     ) {
         self.projectID = projectID
         self.projectName = projectName
@@ -617,6 +620,7 @@ public struct AgentOpenRequest: OperationRequest {
         self.origin = origin
         self.openerSessionID = openerSessionID
         self.delegationBrief = delegationBrief
+        self.teamWorkItemID = teamWorkItemID
     }
 }
 
@@ -727,6 +731,8 @@ public struct AgentPromptRequest: OperationRequest {
     /// dropped rather than read twice (its `key`). The batch travels with the
     /// message (`PendingMessage.reports`) so a reopened worker still holds it.
     public var reports: [AgentTurnReport]?
+    /// Host-written ordering for team delivery versus a newer Stop.
+    public var teamRevision: UInt64?
 
     public init(
         sessionID: String,
@@ -750,6 +756,7 @@ public struct AgentPromptRequest: OperationRequest {
         modelLimits: AgentModelLimits? = nil,
         modelParameters: AgentModelParameters? = nil,
         reports: [AgentTurnReport]? = nil,
+        teamRevision: UInt64? = nil,
     ) {
         self.sessionID = sessionID
         self.text = text
@@ -772,6 +779,7 @@ public struct AgentPromptRequest: OperationRequest {
         self.source = source
         self.delivery = delivery
         self.reports = reports
+        self.teamRevision = teamRevision
     }
 }
 
@@ -829,8 +837,10 @@ public struct AgentAbortRequest: OperationRequest {
     public typealias Response = Acknowledged
     public static let operation = AppOperation.agentAbort
     public var sessionID: String
-    public init(sessionID: String) {
+    public var teamRevision: UInt64?
+    public init(sessionID: String, teamRevision: UInt64? = nil) {
         self.sessionID = sessionID
+        self.teamRevision = teamRevision
     }
 }
 
@@ -897,13 +907,15 @@ public struct AgentQueueRequest: OperationRequest {
     public var messageID: UUID?
     public var text: String?
     public var order: [UUID]?
+    public var teamRevision: UInt64?
 
-    public init(sessionID: String, action: AgentQueueAction, messageID: UUID? = nil, text: String? = nil, order: [UUID]? = nil) {
+    public init(sessionID: String, action: AgentQueueAction, messageID: UUID? = nil, text: String? = nil, order: [UUID]? = nil, teamRevision: UInt64? = nil) {
         self.sessionID = sessionID
         self.action = action
         self.messageID = messageID
         self.text = text
         self.order = order
+        self.teamRevision = teamRevision
     }
 }
 

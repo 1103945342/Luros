@@ -103,6 +103,11 @@ actor ArtifactRegistry {
         return artifacts.last { $0.path == path }
     }
 
+    func belongsToProject(buildID: String, projectID: String) -> Bool {
+        loadIfNeeded()
+        return artifacts.contains { $0.buildID == buildID && $0.projectID == projectID }
+    }
+
     static func validID(_ id: String) -> Bool {
         !id.isEmpty && id.count <= 128 && !id.hasPrefix("file:") && !CanonicalPath.containsNUL(id) && !id.contains("/")
     }

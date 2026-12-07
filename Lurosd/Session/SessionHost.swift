@@ -21,6 +21,7 @@ final class SessionHost: @unchecked Sendable {
     let approvals: ApprovalLedger
     /// Persisted delegation authority, separate from worker-owned session files.
     let delegations: AgentDelegationStore
+    let teams: AgentTeamStore
     let assignments: AgentAssignmentStore
     /// Artifacts as build workers reported them.
     let artifacts: ArtifactRegistry
@@ -78,6 +79,7 @@ final class SessionHost: @unchecked Sendable {
         dataFolder = DataFolder(home: home)
         approvals = ApprovalLedger(directory: stateDirectory.appendingPathComponent("approvals", isDirectory: true))
         delegations = AgentDelegationStore(directory: stateDirectory.appendingPathComponent("agent-delegations", isDirectory: true))
+        teams = AgentTeamStore(directory: stateDirectory.appendingPathComponent("teams", isDirectory: true))
         assignments = AgentAssignmentStore(directory: stateDirectory.appendingPathComponent("agent-assignments", isDirectory: true))
         artifacts = ArtifactRegistry(file: stateDirectory.appendingPathComponent("artifacts.json"))
         installations = InstallationStore(
@@ -181,32 +183,11 @@ final class SessionHost: @unchecked Sendable {
 
         Task {
             let started = Date()
-            // Reports of the conversations an agent opened go back to the
-            // conversation that opened them: the relay reads the children's
-            // events from the feed below and hands each message to the opener
-            // on this host's own path, never through the app's.
-            await AgentReportRelay.shared.configure(state: stateDirectory, account: { [self] opener, reports in
-                // Reports remain claims. Persist them before freezing the account
-                // text; neither a turn nor its prose certifies acceptance.
-                let ledger = try await assignments.read(opener: opener)
-                for report in reports where ledger?.groups.contains(where: {
-                    $0.assignment(report.childSessionID) != nil
-                }) == true {
-                    _ = try await assignments.recordReport(report, opener: opener)
-                }
-                return (try await assignments.read(opener: opener))?.groups.map {
-                    AgentReportRelay.snapshotText($0.snapshot())
-                }.joined(separator: "\n") ?? "\nNo structured assignment ledger exists for this legacy conversation. Its turn is not acceptance.\n"
-            }, nextFinal: { [self] opener in
-                try await assignments.pendingFinalAccount(opener: opener)
-            }, nextStatus: { [self] opener in
-                try await assignments.read(opener: opener)?.groups.first?.snapshot()
-            }, acknowledgeFinal: { [self] opener, event in
-                _ = try await assignments.acknowledgeFinalAccount(opener: opener, eventID: event)
-            }) { [weak self] prompt in
-                guard let self else { return false }
-                return await self.deliverReportPrompt(prompt)
-            }
+            do { try await teams.recover() }
+            catch { NSLog("lurosd-session: team recovery failed; stored records retained: %@", String(describing: error)) }
+            // Historical report files remain readable, but never replay into
+            // current conversations. New project teams own their own outbox.
+            await AgentReportRelay.shared.configure(state: stateDirectory, suspendDelivery: true) { _ in false }
             // A worker's events and its exit, applied in the order they came:
             // a task per event lets a final `state` overtake the `artifact`
             // before it, and an exit overtake the `state` it followed.
@@ -234,11 +215,15 @@ final class SessionHost: @unchecked Sendable {
                     // written down before anything waits on a worker: the feed
                     // goes on with the next event.
                     if let appended, worker.role == .agent, let session = worker.key {
-                        await AgentReportRelay.shared.observed(
-                            sessionID: session,
-                            taskID: taskID,
-                            event: appended
-                        )
+                        if let entry = await AgentSessionTable.shared.entry(session) {
+                            do {
+                                try await teams.observed(project: entry.project.id, session: session,
+                                    task: taskID.rawValue, event: appended)
+                                if kind == "finished" {
+                                    Task { _ = await AgentTeamHandler.flush(project: entry.project.id, session: session, host: self) }
+                                }
+                            } catch { NSLog("lurosd-session: team event could not be persisted: %@", String(describing: error)) }
+                        }
                     }
                     await notices.relayed(record, kind: kind, payload: payload)
                     await petHUD.relayed(record, kind: kind, payload: payload)
@@ -256,6 +241,15 @@ final class SessionHost: @unchecked Sendable {
                         // what that conversation owed its opener is delivered
                         // when that conversation can take it.
                         if let session = worker.key {
+                            if let entry = await AgentSessionTable.shared.entry(session),
+                               let ended = await registry.record(entry.task.taskID) {
+                                do {
+                                    try await teams.observed(project: entry.project.id, session: session,
+                                        task: entry.task.taskID.rawValue,
+                                        event: TaskEvent(seq: ended.lastSeq, kind: "finished", payload: .object(["reason": .string("interrupted")])))
+                                    Task { _ = await AgentTeamHandler.flush(project: entry.project.id, session: session, host: self) }
+                                } catch { NSLog("lurosd-session: team interruption was not recorded: %@", String(describing: error)) }
+                            }
                             await AgentReportRelay.shared.workerExited(session: session)
                             await petHUD.workerExited(session: session)
                         }

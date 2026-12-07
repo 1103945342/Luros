@@ -447,6 +447,22 @@ the same executable in session mode; the workers are its children.
 
 ## Decisions
 
+- **Persistent project teams** (owner, 2026-12-07): the current contract is
+  `Documents/Plan/Team-Collaboration.md` above its historical boundary. Teams
+  belong to a continuing leader conversation, have independent tasks and a
+  separate public room, share the project directory, have no numeric member
+  cap and never form nested teams. Four typed operations (`agentTeamRead`,
+  `agentTeamUpdate`, `agentTeamMessage`, `agentTeamControl`) reach the host's
+  atomic team store. An old brief grants nothing and is no prerequisite for
+  reopening. Old ledgers are read-only and old report outboxes are suspended.
+  User stops persist before abort; fresh reader input is required for an
+  agent to resume. Historical events are never fresh completion or usage.
+  Deleted identities cannot be reopened by a delivery retry. Build coordination
+  is a cross-process project lease, not per-step execution admission; native
+  artifacts are recorded only after a final input digest check. Run the new
+  workspace/host checks as well as the full build gates; the validation debt
+  from the prepared-device environment is recorded in that contract.
+
 What `CHECKLIST.md` asked to be written down, and where the answer lives.
 
 - **The wire** (`Packages/LurosKit/Sources/LurosProtocol`) is a closed

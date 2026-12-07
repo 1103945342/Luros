@@ -1,3 +1,5 @@
+import CryptoKit
+import enum LurosCore.ProjectWorkspaceLock
 import Foundation
 import KWWKAI
 
@@ -10,8 +12,8 @@ struct ProjectFileTools: Sendable {
     /// shown under, as the system prompt names it, so a result can be read
     /// again; nil for the project, whose paths are shown relative to it.
     var shownRoot: String? = nil
-    /// Set for a conversation working to a delegation brief: writes go
-    /// through the descriptor-relative writer, never the shared one.
+    /// Descriptor-relative adapter retained for the retired brief tests.
+    /// Live team roles and file declarations never select execution authority.
     var confinedWriter: ConfinedWriter? = nil
 
     static let maxReadBytes = 512 * 1024
@@ -23,9 +25,8 @@ struct ProjectFileTools: Sendable {
 
     // MARK: - Writes
 
-    /// Writes the file: through the confined writer when this conversation
-    /// works to a delegation brief, and through the project's own writer
-    /// otherwise. `relative` is the canonical project-relative path.
+    /// Writes through the selected path-safe writer. `relative` is the
+    /// canonical project-relative path; no team declaration grants permission.
     private func commit(_ data: Data, to target: WriteTarget, relative: String, exclusive: Bool) throws {
         if let confinedWriter {
             try confinedWriter.write(data, to: relative, exclusive: exclusive)
@@ -37,9 +38,18 @@ struct ProjectFileTools: Sendable {
     func writeFile(_ arguments: JSONValue) throws -> String {
         let path = try arguments.requireString("path")
         let content = try arguments.requireString("content")
+        let coordination = try ProjectWorkspaceLock.acquire(root: URL(fileURLWithPath: root.path), exclusive: false)
+        defer { coordination.finish() }
         let target = try root.resolveForWrite(path)
+        let fileLease = try ProjectWorkspaceLock.acquire(root: URL(fileURLWithPath: root.path), exclusive: true, resource: root.relative(target.finalPath))
+        defer { fileLease.finish() }
         let relative = root.relative(target.finalPath)
-        let original = target.exists ? (try? readText(target.finalPath)) ?? "" : ""
+        let original = target.exists ? try readText(target.finalPath) : ""
+        if target.exists {
+            guard let expected = arguments.argString("expected_sha256"), expected == Self.digest(original) else {
+                throw ToolArgumentError("The file version is unknown or changed. Read it again and supply expected_sha256 from file_read before replacing the whole file.")
+            }
+        }
         try commit(Data(content.utf8), to: target, relative: relative, exclusive: false)
         let change = LineDiff.counts(old: original, new: content)
         return "\(target.exists ? "Replaced" : "Created") \(relative) (\(content.utf8.count) bytes, \(change))"
@@ -48,7 +58,11 @@ struct ProjectFileTools: Sendable {
     func createFile(_ arguments: JSONValue) throws -> String {
         let path = try arguments.requireString("path")
         let content = try arguments.requireString("content")
+        let coordination = try ProjectWorkspaceLock.acquire(root: URL(fileURLWithPath: root.path), exclusive: false)
+        defer { coordination.finish() }
         let target = try root.resolveForWrite(path)
+        let fileLease = try ProjectWorkspaceLock.acquire(root: URL(fileURLWithPath: root.path), exclusive: true, resource: root.relative(target.finalPath))
+        defer { fileLease.finish() }
         if target.exists {
             throw PathPolicyError.alreadyExists(path)
         }
@@ -64,7 +78,11 @@ struct ProjectFileTools: Sendable {
         let replaceAll = arguments.argBool("replace_all") ?? false
         guard !oldText.isEmpty else { throw ToolArgumentError("old_text is empty") }
 
+        let coordination = try ProjectWorkspaceLock.acquire(root: URL(fileURLWithPath: root.path), exclusive: false)
+        defer { coordination.finish() }
         let target = try root.resolveForWrite(path)
+        let fileLease = try ProjectWorkspaceLock.acquire(root: URL(fileURLWithPath: root.path), exclusive: true, resource: root.relative(target.finalPath))
+        defer { fileLease.finish() }
         let relative = root.relative(target.finalPath)
         guard target.exists else { throw PathPolicyError.notFound(path) }
         let original = try readText(target.finalPath)
@@ -88,6 +106,10 @@ struct ProjectFileTools: Sendable {
         return "Patched \(relative) (\(replaceAll ? occurrences : 1) replacement\(replaceAll && occurrences > 1 ? "s" : ""), \(change))\n\(diff)"
     }
 
+    private static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     // MARK: - Reads
 
     /// What file_read says of a file it cannot show, too large or not text.
@@ -108,7 +130,7 @@ struct ProjectFileTools: Sendable {
         let limit = max(1, arguments.argInt("limit") ?? 2000)
         guard offset <= max(lines.count, 1) else { return "(\(path) has \(lines.count) lines)" }
         let slice = lines[(offset - 1) ..< min(lines.count, offset - 1 + limit)]
-        var output = ""
+        var output = "SHA256: \(Self.digest(text))\n"
         for (index, line) in slice.enumerated() {
             output += "\(offset + index)\t\(line)\n"
         }

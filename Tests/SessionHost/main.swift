@@ -702,30 +702,15 @@ do {
             target: project,
         )
     }
-    // The brief is what bounds the work: prose alone grants nothing, and a
-    // brief the host would not accept is refused here, not at the first write.
-    expectError("an opened conversation with no brief is refused", code: .badRequest) {
-        _ = try AgentConversationRules.childOpen(AgentOpenRequest(prompt: "go"), opener: opener, target: project)
+    let ordinary = try AgentConversationRules.childOpen(AgentOpenRequest(prompt: "go"), opener: opener, target: project)
+    check(ordinary.delegationBrief == nil, "ordinary delegation requires no capability brief")
+    expectError("a project cannot hand work into another project", code: .denied) {
+        _ = try AgentConversationRules.childOpen(AgentOpenRequest(prompt: "go"), opener: opener, target: other)
     }
-    expectError("and one whose brief lists no steps", code: .badRequest) {
-        _ = try AgentConversationRules.childOpen(
-            AgentOpenRequest(
-                prompt: "go",
-                delegationBrief: AgentDelegationBrief(objective: "go", acceptance: ["it is done"], steps: []),
-            ),
-            opener: opener,
-            target: project,
-        )
-    }
-    // Another project: General Chat included, never a temporary one.
-    let crossChild = try AgentConversationRules.childOpen(
-        AgentOpenRequest(prompt: "Import the repository", delegationBrief: brief),
-        opener: opener,
-        target: other,
-    )
-    check(crossChild.projectID == other.id && crossChild.projectName == other.name && crossChild.approvalMode == .confirm, "a conversation opens in another project under the opener's mode")
     let temporaryProject = ResolvedProject(id: "temporary:\(UUID().uuidString)", name: "t", path: scratchPath)
     let general = await session("c-general", in: temporaryProject)
+    let crossChild = try AgentConversationRules.childOpen(
+        AgentOpenRequest(prompt: "Import the repository", delegationBrief: brief), opener: general, target: other)
     let fromGeneral = try AgentConversationRules.childOpen(
         AgentOpenRequest(prompt: "Import the repository", delegationBrief: brief),
         opener: general,
@@ -747,29 +732,8 @@ do {
         )
     }
     let deep = await session("c-deep", parent: "c-opener", depth: AgentConversations.maximumDepth)
-    expectError("a chain of openings stops at the maximum depth", code: .denied) {
-        _ = try AgentConversationRules.childOpen(
-            AgentOpenRequest(prompt: "go", delegationBrief: brief),
-            opener: deep,
-            target: project,
-        )
-    }
-    expectError("in another project too", code: .denied) {
-        _ = try AgentConversationRules.childOpen(
-            AgentOpenRequest(prompt: "go", delegationBrief: brief),
-            opener: deep,
-            target: other,
-        )
-    }
-    let middle = await session("c-middle", parent: "c-opener", depth: AgentConversations.maximumDepth - 1)
-    check(
-        (try? AgentConversationRules.childOpen(
-            AgentOpenRequest(prompt: "go", delegationBrief: brief),
-            opener: middle,
-            target: project,
-        )) != nil,
-        "one short of the depth still opens",
-    )
+    check((try? AgentConversationRules.childOpen(AgentOpenRequest(prompt: "go"), opener: deep, target: project)) != nil,
+          "historical lineage depth does not restrict an ordinary conversation; current team membership governs recruitment")
 
     // The approval an open or a message in another project spends: the
     // user's of exactly that call, its brief included.

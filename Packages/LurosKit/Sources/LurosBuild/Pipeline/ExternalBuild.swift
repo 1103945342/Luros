@@ -84,6 +84,12 @@ public enum ExternalBuild {
         reporter: BuildReporter,
         cancellation: BuildCancellation,
     ) throws -> ArtifactRecord {
+        let projectLease: ProjectWorkspaceLock.Lease
+        do {
+            projectLease = try ProjectWorkspaceLock.wait(root: inputs.projectRoot, cancelled: { cancellation.isCancelled },
+                waiting: { reporter.log("Waiting for active project edits to finish.") })
+        } catch is CancellationError { throw BuildCancelled() }
+        defer { projectLease.finish() }
         let work = inputs.workDirectory
         let packages = work.appendingPathComponent("package", isDirectory: true)
         let temporary = work.appendingPathComponent("tmp", isDirectory: true)

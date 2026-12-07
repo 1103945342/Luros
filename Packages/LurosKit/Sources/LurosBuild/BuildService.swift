@@ -20,6 +20,12 @@ public enum BuildService {
         reporter: BuildReporter,
         cancellation: BuildCancellation,
     ) throws -> Result {
+        let projectLease: ProjectWorkspaceLock.Lease
+        do {
+            projectLease = try ProjectWorkspaceLock.wait(root: inputs.projectRoot, cancelled: { cancellation.isCancelled },
+                waiting: { reporter.log("Waiting for active project edits to finish.") })
+        } catch is CancellationError { throw BuildCancelled() }
+        defer { projectLease.finish() }
         reporter.stage("check", product: nil)
         let check = ProjectCheck(
             store: store,
@@ -109,6 +115,15 @@ public enum BuildService {
         }
         if cancellation.isCancelled {
             throw BuildCancelled()
+        }
+        // Uncoordinated external editors cannot take our lock. Refuse a
+        // receipt when its inputs no longer match, including newly globbed files.
+        let finalCheck = ProjectCheck(store: store, catalog: inputs.catalog,
+            registry: StaticEnvironmentRegistry(toolchains: [inputs.toolchain], sdks: [inputs.sdk]),
+            installRoot: inputs.installRoot).run(root: inputs.projectRoot)
+        guard finalCheck.passed, finalCheck.digests?.build.digest == digests.build.digest,
+              finalCheck.digests?.packaging.digest == digests.packaging.digest else {
+            throw BuildFailure("the project changed during the build; coordinate source edits and build again")
         }
         let record = ArtifactRecord(
             version: ArtifactRecord.version,

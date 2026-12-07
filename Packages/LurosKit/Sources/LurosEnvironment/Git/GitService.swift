@@ -81,6 +81,8 @@ public struct GitService: Sendable {
     /// A repository for a project that has none, on `main`, keeping
     /// Luros's own files out as a new project's does.
     public func initialize(_ request: GitInitRequest) throws -> GitInitResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let project = try projects.locate(request.projectID)
         var metadata = stat()
         guard lstat(project.root.appendingPathComponent(".git").path, &metadata) != 0 else {
@@ -231,6 +233,8 @@ public struct GitService: Sendable {
     /// manifest holds more takes no repository that has one: that clashes
     /// as any file in the way does.
     public func cloneInto(_ request: GitCloneIntoRequest, into root: URL, reporter: TaskReporter) throws -> JSONValue {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         reporter.stage("fetching")
         let manifest = RepositoryManifest.forImport(into: root, projects: projects)
         let result = try mapped {
@@ -421,6 +425,8 @@ public struct GitService: Sendable {
     /// commit. A reconcile pull that stops on conflicts ends `conflict` with
     /// reason `mergeConflicts` after this event, with the paths in it.
     public func pull(_ target: RemoteTarget, reporter: TaskReporter) throws -> JSONValue {
+        let coordination = try coordinate(root: target.repository.workdir)
+        defer { coordination.finish() }
         reporter.stage("fetching")
         let result = try mapped {
             try target.repository.pull(
@@ -726,6 +732,16 @@ public struct GitService: Sendable {
         }
         project.root = URL(fileURLWithPath: resolved, isDirectory: true)
         return project
+    }
+
+    func coordinate(_ projectID: String, exclusive: Bool = false) throws -> ProjectWorkspaceLock.Lease {
+        let project = try locate(projectID)
+        return try coordinate(root: project.root, exclusive: exclusive)
+    }
+
+    func coordinate(root projectRoot: URL, exclusive: Bool = false) throws -> ProjectWorkspaceLock.Lease {
+        let root = ProjectWorkspaceLock.projectRoot(containing: projectRoot.appendingPathComponent("_coordination_")) ?? projectRoot
+        return try ProjectWorkspaceLock.acquire(root: root, exclusive: exclusive)
     }
 
     func open(_ projectID: String) throws -> (project: ProjectLocator.Project, repository: GitRepository) {

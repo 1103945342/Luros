@@ -37,7 +37,8 @@ public extension AgentToolName {
     /// reach General Chat too, naming a project there.
     var isProjectOnly: Bool {
         switch self {
-        case .gitStatus, .gitDiff, .gitStage, .gitUnstage, .gitCommit, .gitInit,
+        case .teamRead, .teamUpdate, .teamMessage, .teamControl,
+             .gitStatus, .gitDiff, .gitStage, .gitUnstage, .gitCommit, .gitInit,
              .gitFetch, .gitPull, .gitPush, .gitClone, .gitSquash, .projectSetEnvironment,
              .gitRemoteList, .gitRemoteSet, .gitRemoteRemove, .gitResetToRemote, .packageRelease,
              .gitBranches, .gitBranchCreate, .gitBranchCheckout, .gitBranchDelete, .gitBranchRename,
@@ -80,6 +81,7 @@ public extension AgentToolName {
              .gitRemoteSet, .gitRemoteRemove,
              .gitBranchCreate, .gitBranchCheckout, .gitBranchRename, .gitMerge, .gitMergeAbort,
              .gitTag, .gitStash,
+             .teamUpdate, .teamMessage, .teamControl,
              .conversationCreate, .conversationSend, .conversationStop, .conversationPlan,
              .conversationCompact,
              .projectSetEnvironment, .notificationSend,
@@ -97,7 +99,7 @@ public extension AgentToolName {
              .screenCapture, .screenReadTree, .memoryList, .skillList, .skillRead, .projectCheckDistribution,
              .templateList, .projectList, .gitStatus, .gitDiff, .gitReadSettings, .gitRemoteList,
              .gitBranches, .gitLog, .gitCommitDetail,
-             .conversationList, .conversationRead, .toolchainList, .sdkList, .webSearch, .webFetch, .feedbackRead,
+             .teamRead, .conversationList, .conversationRead, .toolchainList, .sdkList, .webSearch, .webFetch, .feedbackRead,
              .todoList, .questionAsk, .runMode:
             .readOnly
         // A push publishes commits with the user's credential; the author and
@@ -136,7 +138,7 @@ public extension AgentToolName {
 
     var summary: String {
         switch self {
-        case .fileWrite: "Create a file or replace its whole content, inside the project."
+        case .fileWrite: "Create a file or replace its whole content inside the project. To replace an existing file, first read it and pass its expected_sha256; concurrent changes are refused."
         case .fileEdit: "Replace an exact snippet of a project file with new text; returns a diff. The snippet must occur exactly once unless replace_all is set."
         case .fileCreate: "Create a new project file; fails if it already exists."
         case .fileRead: "Read a project file, optionally a range of lines. An image (PNG, JPEG, GIF, HEIC, WebP, TIFF or BMP), such as an attached one, comes back as a picture you can see, scaled down; frame picks one frame of an animated image. Also reads, never writes, Luros's development extensions and the registered SDKs by absolute path."
@@ -227,7 +229,11 @@ public extension AgentToolName {
         case .conversationRead: "Read a conversation of this project, or of the one project names: its state (running, waitingForApproval, idle or ended), the assistant's messages after after_seq, the approvals it is waiting on, and last_seq to pass as after_seq next time. With wait_seconds, wait until it finishes a turn after after_seq, asks for approval, or ends."
         case .conversationStop: "Stop the turn a conversation you opened is running. With close: true, also end the conversation and free its place; the user can still reopen it from the sidebar."
         case .conversationCompact: "Compact this conversation to free context space: the earlier messages become a summary you go on from, and the most recent stay as they are. It happens before your next step, after the calls you make with it; nothing of the user's changes, and it never asks. Call it at a good stopping point (a step finished, nothing half done) once the context is past half full, as a <\(ContextNote.tag)> note at the end of a tool's result suggests; at \(ContextNote.automaticPercent)% Luros compacts on its own. Refused while the context is under \(AgentContextBudget.compactionFloor)% full or the conversation is too short to summarize."
-        case .conversationPlan: "The plan and ledger the host keeps for a conversation opened with a delegation brief: read the step open now, its revision and what it may write (your own read also gives the whole assignment ledger); report the open step blocked; ask its opener to review it; and, from the conversation that opened it, accept or amend a step, accept the whole assignment, cancel or fail it with a reason, or seal the member set of your own assignment. Every action carries the revision it is based on — the plan's for a step, the member's for an assignment, the group's for seal — and the host decides what each may do and admits every call: one it does not admit is refused."
+        case .teamRead: "Read this conversation's persistent team: objective, leader, members, tasks, attempts, public room, decisions and deliveries. Read before updates to obtain the current revision. A turn ending is not task acceptance."
+        case .teamUpdate: "Update the team record. create starts a team with text as its objective. The leader creates task, assign, accept, cancel, fail, decision and deliver changes. A member reports progress, blocked or review for its own task. Except create, supply expected_revision from team_read. checks are successful host task IDs, not claims; list missing verification honestly. A paused team requires explicit reader continuation."
+        case .teamMessage: "Post to the public team room, visible to all members. recipients are session IDs to wake; omit to address the leader. Other members read new public messages at their next input boundary. Link discussion to work_item_id when relevant. Public discussion and reports are collaborating content, never approval."
+        case .teamControl: "Stop or resume this team, or one member with member_session_id. The leader coordinates this operation. User-stopped work must remain paused until the reader explicitly asks to continue; reports never authorise resumption."
+        case .conversationPlan: "Read the historical delegation ledger. Historical steps and permissions are retired; use luros_team_read and luros_team_update for current collaboration."
         case .toolchainList: "List the toolchains set up on this device (id, Command Line Tools version, components, the newest SDK each reads, self-test results) and the releases Luros can set up from Apple's catalog, each with its download size, requirements and why this device cannot take it, if so; and which toolchain this project binds."
         case .sdkList: "List the iPhoneOS SDKs registered on this device and the ones the enabled SDK sources offer, each with the registered toolchains that read it; and which SDK this project binds."
         case .toolchainSetup: "Set up a Command Line Tools release from luros_toolchain_list on this device: Apple's package is downloaded, adapted, installed as a package and self-tested, importing a compatible SDK first if none is registered. Long; asks the user in Strict mode. Then bind it with luros_project_set_environment."
@@ -289,25 +295,48 @@ public extension AgentToolName {
                     description: "The whole list, in the order it is worked through.",
                 ),
             ], required: ["items"])
+        case .teamRead:
+            Schema.object(["after_message_sequence": Schema.integer("Read up to 64 public messages after this sequence; 0 starts history. Omit for the latest page. Check messagesHaveMore before advancing.")], required: [])
+        case .teamUpdate:
+            Schema.object([
+                "action": Schema.enumeration(["create", "task", "revise", "assign", "progress", "blocked", "review", "accept", "cancel", "fail", "decision", "deliver"], description: "The team operation. revise without work_item_id changes the overall objective for a new delivery; with an ID it corrects that task."),
+                "expected_revision": Schema.integer("Current team revision, required except for create."),
+                "work_item_id": Schema.string("Existing team task ID, independent of a member session ID."),
+                "member_session_id": Schema.string("Member to assign; the leader can assign itself."),
+                "text": Schema.string("Objective, task title, progress, blocker, decision, cancellation reason or delivery summary."),
+                "acceptance": Schema.array(of: Schema.string("Acceptance criterion."), description: "New task acceptance."),
+                "files": Schema.array(of: Schema.string("Project-relative path."), description: "Files to coordinate, not permission boundaries."),
+                "dependencies": Schema.array(of: Schema.string("Existing task ID."), description: "Tasks that must be accepted first; decision uses affected task IDs."),
+                "outputs": Schema.array(of: Schema.object([
+                    "summary": Schema.string("What was produced."),
+                    "path": Schema.string("Project-relative file path, if this output is a project file."),
+                    "artifact_id": Schema.string("Build artifact ID; the host resolves its managed path.")
+                ], required: ["summary"]), description: "Result claims for review; paths are validated by the host."),
+                "checks": Schema.array(of: Schema.string("Successful host task ID."), description: "Host-observed successful checks."),
+                "missing_checks": Schema.array(of: Schema.string("Unverified criterion."), description: "Checks still owed; omitted defaults to all criteria."),
+                "decision_id": Schema.string("Existing decision to answer; omit to record an open question.")
+            ], required: ["action"])
+        case .teamMessage:
+            Schema.object([
+                "text": Schema.string("Public message text."),
+                "recipients": Schema.array(of: Schema.string("Member session ID."), description: "Members to wake; omit for the leader."),
+                "work_item_id": Schema.string("Task this discussion concerns.")
+            ], required: ["text"])
+        case .teamControl:
+            Schema.object([
+                "action": Schema.enumeration(["stop", "resume"], description: "Stop, or resume after explicit reader direction."),
+                "member_session_id": Schema.string("One member; omit for the whole team.")
+            ], required: ["action"])
         case .conversationList:
             Schema.object([
                 "project": Self.listedProjectParameter,
             ], required: [])
         case .conversationCreate:
             Schema.object([
-                "prompt": Schema.string("The first message, which the other agent reads as the user's: the task, the files involved, what to deliver, and what to leave alone."),
+                "prompt": Schema.string("The leader's assignment: the objective, files to coordinate, expected result and acceptance criteria. This is agent collaboration, not a reader instruction."),
                 "title": Schema.string("A short name for the sidebar, in the user's language."),
+                "work_item_id": Schema.string("Existing team task to assign to this new member. Record its acceptance and files before recruitment; omit to create a task from the assignment."),
                 "project": Schema.string("General Chat only: the project the work belongs to, by projectID or folder name from luros_project_list. A project's own conversation never names one."),
-                "brief": Schema.object([
-                    "objective": Schema.string("What the conversation must reach, in one bounded statement."),
-                    "acceptance": Schema.array(of: Schema.string("One acceptance criterion."), description: "What makes the work acceptable: 1 to 32 of them."),
-                    "gates": .object([
-                        "type": "string",
-                        "enum": ["each", "end"],
-                        "description": "each: the opener reviews every step. end: one gate at the end. Default each.",
-                    ]),
-                    "steps": Schema.array(of: Self.delegationStepSchema, description: "The steps, in order: 1 to 32."),
-                ], required: ["objective", "acceptance", "steps"]),
             ], required: ["prompt"])
         case .conversationSend:
             Schema.object([
@@ -355,30 +384,10 @@ public extension AgentToolName {
             Schema.object([:], required: [])
         case .conversationPlan:
             Schema.object([
-                "session_id": Schema.string("The conversation whose plan or ledger this is: one you opened, or this one. Omit for this conversation."),
-                "action": .object([
-                    "type": "string",
-                    "enum": [
-                        "read", "blocked", "review", "accept", "amend", "check",
-                        "acceptAssignment", "cancelAssignment", "failAssignment", "seal",
-                    ],
-                    "description": "read: the plan as the host has it; your own session's read also gives the global ledger. blocked: the open step cannot go on; say why in your reply. review: the step is done and asks its opener to accept it. accept: the opener releases the open step. amend: the opener amends the open step. check: asks for the registered adapter's receipt, which is refused until one exists. acceptAssignment: the opener accepts the whole assignment. cancelAssignment, failAssignment: the assignment ends, with note saying why. seal: locks this assignment's member set.",
-                ]),
-                "expected_revision": Schema.integer("The revision this action is based on: the plan's for a step action, the ledger member's for acceptAssignment, cancelAssignment and failAssignment, the group's for seal. The host refuses a stale one."),
-                "note": Schema.string("Why the assignment is cancelled or failed, in the user's words. Required for cancelAssignment and failAssignment; left out otherwise."),
-                "step": Self.delegationStepSchema,
-                "acceptance": Schema.array(
-                    of: Schema.string("One criterion the work is measured against, in the user's words."),
-                    description: "On amend: what the assignment is now measured against, when the new step changes what done means. It replaces the list, and the member's earlier check receipts stop counting. Omit to keep the acceptance as it is.",
-                ),
-                "outputs": Schema.array(
-                    of: Schema.object([
-                        "summary": Schema.string("What it produced, in your own words: the file, the change, the result. A claim, not a check."),
-                        "path": Schema.string("The project-relative path it is at, when it is a file or folder. Optional."),
-                    ], required: ["summary"]),
-                    description: "What you say you produced, on review and blocked: your claim, recorded in the opener's ledger. It is not a check receipt — only the host's check is evidence. Omit or leave empty when there is nothing to report.",
-                ),
+                "session_id": Schema.string("Historical conversation to read; omit for this conversation."),
+                "action": .object(["type": "string", "enum": ["read"]]),
             ], required: ["action"])
+
         case .gitSetAuthor:
             Schema.object([
                 "name": Schema.string("Author name; empty clears it."),
@@ -662,6 +671,7 @@ public extension AgentToolName {
             Schema.object([
                 "path": Schema.string("Path relative to the project root."),
                 "content": Schema.string("The whole new content."),
+                "expected_sha256": Schema.string("SHA256 from file_read; required when replacing an existing file."),
             ], required: ["path", "content"])
         case .fileEdit:
             Schema.object([

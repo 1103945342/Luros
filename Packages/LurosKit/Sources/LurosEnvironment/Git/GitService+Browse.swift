@@ -34,6 +34,8 @@ public extension GitService {
     }
 
     func checkoutBranch(_ request: GitBranchCheckoutRequest) throws -> GitBranchCheckoutResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         try Self.checkBranchName(request.name)
         if let remote = request.remote {
@@ -72,6 +74,8 @@ public extension GitService {
     }
 
     func merge(_ request: GitMergeRequest) throws -> GitMergeResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         guard !request.branch.isEmpty else { throw LurosError(.badRequest, "name the branch to merge") }
         // Only a merge commit needs an identity, so a fast-forward is not
@@ -95,6 +99,8 @@ public extension GitService {
     /// Keeps the checked-out branch's side of every conflicting path and
     /// commits the merge with it.
     func keepOurs(_ request: GitMergeKeepOursRequest) throws -> GitMergeResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         let paths = try mapped { try repository.conflictPaths() }
         guard !paths.isEmpty else {
@@ -112,6 +118,8 @@ public extension GitService {
     }
 
     func abortMerge(_ request: GitMergeAbortRequest) throws -> GitMergeAbortResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         try mapped { try repository.abortMerge() }
         return GitMergeAbortResponse()
@@ -211,6 +219,8 @@ public extension GitService {
     // MARK: Work tree
 
     func restore(_ request: GitRestoreRequest) throws -> GitRestoreResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let (project, repository) = try open(request.projectID)
         let paths = try browsePaths(request.paths, in: project)
         let source: GitRestoreSource = request.source == .head ? .head : .index
@@ -219,6 +229,8 @@ public extension GitService {
     }
 
     func deletePaths(_ request: GitDeletePathsRequest) throws -> GitDeletePathsResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let (project, repository) = try open(request.projectID)
         let paths = try browsePaths(request.paths, in: project)
         try mapped { try repository.deleteUntracked(paths) }
@@ -226,11 +238,15 @@ public extension GitService {
     }
 
     func appendIgnore(_ request: GitIgnoreAppendRequest) throws -> GitIgnoreAppendResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         return GitIgnoreAppendResponse(added: try mapped { try repository.appendIgnore(request.pattern) })
     }
 
     func reset(_ request: GitResetRequest) throws -> GitResetResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         let mode: GitResetMode = request.mode == .soft ? .soft : .mixed
         return GitResetResponse(commit: try mapped { try repository.reset(to: request.commit, mode: mode) })
@@ -247,6 +263,8 @@ public extension GitService {
     }
 
     func stashSave(_ request: GitStashSaveRequest) throws -> GitStashSaveResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         let stasher = try author(name: nil, email: nil, repository: repository)
         let message = request.message.flatMap {
@@ -258,6 +276,8 @@ public extension GitService {
     }
 
     func stashApply(_ request: GitStashApplyRequest) throws -> GitStashApplyResponse {
+        let coordination = try coordinate(request.projectID, exclusive: false)
+        defer { coordination.finish() }
         let repository = try open(request.projectID).repository
         return GitStashApplyResponse(conflicts: try mapped {
             try repository.stashApply(request.index, pop: request.pop)

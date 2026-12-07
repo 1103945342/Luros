@@ -49,6 +49,7 @@ actor AgentReportRelay {
         }
     }
 
+    private var deliveryEnabled = true
     private var outboxes: [String: Outbox] = [:]
     /// Child session -> the session that opened it.
     private var lineage: [String: String] = [:]
@@ -77,12 +78,13 @@ actor AgentReportRelay {
     private var nextStatus: (@Sendable (String) async throws -> AgentAssignmentSnapshot?)?
     private var acknowledgeFinal: (@Sendable (String, String) async throws -> Void)?
 
-    func configure(state: URL,
+    func configure(state: URL, suspendDelivery: Bool = false,
                    account: (@Sendable (String, [AgentTurnReport]) async throws -> String)? = nil,
                    nextFinal: (@Sendable (String) async throws -> AgentAssignmentFinalAccount?)? = nil,
                    nextStatus: (@Sendable (String) async throws -> AgentAssignmentSnapshot?)? = nil,
                    acknowledgeFinal: (@Sendable (String, String) async throws -> Void)? = nil,
                    deliver: @escaping @Sendable (AgentPromptRequest) async -> Bool) {
+        deliveryEnabled = !suspendDelivery
         self.account = account
         self.nextFinal = nextFinal
         self.nextStatus = nextStatus
@@ -106,6 +108,7 @@ actor AgentReportRelay {
         title: String?,
         openedByOpener: Bool
     ) {
+        guard deliveryEnabled else { return }
         if let title {
             titles[child] = title
         }
@@ -125,6 +128,7 @@ actor AgentReportRelay {
     /// The open of `child` failed: its prompt never reached it, so nothing is
     /// owed for the turn it would have started.
     func abandoned(child: String, task: TaskID) {
+        guard deliveryEnabled else { return }
         guard let opener = opener(of: child) else { return }
         commit(opener) { draft in
             draft.abandon(child: child, task: task.rawValue)
@@ -133,6 +137,7 @@ actor AgentReportRelay {
 
     /// The child's agent renamed its conversation.
     func retitled(session: String, title: String) {
+        guard deliveryEnabled else { return }
         titles[session] = title
     }
 
@@ -143,6 +148,7 @@ actor AgentReportRelay {
     /// outbox file stays on disk as the record of what was owed; the relay
     /// never recreates the conversation.
     func retired(session: String) async {
+        guard deliveryEnabled else { return }
         for token in Array(pendingStops.keys) where pendingStops[token]?.session == session {
             pendingStops.removeValue(forKey: token)
         }
@@ -175,6 +181,7 @@ actor AgentReportRelay {
     /// Called only after authorization and worker lookup, just before the RPC.
     /// The token belongs to this request; another failed request cannot clear it.
     func stopped(session: String, by: AgentTurnStoppedBy) async -> UUID? {
+        guard deliveryEnabled else { return nil }
         guard let entry = await AgentSessionTable.shared.entry(session),
               let opener = opener(of: session) else { return nil }
         let task = entry.task.taskID.rawValue
@@ -189,6 +196,7 @@ actor AgentReportRelay {
     /// If the turn already closed, annotate only that durable, unframed report.
     /// A failed save leaves its honest unknown/host attribution, not a false fact.
     func resolveStop(_ token: UUID?, accepted: Bool) {
+        guard deliveryEnabled else { return }
         guard let token, let pending = pendingStops.removeValue(forKey: token) else { return }
         if accepted {
             if let closing = pending.closing {
@@ -227,18 +235,21 @@ actor AgentReportRelay {
     /// The reader wrote to `opener` themselves: what their outbox still holds
     /// goes out behind their message.
     func readerInput(_ opener: String) {
+        guard deliveryEnabled else { return }
         schedule(opener)
     }
 
     /// The app opened `session` again: what its children reported while it was
     /// away goes out now, behind the reader's own action of coming back.
     func reopened(_ session: String) {
+        guard deliveryEnabled else { return }
         schedule(session)
     }
 
     /// A committed member disposition or group seal may owe a final account.
     /// Persist even an empty outbox before querying it, so recovery can find it.
     func accountChanged(_ opener: String) {
+        guard deliveryEnabled else { return }
         let known = outbox(opener)
         guard let file = known.file, !file.blocked, file.ledger.retired != true else { return }
         do { try file.store.save(file.ledger) }
@@ -254,6 +265,7 @@ actor AgentReportRelay {
     /// opened for it — waiting on disk is not work, and nothing here keeps the
     /// host up.
     func resume() {
+        guard deliveryEnabled else { return }
         guard let folder else { return }
         var folders = [folder]
         if let stateDirectory {
@@ -276,6 +288,7 @@ actor AgentReportRelay {
     /// says is written down before anything is delivered, and the delivery
     /// runs in a task of its own: the feed never waits on a worker.
     func observed(sessionID: String, taskID: TaskID, event: TaskEvent) async {
+        guard deliveryEnabled else { return }
         guard let opener = opener(of: sessionID) else { return }
         let report = await apply(event, child: sessionID, task: taskID.rawValue, opener: opener)
         if report != nil {
@@ -343,6 +356,7 @@ actor AgentReportRelay {
     /// `session`'s worker is gone: a turn it had not ended is interrupted, and
     /// a stop that never reached it does not name a later one.
     func workerExited(session: String) async {
+        guard deliveryEnabled else { return }
         close(session, task: nil, closing: nil, title: await title(of: session))
     }
 
@@ -350,6 +364,7 @@ actor AgentReportRelay {
     /// read ended with it — a worker that went away, a host that started
     /// again.
     func interrupted(session: String, task: TaskID, closing: UInt64) async {
+        guard deliveryEnabled else { return }
         close(session, task: task.rawValue, closing: closing, title: await title(of: session))
     }
 
@@ -420,6 +435,7 @@ actor AgentReportRelay {
     /// delivered. Answers whether what is on disk holds the change.
     @discardableResult
     private func commit(_ opener: String, _ change: (inout AgentReportLedger) -> Void) -> Bool {
+        guard deliveryEnabled else { return false }
         var outbox = outbox(opener)
         guard var file = outbox.file else { return false }
         let saved = file.commit(change)
@@ -458,6 +474,7 @@ actor AgentReportRelay {
     /// Asks for a delivery, in a task of its own. Nothing waits on it and
     /// nothing counts it: with no worker the outbox simply keeps the report.
     private func schedule(_ opener: String, resetRetry: Bool = true) {
+        guard deliveryEnabled else { return }
         var outbox = outbox(opener)
         // A deleted conversation is never delivered to: its file stays as the
         // record of what was owed, and no retry starts for it.

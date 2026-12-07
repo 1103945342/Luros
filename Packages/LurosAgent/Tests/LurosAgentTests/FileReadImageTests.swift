@@ -53,7 +53,8 @@ struct FileReadImageTests {
         #expect(image.mimeType == "image/jpeg")
         let source = try await read(["path": "Sources/Tweak.m", "frame": 2])
         #expect(source.content.count == 1)
-        #expect(text(source) == "1\tint a = 1;\n2\t\n")
+        #expect(text(source).hasPrefix("SHA256: "))
+        #expect(text(source).hasSuffix("\n1\tint a = 1;\n2\t\n"))
     }
 
     @Test
@@ -159,7 +160,8 @@ struct FileReadImageTests {
 
         let result = try await read(["path": "notes.txt"])
         #expect(result.content.count == 1)
-        #expect(text(result) == "1\tGIF89a is the format of the banner\n2\t\n")
+        #expect(text(result).hasPrefix("SHA256: "))
+        #expect(text(result).hasSuffix("\n1\tGIF89a is the format of the banner\n2\t\n"))
     }
 
     @Test

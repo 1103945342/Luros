@@ -4,6 +4,10 @@ import LurosProtocol
 import Foundation
 
 public extension ChannelHostBackend {
+    func teamRead(_ request: AgentTeamReadRequest) async throws -> AgentTeamResponse { try await service.agentTeamRead(request) }
+    func teamUpdate(_ request: AgentTeamUpdateRequest) async throws -> AgentTeamResponse { try await service.agentTeamUpdate(request) }
+    func teamMessage(_ request: AgentTeamMessageRequest) async throws -> AgentTeamResponse { try await service.agentTeamMessage(request) }
+    func teamControl(_ request: AgentTeamControlRequest) async throws -> AgentTeamResponse { try await service.agentTeamControl(request) }
     // MARK: conversations
 
     func conversationCreate(
@@ -44,6 +48,7 @@ public extension ChannelHostBackend {
                 prompt: request.prompt,
                 title: request.title,
                 delegationBrief: request.brief,
+                teamWorkItemID: request.workItemID,
             ))
         }
         return ConversationCreateToolResponse(

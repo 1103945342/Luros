@@ -140,6 +140,10 @@ public protocol AgentHostBackend: Sendable {
     /// The delegation plan the host keeps for a conversation an agent opened
     /// (`AgentDelegation`): read it, and the moves the host admits. The plan
     /// is the host's, never the worker's.
+    func teamRead(_ request: AgentTeamReadRequest) async throws -> AgentTeamResponse
+    func teamUpdate(_ request: AgentTeamUpdateRequest) async throws -> AgentTeamResponse
+    func teamMessage(_ request: AgentTeamMessageRequest) async throws -> AgentTeamResponse
+    func teamControl(_ request: AgentTeamControlRequest) async throws -> AgentTeamResponse
     func delegation(_ request: AgentDelegationRequest) async throws -> AgentDelegationResponse
     /// A project under `Projects/` by its projectID or folder name, for a
     /// conversation call that names another project; the host resolves it
@@ -351,4 +355,11 @@ public enum ApprovalEvidence: Sendable, Hashable, Codable {
     /// approved "for this session": the host accepts it only for a command
     /// and working directory it recorded a session grant for.
     public static let sessionRequestID = "session"
+}
+
+public extension AgentHostBackend {
+    func teamRead(_: AgentTeamReadRequest) async throws -> AgentTeamResponse { AgentTeamResponse(team: nil) }
+    func teamUpdate(_: AgentTeamUpdateRequest) async throws -> AgentTeamResponse { throw LurosError(.unavailable, "Teams are unavailable on this backend.") }
+    func teamMessage(_: AgentTeamMessageRequest) async throws -> AgentTeamResponse { throw LurosError(.unavailable, "Teams are unavailable on this backend.") }
+    func teamControl(_: AgentTeamControlRequest) async throws -> AgentTeamResponse { throw LurosError(.unavailable, "Teams are unavailable on this backend.") }
 }

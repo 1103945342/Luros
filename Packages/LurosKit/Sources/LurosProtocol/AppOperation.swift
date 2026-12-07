@@ -75,6 +75,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
 
     case agentOpen
     case agentDelegation
+    case agentTeamRead, agentTeamUpdate, agentTeamMessage, agentTeamControl
     case agentPrompt
     case agentGenerateImage
     case agentSteer
@@ -225,7 +226,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .confirmLoaded, .confirmLoadedAttach, .confirmLoadedCancel, .captureScreen, .readUITree, .uiAction,
              .devicePasscodeState, .devicePasscodeSave, .devicePasscodeRemove:
             .diagnostics
-        case .agentDelegation, .agentOpen, .agentPrompt, .agentGenerateImage, .agentSteer, .agentAbort, .agentCompact, .agentConfigure, .agentSetRunMode, .agentQueue, .agentApprove, .agentAttach, .agentList,
+        case .agentTeamRead, .agentTeamUpdate, .agentTeamMessage, .agentTeamControl, .agentDelegation, .agentOpen, .agentPrompt, .agentGenerateImage, .agentSteer, .agentAbort, .agentCompact, .agentConfigure, .agentSetRunMode, .agentQueue, .agentApprove, .agentAttach, .agentList,
              .agentClose, .agentRunCode, .agentCredentialImport, .agentAccountList, .agentProviderQuota, .agentSkillList,
              .agentRewritePrompt, .agentModelTest,
              .agentAPIConfiguration, .agentModelList,
@@ -303,6 +304,10 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .captureScreen: CaptureScreenRequest.self
         case .readUITree: ReadUITreeRequest.self
         case .uiAction: UIActionRequest.self
+        case .agentTeamRead: AgentTeamReadRequest.self
+        case .agentTeamUpdate: AgentTeamUpdateRequest.self
+        case .agentTeamMessage: AgentTeamMessageRequest.self
+        case .agentTeamControl: AgentTeamControlRequest.self
         case .agentDelegation: AgentDelegationRequest.self
         case .devicePasscodeState: DevicePasscodeStateRequest.self
         case .devicePasscodeSave: DevicePasscodeSaveRequest.self

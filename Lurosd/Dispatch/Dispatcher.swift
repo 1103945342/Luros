@@ -7,6 +7,8 @@ struct HostRequest: Sendable {
     var request: WireRequest
     var descriptors: [OwnedDescriptor]
     var caller: Caller
+    /// Internal metadata; never decoded from a peer payload.
+    var trustedTeamRevision: UInt64? = nil
 
     var operation: AppOperation {
         request.operation
