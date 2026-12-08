@@ -1,24 +1,27 @@
 extension BuiltInSkills {
     static let androidDevelopment = SkillDocument(
         name: "luros-android-development",
-        description: "Developing, building, signing, deploying, and debugging Android apps (.apk) on-device with Luros: templates, luros-project.json android config, OpenJDK 17 + Gradle 8.7 + NDK r27d runtime constraints, Release keystores, and Wireless ADB.",
+        description: "Developing, building, signing, deploying, and debugging Android apps (.apk) on-device with Luros: templates, customizable SDK/Gradle/NDK/CMake versions and JVM heap in luros-project.json, OpenJDK 17 runtime constraints, Release keystores, and Wireless ADB.",
         body: """
         # Android development on Luros
 
         Luros compiles standard Android Gradle projects into signed `.apk` artifacts
         directly on this iOS device using OpenJDK 17 (with `libwx_jit.dylib` W^X JIT
-        shim), Android SDK API 35, retargeted Build-Tools (`aapt2`), Gradle 8.7,
-        Wireless ADB (`adb`), and optional CMake 3.22.1 + selective `arm64-v8a`
-        NDK r27d. An Android project produces an `.apk`, never a `.deb` or `.ipa`.
+        shim), multiple side-by-side Android SDK Platforms (API 33–36), retargeted
+        Build-Tools (`34.0.0`, `35.0.1`, `36.0.0`), Gradle (`8.7`, `8.9`, `8.11.1`,
+        `8.13`), Wireless ADB (`adb`), and optional CMake (`3.22.1`, `3.31.6`) +
+        selective `arm64-v8a` NDK (`r26d`, `r27d`, `r28c`). An Android project
+        produces an `.apk`, never a `.deb` or `.ipa`.
 
         ## Checking the environment first
-        - Call `luros_android_status` before building or deploying to verify
-          `baseReady` (OpenJDK 17, Platform 35, Build-Tools 35.0.1, Platform-Tools,
-          Gradle 8.7) and, for C/C++ native projects, `ndkReady` (CMake 3.22.1,
-          Ninja, NDK r27d).
-        - If a required component is missing or its self-test failed, ask the user
-          to install or repair it in **Settings ▸ Environment ▸ Android** (a custom
-          or regional mirror such as Tencent Cloud can be selected there).
+        - Call `luros_android_status` before building or deploying to inspect
+          `baseReady`, `ndkReady`, installed `components`, and active
+          `defaultVersions` (`platform`, `buildTools`, `gradle`, `cmake`, `ndk`).
+        - Multiple versions of SDK Platforms, Build-Tools, Gradle, NDK, and CMake
+          can be installed side by side. If a project needs a specific version that
+          is not installed yet (or a component's self-test failed), ask the user to
+          install or switch defaults in **Settings ▸ Environment ▸ Android** (a
+          regional mirror such as Tencent Cloud can be selected there).
 
         ## Creating or importing an Android project
         - Use `luros_project_create` with one of the three built-in templates —
@@ -26,19 +29,34 @@ extension BuiltInSkills {
           - `com.fluoxetine.luros.android/kotlin-views` — Kotlin + Android Views
           - `com.fluoxetine.luros.android/kotlin-compose` — Kotlin + Jetpack Compose
           - `com.fluoxetine.luros.android/kotlin-ndk-cmake` — Kotlin + JNI / C++
-            via CMake and NDK r27d (`ndkEnabled: true`)
+            via CMake and NDK (`ndkEnabled: true`)
+        - Optional `values` accepted by `luros_project_create` for Android
+          templates (defaults to the user's active defaults in Android settings):
+          `applicationId`, `compileSdk`, `buildToolsVersion`, `gradleVersion`,
+          `ndkVersion`, `cmakeVersion`.
         - Each template writes `luros-project.json` with `"kind": "android"` and an
-          `"android"` block (`templateID`, `applicationId`, `module`, `compileSdk`,
-          `minSdk`, `targetSdk`, `ndkEnabled`, optional `extraGradleArgs`,
-          `keystoreID`).
+          `"android"` block supporting these customizable fields:
+          - `templateID`, `applicationId`, `module` (default `"app"`)
+          - `compileSdk`, `minSdk`, `targetSdk`
+          - `buildToolsVersion` (optional; pins a specific installed Build-Tools)
+          - `gradleVersion` (optional; pins a specific installed Gradle, e.g. `"8.11.1"`)
+          - `ndkEnabled`, `ndkVersion`, `cmakeVersion` (optional for C/C++ projects)
+          - `maxHeapMB` (optional integer in MiB, `256`–`4096`; overrides the
+            device-tiered default and `gradle.properties` `-Xmx`)
+          - `keystoreID` (optional managed Release keystore ID)
+          - `extraGradleArgs` (optional array of extra CLI flags passed to Gradle)
         - An imported Git repository containing `settings.gradle` or
           `settings.gradle.kts` and an application module (`com.android.application`)
-          is also detected automatically as an Android Gradle project.
+          is also detected automatically, reading `compileSdk`, `minSdk`,
+          `targetSdk`, `buildToolsVersion`, `ndkVersion`, `cmake` version, and
+          `gradle/wrapper/gradle-wrapper.properties` Gradle version.
 
         ## Building APKs (`luros_project_build`)
         - Always invoke `luros_project_build` rather than running Gradle manually in
-          `shell_run`. The pipeline sets `JAVA_HOME`, `ANDROID_HOME`,
-          `DYLD_INSERT_LIBRARIES` (`libwx_jit.dylib`), `LUROS_SH`, and passes:
+          `shell_run`. The pipeline resolves the project's declared versions (falling
+          back to the user's defaults, then highest installed), sets `JAVA_HOME`,
+          `ANDROID_HOME`, `DYLD_INSERT_LIBRARIES` (`libwx_jit.dylib`), `LUROS_SH`,
+          and passes:
           - `--no-daemon`, `--console=plain`
           - `-Dorg.gradle.native=false`, `-Dorg.gradle.vfs.watch=false`
           - `-Dkotlin.daemon.enabled=false`,
@@ -56,31 +74,38 @@ extension BuiltInSkills {
           **Distribute…** to share the `.apk`.
 
         ## On-device runtime constraints to respect
-        - **AGP & Kotlin versions**: Built-in templates target Gradle 8.7 with AGP
-          8.5.2, Kotlin 1.9.24, `compileSdk = 35`, `targetSdk = 35`, `minSdk = 24`.
-          Keep `android.suppressUnsupportedCompileSdk=35` in `gradle.properties`
-          when pairing AGP 8.5 with API 35.
-        - **Memory & JVM flags**: OpenJDK 17 runs on iOS with
+        - **SDK, Gradle & AGP versions**: Choose installed versions via
+          `luros-project.json` (`compileSdk`, `buildToolsVersion`, `gradleVersion`,
+          `ndkVersion`, `cmakeVersion`) and matching `build.gradle.kts` /
+          `gradle.properties`. Keep `android.suppressUnsupportedCompileSdk=<api>`
+          in `gradle.properties` if pairing an older AGP with a newer `compileSdk`.
+        - **Memory & JVM heap customization**: OpenJDK 17 runs on iOS with
           `-XX:-UseCompressedClassPointers -XX:-UseCompressedOops`. Luros sizes
-          the default Gradle heap by device RAM (`1024m` on 6 GB iPhones, `1536m`
-          on 8 GB, `2048m` on 12 GB+) and respects higher `-Xmx` values in
-          `gradle.properties` or an explicit `android.maxHeapMB` in
-          `luros-project.json`. Avoid spawning extra Kotlin/Gradle daemons and
-          keep parallel workers disabled under memory pressure.
-        - **Native / NDK ABI**: Selective NDK r27d installs the **`arm64-v8a`**
-          sysroot and Clang/LLD 18 alone. Restrict `ndk { abiFilters += "arm64-v8a" }`
-          in `app/build.gradle.kts` — requesting `armeabi-v7a`, `x86`, or `x86_64`
-          will fail because those sysroots are not downloaded.
+          the default Gradle heap by device RAM (`768m` on 4 GB, `1024m` on 6 GB,
+          `1536m` on 8 GB, `2048m` on 12 GB+, with `384m` Metaspace at `>= 1024m`).
+          For larger codebases, either set a higher `-Xmx<size>` in
+          `gradle.properties` (`org.gradle.jvmargs=-Xmx2048m ...`) — Luros honors
+          any higher value automatically — or set `"maxHeapMB": 1536` explicitly
+          inside `"android"` in `luros-project.json` to pin an exact ceiling
+          (`256`–`4096`). Keep Kotlin compiling `in-process` and avoid parallel
+          workers under memory pressure so only one JVM holds the heap.
+        - **Native / NDK ABI**: Selective NDK packages (`r26d`, `r27d`, `r28c`)
+          install the **`arm64-v8a`** sysroot and matching Clang/LLD alone.
+          Restrict `ndk { abiFilters += "arm64-v8a" }` in `app/build.gradle.kts` —
+          requesting `armeabi-v7a`, `x86`, or `x86_64` will fail because those
+          sysroots are not downloaded.
         - **First build downloads dependencies**: The first Gradle run downloads
-          Maven/AGP/Kotlin dependencies into the shared Gradle home cache; later
-          builds reuse that cache. Ensure network connectivity is available for the
-          first run or when adding new dependencies.
+          Maven/AGP/Kotlin dependencies into the shared Gradle cache
+          (`Android/gradle-home`, clearable in **Settings ▸ Storage ▸ Gradle
+          Cache**); later builds reuse that cache.
 
         ## Release signing
+        - Release builds require a signing config before building (checked in
+          `luros_project_check` with `purpose: "distribution"` and during build).
         - Create a managed RSA-2048 keystore in **Settings ▸ Environment ▸ Android**
-          (stored under `Android/keystores/<id>.jks`, never committed to git).
-        - Reference it via `android.keystoreID` in `luros-project.json` when doing
-          a `release` APK build.
+          or directly in **Distribute…** (stored under `Android/keystores/<id>.jks`,
+          never committed to git), and bind it via `android.keystoreID` in
+          `luros-project.json`.
 
         ## Wireless ADB deployment & debugging
         - Check connected devices with `luros_android_devices`.
