@@ -404,8 +404,8 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
     private func downloadFile(from url: URL, to destination: URL, label: String, reporter: TaskReporter) async throws {
         try reporter.checkCancelled()
         reporter.progress("downloading", completed: 0, total: nil, detail: label)
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 300
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 300)
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
 
         let taskBox = LockBox<URLSessionDownloadTask>()
         try await withTaskCancellationHandler {
@@ -444,9 +444,9 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
     private func probeRemoteArchiveSize(url: URL) async throws -> UInt64 {
         // 1. Try HEAD and inspect the raw Content-Length header directly
         // (iOS URLSession reports expectedContentLength == -1 on HEAD responses).
-        var headReq = URLRequest(url: url)
+        var headReq = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         headReq.httpMethod = "HEAD"
-        headReq.timeoutInterval = 60
+        headReq.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let (_, headResp) = try? await URLSession.shared.data(for: headReq),
            let http = headResp as? HTTPURLResponse,
            (200 ... 299).contains(http.statusCode)
@@ -463,9 +463,9 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         }
 
         // 2. Fallback: GET Range: bytes=0-0 and parse Content-Range: bytes 0-0/<total>.
-        var rangeReq = URLRequest(url: url)
+        var rangeReq = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        rangeReq.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         rangeReq.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        rangeReq.timeoutInterval = 60
         let (_, rangeResp) = try await URLSession.shared.data(for: rangeReq)
         if let http = rangeResp as? HTTPURLResponse,
            http.statusCode == 206,
@@ -503,9 +503,9 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
     }
 
     private func fetchRange(url: URL, start: UInt64, end: UInt64) async throws -> Data {
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 180)
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
-        req.timeoutInterval = 180
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse,
               (http.statusCode == 206 || http.statusCode == 200),
