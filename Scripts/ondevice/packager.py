@@ -347,11 +347,18 @@ def assemble_deb(env: BuildEnv, graph: BuildGraph, built_products: dict[str, Pat
     app_dir = payload_root / "Applications" / app_folder_name
     app_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Sync Luros binary + resources
+    # 1. Sync Luros binary + resources (+ optional libwx_jit.dylib runtime shim)
     luros_dst = app_dir / "Luros"
     luros_updated = _sync_file(built_products["Luros"], luros_dst)
     if luros_updated:
         luros_dst.chmod(0o755)
+    wx_shim = built_products.get("libwx_jit.dylib")
+    if wx_shim and wx_shim.is_file():
+        fw_dir = app_dir / "Frameworks"
+        fw_dir.mkdir(parents=True, exist_ok=True)
+        shim_dst = fw_dir / "libwx_jit.dylib"
+        if _sync_file(wx_shim, shim_dst):
+            shim_dst.chmod(0o755)
     _assemble_app_resources(env, graph, app_dir)
 
     # 2. Sync lurosd & all 5 workers
@@ -544,6 +551,13 @@ def deploy_inplace(
 
     if "Luros" in built_products:
         queue_if_changed(built_products["Luros"], app_dir / "Luros", "0755", f"{app_folder_name}/Luros", "Luros")
+    if "libwx_jit.dylib" in built_products:
+        queue_if_changed(
+            built_products["libwx_jit.dylib"],
+            app_dir / "Frameworks" / "libwx_jit.dylib",
+            "0755",
+            f"{app_folder_name}/Frameworks/libwx_jit.dylib",
+        )
     if "lurosd" in built_products:
         queue_if_changed(built_products["lurosd"], daemon_dst, "0755", daemon_name, "lurosd")
     for w in ALL_WORKERS:

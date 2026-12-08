@@ -1,3 +1,4 @@
+import ArchiveKit
 import LurosCore
 import LurosDebArchive
 import LurosProtocol
@@ -128,9 +129,12 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
                 try reporter.checkCancelled()
                 reporter.stage("extracting")
                 reporter.progress("extracting", completed: Int64(index), total: Int64(releases.count), detail: label)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try? FileManager.default.removeItem(at: dest)
+                }
                 for deb in debs {
                     try reporter.checkCancelled()
-                    try extractDeb(deb, into: dest)
+                    try extractDeb(deb, into: dest, work: work)
                 }
             case .selectiveNDKZip:
                 guard let url = release.resolvedURLs(mirrorBaseURL: mirror).first else {
@@ -437,18 +441,48 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         func get() -> T? { lock.withLock { value } }
     }
 
-    private func installSelectiveNDK(from url: URL, into destination: URL, label: String, reporter: TaskReporter) async throws {
-        reporter.progress("downloading", completed: 0, total: nil, detail: label)
+    private func probeRemoteArchiveSize(url: URL) async throws -> UInt64 {
+        // 1. Try HEAD and inspect the raw Content-Length header directly
+        // (iOS URLSession reports expectedContentLength == -1 on HEAD responses).
         var headReq = URLRequest(url: url)
         headReq.httpMethod = "HEAD"
-        let (_, headResp) = try await URLSession.shared.data(for: headReq)
-        guard let http = headResp as? HTTPURLResponse,
-              http.statusCode == 200,
-              http.expectedContentLength > 65536
-        else {
-            throw LurosError(.unavailable, "NDK server did not return archive size for Range download")
+        headReq.timeoutInterval = 60
+        if let (_, headResp) = try? await URLSession.shared.data(for: headReq),
+           let http = headResp as? HTTPURLResponse,
+           (200 ... 299).contains(http.statusCode)
+        {
+            if let clHeader = http.value(forHTTPHeaderField: "Content-Length"),
+               let cl = UInt64(clHeader.trimmingCharacters(in: .whitespacesAndNewlines)),
+               cl > 65536
+            {
+                return cl
+            }
+            if http.expectedContentLength > 65536 {
+                return UInt64(http.expectedContentLength)
+            }
         }
-        let total = UInt64(http.expectedContentLength)
+
+        // 2. Fallback: GET Range: bytes=0-0 and parse Content-Range: bytes 0-0/<total>.
+        var rangeReq = URLRequest(url: url)
+        rangeReq.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        rangeReq.timeoutInterval = 60
+        let (_, rangeResp) = try await URLSession.shared.data(for: rangeReq)
+        if let http = rangeResp as? HTTPURLResponse,
+           http.statusCode == 206,
+           let cr = http.value(forHTTPHeaderField: "Content-Range"),
+           let slash = cr.lastIndex(of: "/"),
+           let total = UInt64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespacesAndNewlines)),
+           total > 65536
+        {
+            return total
+        }
+
+        throw LurosError(.unavailable, "NDK server did not return archive size for Range download (\(url.host ?? ""))")
+    }
+
+    private func installSelectiveNDK(from url: URL, into destination: URL, label: String, reporter: TaskReporter) async throws {
+        reporter.progress("downloading", completed: 0, total: nil, detail: label)
+        let total = try await probeRemoteArchiveSize(url: url)
         let tail = try await fetchRange(url: url, start: total - 65536, end: total - 1)
         let (cdOffset, cdSize) = try AndroidRemoteZip.parseEOCD(tail: tail)
         let cd = try await fetchRange(url: url, start: cdOffset, end: cdOffset + cdSize - 1)
@@ -509,28 +543,87 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         try fm.moveItem(at: sourceDir, to: destination)
     }
 
-    private func extractDeb(_ deb: URL, into destination: URL) throws {
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let contents = try DebArchiveReader.contents(of: .path(deb.path))
+    private func extractDeb(_ deb: URL, into destination: URL, work: URL) throws {
         let fm = FileManager.default
-        for entry in contents.entries {
-            let trimmed = entry.path.hasPrefix("/") ? String(entry.path.dropFirst()) : entry.path
-            guard !trimmed.isEmpty, !trimmed.split(separator: "/").contains("..") else { continue }
-            let target = destination.appendingPathComponent(trimmed)
-            switch entry.kind {
-            case .directory:
-                try fm.createDirectory(at: target, withIntermediateDirectories: true)
-            case .file:
-                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if fm.fileExists(atPath: target.path) { try? fm.removeItem(at: target) }
-                try (entry.contents ?? Data()).write(to: target, options: .atomic)
-                chmod(target.path, mode_t(entry.mode & 0o777))
-            case let .symbolicLink(linkTarget):
-                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if (try? fm.attributesOfItem(atPath: target.path)) != nil { try? fm.removeItem(at: target) }
-                try fm.createSymbolicLink(atPath: target.path, withDestinationPath: linkTarget)
-            case .hardLink, .other:
-                continue
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+
+        // Stream the `data.tar.*` member out of the outer `.deb` `ar` container via libarchive
+        // (DebArchiveReader.contents defaults to contentsLimit = 0 and omits file payloads).
+        guard let outer = archive_read_new() else {
+            throw LurosError(.internal, "archive_read_new failed")
+        }
+        defer { archive_read_free(outer) }
+        archive_read_support_format_ar(outer)
+        guard archive_read_open_filename(outer, deb.path, 1 << 18) == ARCHIVE_OK else {
+            throw LurosError(.badRequest, "unable to open deb \(deb.lastPathComponent)")
+        }
+
+        var dataTarURL: URL?
+        var header: OpaquePointer?
+        while true {
+            let st = archive_read_next_header(outer, &header)
+            if st == ARCHIVE_EOF { break }
+            guard st == ARCHIVE_OK || st == ARCHIVE_WARN, let header else {
+                throw LurosError(.badRequest, "unable to read deb \(deb.lastPathComponent)")
+            }
+            let name = archive_entry_pathname(header).map { String(cString: $0) } ?? ""
+            if name == "data.tar" || name.hasPrefix("data.tar.") {
+                let outFile = work.appendingPathComponent("data-\(UUID().uuidString)-\(name)")
+                fm.createFile(atPath: outFile.path, contents: nil)
+                let fh = try FileHandle(forWritingTo: outFile)
+                defer { try? fh.close() }
+                let bufSize = 1 << 18
+                let buf = UnsafeMutableRawPointer.allocate(byteCount: bufSize, alignment: 16)
+                defer { buf.deallocate() }
+                while true {
+                    let n = archive_read_data(outer, buf, bufSize)
+                    if n == 0 { break }
+                    guard n > 0 else {
+                        throw LurosError(.badRequest, "failed reading \(name) from \(deb.lastPathComponent)")
+                    }
+                    try fh.write(contentsOf: UnsafeRawBufferPointer(start: buf, count: n))
+                }
+                dataTarURL = outFile
+                break
+            } else {
+                archive_read_data_skip(outer)
+            }
+        }
+
+        guard let dataTar = dataTarURL else {
+            throw LurosError(.badRequest, "deb \(deb.lastPathComponent) has no data.tar member")
+        }
+        defer { try? fm.removeItem(at: dataTar) }
+
+        let tempExtract = work.appendingPathComponent(".deb-extract-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempExtract, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempExtract) }
+        try ArchiveExtractor().extract(.path(dataTar.path), into: tempExtract)
+
+        // Merge extracted tree into destination (jre + jdk share usr/lib/jvm/java-17-openjdk/)
+        try mergeDirectory(from: tempExtract, into: destination)
+    }
+
+    private func mergeDirectory(from source: URL, into destination: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        let entries = try fm.contentsOfDirectory(atPath: source.path)
+        for name in entries {
+            let src = source.appendingPathComponent(name)
+            let dst = destination.appendingPathComponent(name)
+            let attrs = try fm.attributesOfItem(atPath: src.path)
+            let type = attrs[.type] as? FileAttributeType
+            if type == .typeDirectory {
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: dst.path, isDirectory: &isDir), !isDir.boolValue {
+                    try fm.removeItem(at: dst)
+                }
+                try mergeDirectory(from: src, into: dst)
+            } else {
+                if (try? fm.attributesOfItem(atPath: dst.path)) != nil {
+                    try fm.removeItem(at: dst)
+                }
+                try fm.moveItem(at: src, to: dst)
             }
         }
     }

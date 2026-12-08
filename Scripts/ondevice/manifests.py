@@ -794,6 +794,10 @@ def parse_xcodeproj_targets(pbxproj_path: Path) -> list[TargetSpec]:
         if prod_name in ("Luros", "lurosd"):
             spec.deps.append("XPC")
             spec.swift_flags.extend(["-I", "Shared/XPCShim"])
+            # Shared/AndroidRuntimeShim/wx_jit.c is a standalone DYLD_INSERT_LIBRARIES dylib,
+            # never compiled statically into Luros or lurosd.
+            if "AndroidRuntimeShim" not in spec.exclude:
+                spec.exclude.append("AndroidRuntimeShim")
         if prod_name == "Luros":
             spec.frameworks.extend([
                 "UIKit", "Foundation", "SwiftUI", "WidgetKit", "CoreGraphics",

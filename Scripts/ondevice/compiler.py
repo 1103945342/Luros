@@ -894,3 +894,52 @@ class BuildEngine:
         size_mb = out_bin.stat().st_size / 1_000_000
         print(f"  [Link]  {product_name:<28} signed ({size_mb:.1f} MB, {elapsed:.1f}s)", flush=True)
         return out_bin
+
+    def build_android_wx_shim(self) -> Path | None:
+        """Build Shared/AndroidRuntimeShim/wx_jit.c as a standalone signed arm64 libwx_jit.dylib."""
+        src = self.env.root / "Shared" / "AndroidRuntimeShim" / "wx_jit.c"
+        if not src.is_file():
+            return None
+        out_dylib = self.products_dir / "libwx_jit.dylib"
+        src_bytes = src.read_bytes()
+        digest = hashlib.sha256(src_bytes + self.env.target_triple.encode()).hexdigest()
+        with self._lock:
+            prev = self._state.get("dylib:libwx_jit", {})
+        if prev.get("digest") == digest and out_dylib.is_file():
+            return out_dylib
+
+        clang = self.env.tool("clang")
+        cmd = [
+            clang,
+            "-target", self.env.target_triple,
+            "-isysroot", self.env.sdk,
+            "-Wall", "-Wextra", "-O2",
+            f"-ffile-prefix-map={self.env.root}=.",
+            "-install_name", "@rpath/libwx_jit.dylib",
+            "-dynamiclib",
+            self.env.rel(src),
+            "-o", self.env.rel(out_dylib),
+        ]
+        code, out, elapsed = self._run(cmd)
+        if code != 0:
+            raise CompileError(f"libwx_jit.dylib: compile failed:\n{out}")
+
+        otool = self.env.tool("otool")
+        code_o, out_o, _ = self._run([otool, "-L", self.env.rel(out_dylib)])
+        if code_o == 0 and "libvroot" in out_o:
+            raise CompileError("libwx_jit.dylib: binary links libvroot (forbidden)!")
+
+        if self.env.config == "release":
+            self._run([self.env.tool("strip"), "-x", self.env.rel(out_dylib)])
+
+        ldid = self.env.tool("ldid")
+        code_s, out_s, _ = self._run([ldid, "-S", self.env.rel(out_dylib)])
+        if code_s != 0:
+            raise CompileError(f"libwx_jit.dylib: ldid signing failed:\n{out_s}")
+
+        with self._lock:
+            self._state["dylib:libwx_jit"] = {"digest": digest, "binary": str(out_dylib)}
+        self._save_state()
+        size_kb = out_dylib.stat().st_size / 1000
+        print(f"  [Dylib] {'libwx_jit.dylib':<28} signed ({size_kb:.1f} KB, {elapsed:.1f}s)", flush=True)
+        return out_dylib

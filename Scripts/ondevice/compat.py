@@ -225,6 +225,18 @@ def apply_dev_flavor(rel_path: str, text: str) -> str:
             '"com.fluoxetine.lurosd"',
             '"com.fluoxetine.lurosd.dev"',
         )
+    elif norm in (
+        "Packages/LurosKit/Sources/LurosEnvironment/Android/AndroidEnvironmentService.swift",
+        "Packages/LurosKit/Sources/LurosBuild/Pipeline/AndroidGradleBuild.swift",
+    ):
+        text = text.replace(
+            "/Applications/Luros.app/Frameworks/libwx_jit.dylib",
+            "/Applications/LurosDev.app/Frameworks/libwx_jit.dylib",
+        )
+        text = text.replace(
+            "/Applications/Luros.app/libwx_jit.dylib",
+            "/Applications/LurosDev.app/libwx_jit.dylib",
+        )
     elif norm == "Luros/DaemonClient.swift":
         text = text.replace(
             '"com.fluoxetine.luros.client"',

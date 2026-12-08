@@ -89,6 +89,9 @@ def cmd_package(args: argparse.Namespace) -> int:
         for p in products:
             print(f"\n=== Building product: {p} ({env.flavor}/{env.config}) ===", flush=True)
             built[p] = engine.link_product(p)
+        wx_shim = engine.build_android_wx_shim()
+        if wx_shim:
+            built["libwx_jit.dylib"] = wx_shim
     except CompileError as err:
         print(f"\nERROR: {err}", file=sys.stderr)
         return 1
@@ -125,6 +128,9 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         for p in products:
             print(f"\n=== Building product: {p} ({env.flavor}/{env.config}) ===", flush=True)
             built[p] = engine.link_product(p)
+        wx_shim = engine.build_android_wx_shim()
+        if wx_shim:
+            built["libwx_jit.dylib"] = wx_shim
     except CompileError as err:
         print(f"\nERROR: {err}", file=sys.stderr)
         return 1
