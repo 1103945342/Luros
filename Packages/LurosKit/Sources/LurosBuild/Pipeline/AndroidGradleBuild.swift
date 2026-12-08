@@ -115,7 +115,7 @@ public enum AndroidGradleBuild {
         let taskName = inputs.configuration == .debug
             ? ":\(inputs.project.config.module):assembleDebug"
             : ":\(inputs.project.config.module):assembleRelease"
-        let heapMB = runtime.resolvedHeapMB(for: inputs.project)
+        let explicitHeapMB = runtime.explicitHeapMB(for: inputs.project)
 
         var args: [String] = [
             taskName,
@@ -123,7 +123,12 @@ public enum AndroidGradleBuild {
             "--console=plain",
             "-Dorg.gradle.native=false",
             "-Dorg.gradle.vfs.watch=false",
-            "-Dorg.gradle.jvmargs=\(runtime.gradleJVMArgsString(tmpDir: tmpDir, heapMB: heapMB))",
+            "-Dorg.gradle.jvmargs=\(runtime.gradleJVMArgsString(tmpDir: tmpDir, explicitHeapMB: explicitHeapMB))",
+            // Kotlin Gradle Plugin reads project properties (`-P`), not JVM `-D`
+            // properties; passing `-P` forces compilation in-process inside the
+            // Gradle daemon JVM so it shares the full elastic heap and CompressedOops
+            // instead of spawning a separate constrained KotlinCompileDaemon.
+            "-Pkotlin.compiler.execution.strategy=in-process",
             "-Dkotlin.daemon.enabled=false",
             "-Dkotlin.compiler.execution.strategy=in-process",
             "-Pandroid.aapt2FromMavenOverride=\(runtime.aapt2.path)",
@@ -158,7 +163,7 @@ public enum AndroidGradleBuild {
             args.append(contentsOf: extra)
         }
 
-        var env = runtime.environment(tmpDir: tmpDir, heapMB: heapMB)
+        var env = runtime.environment(tmpDir: tmpDir)
         if inputs.configuration == .release, let signing = inputs.signing {
             env["LUROS_ANDROID_KEYSTORE"] = signing.keystorePath
             env["LUROS_ANDROID_KEY_ALIAS"] = signing.alias
@@ -167,7 +172,8 @@ public enum AndroidGradleBuild {
         }
 
         reporter.stage("gradle", product: inputs.project.config.module)
-        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk), JVM heap \(heapMB)m (CompressedOops+G1)")
+        let heapLabel = explicitHeapMB.map { "\($0)m" } ?? "auto (up to 80% RAM)"
+        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk), JVM heap \(heapLabel) (CompressedOops+G1)")
         let invocation: ToolInvocation
         if let launcherJar = runtime.gradleLauncherJar {
             let javaArgs = runtime.gradleLauncherJVMArguments(tmpDir: tmpDir)
@@ -300,34 +306,41 @@ public enum AndroidGradleBuild {
             ]
         }
 
-        public func gradleJVMArguments(tmpDir: URL, heapMB: Int? = nil) -> [String] {
-            let resolved = heapMB ?? recommendedHeapMB()
-            let metaspaceMB = metaspaceMB(forHeapMB: resolved)
-            return [
+        public func gradleJVMArguments(tmpDir: URL, explicitHeapMB: Int? = nil) -> [String] {
+            var args = [
                 "-XX:ReservedCodeCacheSize=64m",
                 "-XX:-UseCompressedClassPointers",
                 "-XX:+UseCompressedOops",
                 "-XX:+UseG1GC",
                 "-XX:+UseStringDeduplication",
-                "-Xmx\(resolved)m",
-                "-XX:MaxMetaspaceSize=\(metaspaceMB)m",
+                "-XX:MinHeapFreeRatio=10",
+                "-XX:MaxHeapFreeRatio=25",
+            ]
+            if let explicitHeapMB {
+                args.append("-Xmx\(explicitHeapMB)m")
+            } else {
+                args.append("-XX:MaxRAMPercentage=80.0")
+            }
+            args.append(contentsOf: [
                 "-Dfile.encoding=UTF-8",
                 "-Dorg.gradle.appname=gradle",
                 "-Dorg.gradle.native=false",
                 "-Djava.io.tmpdir=\(tmpDir.path)",
-            ]
+            ])
+            return args
         }
 
         /// Matching `org.gradle.jvmargs` value passed to Gradle's single-use daemon:
-        /// keeps `-XX:-UseCompressedClassPointers` (required on iOS) while enabling
-        /// `-XX:+UseCompressedOops` (~32% heap reduction) and G1 string deduplication.
-        public func gradleJVMArgsString(tmpDir: URL, heapMB: Int? = nil) -> String {
-            let resolved = heapMB ?? recommendedHeapMB()
-            let metaspaceMB = metaspaceMB(forHeapMB: resolved)
-            return "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops -XX:+UseG1GC -XX:+UseStringDeduplication -Xmx\(resolved)m -XX:MaxMetaspaceSize=\(metaspaceMB)m -Dfile.encoding=UTF-8 -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
+        /// keeps `-XX:-UseCompressedClassPointers` (required on iOS), enables
+        /// `-XX:+UseCompressedOops` (~32% heap reduction) + G1 string deduplication,
+        /// and leaves heap/Metaspace elastic (`-XX:MaxRAMPercentage=80.0`, no
+        /// `MaxMetaspaceSize` cap) unless the project explicitly sets `maxHeapMB`.
+        public func gradleJVMArgsString(tmpDir: URL, explicitHeapMB: Int? = nil) -> String {
+            let heapFlag = explicitHeapMB.map { "-Xmx\($0)m" } ?? "-XX:MaxRAMPercentage=80.0"
+            return "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops -XX:+UseG1GC -XX:+UseStringDeduplication -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 \(heapFlag) -Dfile.encoding=UTF-8 -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
         }
 
-        public func environment(tmpDir: URL, heapMB: Int? = nil) -> [String: String] {
+        public func environment(tmpDir: URL) -> [String: String] {
             let launcherOpts = "-XX:ReservedCodeCacheSize=32m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops -Xmx128m -XX:MaxMetaspaceSize=96m -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
             var env: [String: String] = [
                 "JAVA_HOME": javaHome.path,
@@ -343,7 +356,6 @@ public enum AndroidGradleBuild {
                 // while still keeping 32-bit CompressedOops for lower heap usage.
                 "JAVA_TOOL_OPTIONS": "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops",
             ]
-            _ = heapMB
             let prefix = installRoot == "/" ? "" : installRoot
             env["PATH"] = [
                 javaHome.appendingPathComponent("bin").path,
@@ -359,10 +371,15 @@ public enum AndroidGradleBuild {
             return env
         }
 
-        private func metaspaceMB(forHeapMB heapMB: Int) -> Int {
-            if heapMB >= 1536 { return 512 }
-            if heapMB >= 1024 { return 384 }
-            return 256
+        /// Returns an explicit heap cap only when the project deliberately sets
+        /// `android.maxHeapMB` in `luros-project.json`. Otherwise returns `nil`
+        /// so the JVM grows lazily on demand via `-XX:MaxRAMPercentage=80.0`
+        /// without hitting an artificial `-Xmx` or `MaxMetaspaceSize` ceiling.
+        public func explicitHeapMB(for project: ResolvedAndroidProject?) -> Int? {
+            guard let explicit = project?.config.maxHeapMB, explicit > 0 else {
+                return nil
+            }
+            return max(256, explicit)
         }
 
         public func recommendedMaxWorkers() -> Int {
@@ -381,58 +398,6 @@ public enum AndroidGradleBuild {
                 }
             }
             return false
-        }
-
-        /// Effective Gradle JVM heap size in MiB:
-        /// 1. Explicit `android.maxHeapMB` in `luros-project.json` (clamped 256...4096).
-        /// 2. Otherwise the larger of the device tier (`recommendedHeapMB`) and any
-        ///    `-Xmx...` configured in `gradle.properties` (clamped to 4096).
-        public func resolvedHeapMB(for project: ResolvedAndroidProject?) -> Int {
-            if let explicit = project?.config.maxHeapMB {
-                return min(4096, max(256, explicit))
-            }
-            let base = recommendedHeapMB()
-            if let root = project?.root,
-               let configured = Self.parseGradlePropertiesHeapMB(in: root)
-            {
-                return min(4096, max(base, configured))
-            }
-            return base
-        }
-
-        /// iOS reserves ~0.4–0.6 GiB for baseband/GPU carveouts, so a 6 GB iPhone
-        /// reports ~5.5 GiB (`hw.memsize`) and an 8 GB iPhone reports ~7.4 GiB.
-        /// Use floating-point GiB thresholds instead of integer truncation.
-        public func recommendedHeapMB() -> Int {
-            let gib = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
-            if gib >= 10.5 { return 2048 }
-            if gib >= 7.0 { return 1536 }
-            if gib >= 5.0 { return 1024 }
-            if gib >= 3.2 { return 768 }
-            return 512
-        }
-
-        private static func parseGradlePropertiesHeapMB(in root: URL) -> Int? {
-            let props = root.appendingPathComponent("gradle.properties")
-            guard let text = try? String(contentsOf: props, encoding: .utf8) else { return nil }
-            for rawLine in text.split(separator: "\n") {
-                let line = rawLine.trimmingCharacters(in: .whitespaces)
-                guard !line.hasPrefix("#"), line.hasPrefix("org.gradle.jvmargs") else { continue }
-                for token in line.split(whereSeparator: { $0.isWhitespace || $0 == "=" }) {
-                    guard token.hasPrefix("-Xmx"), token.count > 4 else { continue }
-                    let body = token.dropFirst(4)
-                    let digits = body.prefix(while: { $0.isNumber })
-                    guard let value = Int(digits), value > 0 else { continue }
-                    let unit = body.dropFirst(digits.count).lowercased()
-                    switch unit {
-                    case "g": return value * 1024
-                    case "m", "": return value
-                    case "k": return max(1, value / 1024)
-                    default: continue
-                    }
-                }
-            }
-            return nil
         }
     }
 

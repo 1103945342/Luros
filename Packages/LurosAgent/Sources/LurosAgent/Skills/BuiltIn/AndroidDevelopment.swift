@@ -41,8 +41,8 @@ extension BuiltInSkills {
           - `buildToolsVersion` (optional; pins a specific installed Build-Tools)
           - `gradleVersion` (optional; pins a specific installed Gradle, e.g. `"8.11.1"`)
           - `ndkEnabled`, `ndkVersion`, `cmakeVersion` (optional for C/C++ projects)
-          - `maxHeapMB` (optional integer in MiB, `256`–`4096`; overrides the
-            device-tiered default and `gradle.properties` `-Xmx`)
+          - `maxHeapMB` (optional integer in MiB; omit for automatic elastic heap
+            up to 80% of device RAM with unlimited Metaspace)
           - `keystoreID` (optional managed Release keystore ID)
           - `extraGradleArgs` (optional array of extra CLI flags passed to Gradle)
         - An imported Git repository containing `settings.gradle` or
@@ -79,16 +79,16 @@ extension BuiltInSkills {
           `ndkVersion`, `cmakeVersion`) and matching `build.gradle.kts` /
           `gradle.properties`. Keep `android.suppressUnsupportedCompileSdk=<api>`
           in `gradle.properties` if pairing an older AGP with a newer `compileSdk`.
-        - **Memory & JVM heap customization**: OpenJDK 17 runs on iOS with
-          `-XX:-UseCompressedClassPointers -XX:-UseCompressedOops`. Luros sizes
-          the default Gradle heap by device RAM (`768m` on 4 GB, `1024m` on 6 GB,
-          `1536m` on 8 GB, `2048m` on 12 GB+, with `384m` Metaspace at `>= 1024m`).
-          For larger codebases, either set a higher `-Xmx<size>` in
-          `gradle.properties` (`org.gradle.jvmargs=-Xmx2048m ...`) — Luros honors
-          any higher value automatically — or set `"maxHeapMB": 1536` explicitly
-          inside `"android"` in `luros-project.json` to pin an exact ceiling
-          (`256`–`4096`). Keep Kotlin compiling `in-process` and avoid parallel
-          workers under memory pressure so only one JVM holds the heap.
+        - **Memory & JVM heap**: OpenJDK 17 runs on iOS with
+          `-XX:-UseCompressedClassPointers -XX:+UseCompressedOops -XX:+UseG1GC -XX:+UseStringDeduplication`.
+          By default Luros sets **no fixed `-Xmx` or `MaxMetaspaceSize` cap**,
+          using `-XX:MaxRAMPercentage=80.0` with lazy page commit and heap
+          shrinking (`MinHeapFreeRatio=10`, `MaxHeapFreeRatio=25`), and forces
+          Kotlin in-process (`-Pkotlin.compiler.execution.strategy=in-process`)
+          so compilation shares the full elastic heap in one JVM. Only set
+          `"maxHeapMB"` inside `"android"` in `luros-project.json` if you
+          deliberately want a fixed ceiling. Keep parallel workers low under
+          memory pressure.
         - **Native / NDK ABI**: Selective NDK packages (`r26d`, `r27d`, `r28c`)
           install the **`arm64-v8a`** sysroot and matching Clang/LLD alone.
           Restrict `ndk { abiFilters += "arm64-v8a" }` in `app/build.gradle.kts` —
