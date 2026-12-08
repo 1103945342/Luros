@@ -55,6 +55,11 @@ final class ProjectDistributionController: TableController {
     /// Whether the description builds one app as an `.ipa`; read with the
     /// manifest, so the page offers no target for one.
     private var isIPA = false
+    /// Both `.ipa` and Android Gradle projects choose Debug or Release rather
+    /// than an iOS jailbreak bootstrap (`roothide` / `rootless`).
+    private var choosesConfiguration: Bool {
+        isIPA || method == .gradle
+    }
     /// Nil until the manifest is read; one that cannot build takes the
     /// targets away.
     private var method: ProjectBuildMethod?
@@ -117,7 +122,7 @@ final class ProjectDistributionController: TableController {
             case .packages:
                 String(localized: "Publish the selected packages to your package repository together, or share one. Each is the file its build made, unchanged.")
             case .target:
-                self?.isIPA == true
+                self?.choosesConfiguration == true
                     ? String(localized: "Choose Debug or Release, then tap “Build”.")
                     : String(localized: "Choose one target, then tap “Build”. To build the other target, come back and build again.")
             case .readiness:
@@ -339,7 +344,7 @@ final class ProjectDistributionController: TableController {
             sections.append((.packages, rows + [publish]))
         }
         if canBuild {
-            sections.append((.target, isIPA
+            sections.append((.target, choosesConfiguration
                 ? [BuildConfiguration.debug, .release].map { configuration in
                     RowContent(
                         row: .configuration(configuration),
@@ -520,6 +525,8 @@ final class ProjectDistributionController: TableController {
         guard !checking, let onPrepare else { return }
         let prompt = if method == .script {
             String(localized: "Prepare this workspace for distribution: run luros_project_check_distribution and fix everything it lists, and make sure its build script writes a release package for each target when LUROS_CONFIGURATION is release, with the package’s real name, identifier, author and a new version. Then tell me what you changed. Do not build yet.")
+        } else if method == .gradle {
+            String(localized: "Prepare this Android project for distribution: check luros_android_status, fix any Gradle or signing issues reported by project check, then tell me what you changed. Do not build yet.")
         } else if let target = selectedTarget, !isIPA {
             String(localized: "Prepare this project for distribution to \(target.rawValue): run luros_project_check_distribution, fix everything it lists (the package’s name, description, author and version, its identifiers, and the app’s icon if it has one), then tell me what you changed. Do not build yet.")
         } else {

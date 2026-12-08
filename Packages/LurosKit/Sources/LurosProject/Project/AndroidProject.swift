@@ -346,6 +346,7 @@ public enum AndroidProject {
     private static func gradleProperties() -> String {
         """
         org.gradle.daemon=false
+        org.gradle.jvmargs=-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx768m -XX:MaxMetaspaceSize=256m
         org.gradle.parallel=false
         org.gradle.workers.max=2
         org.gradle.native=false

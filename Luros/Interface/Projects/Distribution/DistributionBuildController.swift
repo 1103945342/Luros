@@ -437,6 +437,8 @@ final class DistributionBuildController: TableController {
                     .internal,
                     failure ?? (method == .script
                         ? String(localized: "The package could not be built. Check the build script’s log and try again.")
+                        : method == .gradle
+                        ? String(localized: "The APK could not be built. Check the Gradle build log and try again.")
                         : String(localized: "The package could not be built. Check the project’s build description and try again.")),
                 )
             }

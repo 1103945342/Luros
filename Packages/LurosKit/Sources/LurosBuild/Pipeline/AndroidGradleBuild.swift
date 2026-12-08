@@ -116,6 +116,7 @@ public enum AndroidGradleBuild {
             "--console=plain",
             "-Dorg.gradle.native=false",
             "-Dorg.gradle.vfs.watch=false",
+            "-Dorg.gradle.jvmargs=\(runtime.gradleJVMArgsString(tmpDir: tmpDir))",
             "-Dkotlin.daemon.enabled=false",
             "-Dkotlin.compiler.execution.strategy=in-process",
             "-Pandroid.aapt2FromMavenOverride=\(runtime.aapt2.path)",
@@ -271,14 +272,23 @@ public enum AndroidGradleBuild {
                 "-XX:-UseCompressedClassPointers",
                 "-XX:-UseCompressedOops",
                 "-Xmx\(heapMB)m",
+                "-XX:MaxMetaspaceSize=256m",
                 "-Dorg.gradle.appname=gradle",
                 "-Dorg.gradle.native=false",
                 "-Djava.io.tmpdir=\(tmpDir.path)",
             ]
         }
 
-        public func environment(tmpDir: URL) -> [String: String] {
+        /// Matching `org.gradle.jvmargs` value passed to Gradle so a single-use daemon
+        /// (if Gradle still spawns one under `--no-daemon`) never tries to reserve
+        /// compressed class space on iOS.
+        public func gradleJVMArgsString(tmpDir: URL) -> String {
             let heapMB = recommendedHeapMB()
+            return "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx\(heapMB)m -XX:MaxMetaspaceSize=256m -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
+        }
+
+        public func environment(tmpDir: URL) -> [String: String] {
+            let jvmArgs = gradleJVMArgsString(tmpDir: tmpDir)
             var env: [String: String] = [
                 "JAVA_HOME": javaHome.path,
                 "ANDROID_HOME": sdkRoot.path,
@@ -287,7 +297,10 @@ public enum AndroidGradleBuild {
                 "LUROS_SH": shellPath,
                 "TMPDIR": tmpDir.path,
                 "HOME": gradleHome.deletingLastPathComponent().path,
-                "GRADLE_OPTS": "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx\(heapMB)m -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)",
+                "GRADLE_OPTS": jvmArgs,
+                // Inherited by every forked child JVM (Gradle single-use daemon, Kotlin
+                // worker, R8/D8, apksigner) so none ever attempts compressed class space.
+                "JAVA_TOOL_OPTIONS": "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops",
             ]
             let prefix = installRoot == "/" ? "" : installRoot
             env["PATH"] = [
