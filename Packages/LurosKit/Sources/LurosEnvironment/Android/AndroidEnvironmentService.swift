@@ -680,9 +680,11 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
 
     private func runtimeEnv() -> [String: String] {
         let prefix = layout.installRoot == "/" ? "" : layout.installRoot
+        let shellCandidates = ["\(prefix)/usr/bin/dash", "\(prefix)/bin/sh", "\(prefix)/usr/bin/sh", "/bin/sh"]
+        let shellPath = shellCandidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "\(prefix)/usr/bin/dash"
         var env: [String: String] = [
             "HOME": layout.home,
-            "LUROS_SH": "\(prefix)/bin/sh",
+            "LUROS_SH": shellPath,
             "PATH": "\(prefix)/usr/bin:\(prefix)/bin:/usr/bin:/bin",
         ]
         let shimCandidates = [

@@ -150,12 +150,25 @@ public enum AndroidGradleBuild {
         }
 
         reporter.stage("gradle", product: inputs.project.config.module)
-        let invocation = ToolInvocation(
-            executable: runtime.gradleBin.path,
-            arguments: args,
-            workingDirectory: inputs.project.root.path,
-            environment: env
-        )
+        let invocation: ToolInvocation
+        if let launcherJar = runtime.gradleLauncherJar {
+            let javaArgs = runtime.gradleJVMArguments(tmpDir: tmpDir)
+                + ["-classpath", launcherJar.path, "org.gradle.launcher.GradleMain"]
+                + args
+            invocation = ToolInvocation(
+                executable: runtime.javaBin.path,
+                arguments: javaArgs,
+                workingDirectory: inputs.project.root.path,
+                environment: env
+            )
+        } else {
+            invocation = ToolInvocation(
+                executable: runtime.shellPath,
+                arguments: [runtime.gradleBin.path] + args,
+                workingDirectory: inputs.project.root.path,
+                environment: env
+            )
+        }
         log("$ \(invocation.displayLine)")
         let result = try ToolRunner.run(invocation, cancellation: cancellation, onLine: log)
         let diagnostics = parseDiagnostics(result.output, projectRoot: inputs.project.root.path)
@@ -243,12 +256,26 @@ public enum AndroidGradleBuild {
         public let javaBin: URL
         public let sdkRoot: URL
         public let gradleBin: URL
+        public let gradleLauncherJar: URL?
         public let gradleHome: URL
         public let aapt2: URL
         public let apksignerJar: URL
         public let shimDylib: URL?
         public let shellPath: String
         public let installRoot: String
+
+        public func gradleJVMArguments(tmpDir: URL) -> [String] {
+            let heapMB = recommendedHeapMB()
+            return [
+                "-XX:ReservedCodeCacheSize=64m",
+                "-XX:-UseCompressedClassPointers",
+                "-XX:-UseCompressedOops",
+                "-Xmx\(heapMB)m",
+                "-Dorg.gradle.appname=gradle",
+                "-Dorg.gradle.native=false",
+                "-Djava.io.tmpdir=\(tmpDir.path)",
+            ]
+        }
 
         public func environment(tmpDir: URL) -> [String: String] {
             let heapMB = recommendedHeapMB()
@@ -310,10 +337,15 @@ public enum AndroidGradleBuild {
         guard fm.fileExists(atPath: resolvedGradle.path) else {
             throw BuildFailure("Gradle 8.7 is not installed. Install the Android Base Suite in Settings ▸ Environment ▸ Android.")
         }
+        let gradleLibDir = resolvedGradle.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib", isDirectory: true)
+        let gradleLauncherJar: URL? = ((try? fm.contentsOfDirectory(atPath: gradleLibDir.path)) ?? [])
+            .sorted()
+            .first(where: { $0.hasPrefix("gradle-launcher-") && $0.hasSuffix(".jar") })
+            .map { gradleLibDir.appendingPathComponent($0) }
 
         let prefix = installRoot == "/" ? "" : installRoot
-        let shellCandidates = ["\(prefix)/bin/sh", "\(prefix)/usr/bin/sh", "/bin/sh"]
-        let shellPath = shellCandidates.first { fm.isExecutableFile(atPath: $0) } ?? "\(prefix)/bin/sh"
+        let shellCandidates = ["\(prefix)/usr/bin/dash", "\(prefix)/bin/sh", "\(prefix)/usr/bin/sh", "/bin/sh"]
+        let shellPath = shellCandidates.first { fm.isExecutableFile(atPath: $0) } ?? "\(prefix)/usr/bin/dash"
 
         let shimCandidates: [URL] = [
             URL(fileURLWithPath: "\(prefix)/Applications/Luros.app/Frameworks/libwx_jit.dylib"),
@@ -327,6 +359,7 @@ public enum AndroidGradleBuild {
             javaBin: javaBin,
             sdkRoot: sdkRoot,
             gradleBin: resolvedGradle,
+            gradleLauncherJar: gradleLauncherJar,
             gradleHome: dataFolder.androidGradleHome,
             aapt2: aapt2,
             apksignerJar: apksignerJar,
