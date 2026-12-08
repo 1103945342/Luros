@@ -40,6 +40,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         case name
         case outputFormat(ProjectOutputFormat)
         case androidEnvironment(AndroidRequirementState)
+        case androidVersion(AndroidComponentKind, selected: String, options: [String])
         case template(Choice, selected: Bool)
         case repository
 
@@ -48,6 +49,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             case .name: "name"
             case .outputFormat: "outputFormat"
             case .androidEnvironment: "androidEnvironment"
+            case let .androidVersion(kind, _, _): "androidVersion:" + kind.rawValue
             case let .template(choice, _): "template:" + choice.template.id
             case .repository: "repository"
             }
@@ -78,6 +80,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
     private var androidStatusChecking = true
     private var androidStatusError: String?
     private var androidStatusTask: Task<Void, Never>?
+    private var selectedAndroidVersions: [AndroidComponentKind: String] = [:]
     private let selectionFeedback = UISelectionFeedbackGenerator()
 
     private let nameField = UITextField()
@@ -108,6 +111,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
 
     private static let templateCellID = "template"
     private static let androidStatusCellID = "androidStatus"
+    private static let androidVersionCellID = "androidVersion"
 
     private lazy var dataSource = TableDataSource<Section, String, Row>(
         tableView: tableView,
@@ -125,6 +129,10 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         case let .androidEnvironment(state):
             let cell = table.dequeueReusableCell(withIdentifier: Self.androidStatusCellID, for: indexPath)
             configureAndroidStatus(cell, state: state)
+            return cell
+        case let .androidVersion(kind, selected, _):
+            let cell = table.dequeueReusableCell(withIdentifier: Self.androidVersionCellID, for: indexPath)
+            configureAndroidVersion(cell, kind: kind, selected: selected)
             return cell
         case let .template(choice, selected):
             let cell = table.dequeueReusableCell(withIdentifier: Self.templateCellID, for: indexPath)
@@ -153,6 +161,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         title = String(localized: "New Project")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: Self.templateCellID)
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: Self.androidStatusCellID)
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: Self.androidVersionCellID)
         tableView.keyboardDismissMode = .onDrag
         nameField.delegate = self
         // empty until typed in: the generated name is the placeholder, and
@@ -292,8 +301,12 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             guard !rows.isEmpty else { continue }
             if kind == .app, isIOSAppTemplate {
                 rows.append(.outputFormat(outputFormat))
-            } else if kind == .app, isAndroidTemplate, androidRequirementState != .ready {
-                rows.append(.androidEnvironment(androidRequirementState))
+            } else if kind == .app, isAndroidTemplate {
+                if androidRequirementState != .ready {
+                    rows.append(.androidEnvironment(androidRequirementState))
+                } else {
+                    rows.append(contentsOf: androidVersionRows())
+                }
             }
             sections.append((.kind(kind), rows))
             if kind == .workspace, importsRepository {
@@ -435,6 +448,97 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         cell.accessibilityLabel = [content.text, content.secondaryText].compactMap { $0 }.joined(separator: ", ")
     }
 
+    private func installedVersions(for kind: AndroidComponentKind) -> [String] {
+        let versions = (androidStatus?.components ?? [])
+            .filter { $0.kind == kind }
+            .map(\.version)
+        return Array(Set(versions)).sorted { lhs, rhs in
+            lhs.compare(rhs, options: .numeric) == .orderedDescending
+        }
+    }
+
+    private func resolvedAndroidVersion(for kind: AndroidComponentKind) -> String? {
+        let options = installedVersions(for: kind)
+        guard !options.isEmpty else { return nil }
+        if let picked = selectedAndroidVersions[kind], options.contains(picked) {
+            return picked
+        }
+        if let preferred = androidStatus?.defaultVersions?[kind.rawValue], options.contains(preferred) {
+            return preferred
+        }
+        return options.first
+    }
+
+    private func androidVersionRows() -> [Row] {
+        var kinds: [AndroidComponentKind] = [.platform, .gradle]
+        if isAndroidNDKTemplate {
+            kinds.append(contentsOf: [.ndk, .cmake])
+        }
+        return kinds.compactMap { kind in
+            let options = installedVersions(for: kind)
+            guard let selected = resolvedAndroidVersion(for: kind) else { return nil }
+            return .androidVersion(kind, selected: selected, options: options)
+        }
+    }
+
+    private static func androidVersionLabel(for kind: AndroidComponentKind) -> String {
+        switch kind {
+        case .platform: String(localized: "SDK Platform")
+        case .buildTools: String(localized: "Build-Tools")
+        case .gradle: String(localized: "Gradle")
+        case .ndk: String(localized: "NDK")
+        case .cmake: String(localized: "CMake")
+        case .jdk: String(localized: "OpenJDK")
+        case .platformTools: String(localized: "Platform-Tools")
+        }
+    }
+
+    private static func formatAndroidVersion(_ version: String, for kind: AndroidComponentKind) -> String {
+        kind == .platform ? "API \(version)" : version
+    }
+
+    private func configureAndroidVersion(_ cell: UITableViewCell, kind: AndroidComponentKind, selected: String) {
+        var content = UIListContentConfiguration.valueCell()
+        content.text = Self.androidVersionLabel(for: kind)
+        content.secondaryText = Self.formatAndroidVersion(selected, for: kind)
+        content.secondaryTextProperties.color = .secondaryLabel
+        cell.contentConfiguration = content
+        cell.accessoryView = nil
+        cell.accessoryType = .disclosureIndicator
+        cell.selectionStyle = .default
+    }
+
+    private func presentAndroidVersionPicker(
+        for kind: AndroidComponentKind,
+        selected: String,
+        options: [String],
+        at indexPath: IndexPath
+    ) {
+        let sheet = UIAlertController(
+            title: Self.androidVersionLabel(for: kind),
+            message: nil,
+            preferredStyle: .actionSheet,
+        )
+        for option in options {
+            let label = Self.formatAndroidVersion(option, for: kind)
+            let title = option == selected ? "\(label) ✓" : label
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.selectedAndroidVersions[kind] = option
+                self?.selectionFeedback.selectionChanged()
+                self?.updateRows()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Install More Versions…"), style: .default) { [weak self] _ in
+            self?.openAndroidEnvironmentSettings()
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        if let pop = sheet.popoverPresentationController, let cell = tableView.cellForRow(at: indexPath) {
+            pop.sourceView = cell
+            pop.sourceRect = cell.bounds
+        }
+        present(sheet, animated: true)
+    }
+
     private func openAndroidEnvironmentSettings() {
         let controller = AndroidEnvironmentController()
         if let nav = navigationController {
@@ -485,7 +589,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
 
     override func tableView(_: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
         switch dataSource.value(at: indexPath) {
-        case .template:
+        case .template, .androidVersion:
             return indexPath
         case let .androidEnvironment(state):
             return state == .checking ? nil : indexPath
@@ -511,6 +615,8 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             updateRows()
         case let .androidEnvironment(state) where state != .checking:
             openAndroidEnvironmentSettings()
+        case let .androidVersion(kind, selected, options):
+            presentAndroidVersionPicker(for: kind, selected: selected, options: options, at: indexPath)
         default:
             break
         }
@@ -595,9 +701,33 @@ final class NewProjectController: TableController, UITextFieldDelegate {
                 }
             }
             do {
+                var values: [String: JSONValue] = [:]
+                if isAndroidTemplate {
+                    if let platform = resolvedAndroidVersion(for: .platform) {
+                        values["compileSdk"] = .string(platform)
+                        let buildTools = installedVersions(for: .buildTools)
+                        if let matchingBT = buildTools.first(where: { $0.hasPrefix("\(platform).") }) {
+                            values["buildToolsVersion"] = .string(matchingBT)
+                        } else if let defaultBT = resolvedAndroidVersion(for: .buildTools) {
+                            values["buildToolsVersion"] = .string(defaultBT)
+                        }
+                    }
+                    if let gradle = resolvedAndroidVersion(for: .gradle) {
+                        values["gradleVersion"] = .string(gradle)
+                    }
+                    if isAndroidNDKTemplate {
+                        if let ndk = resolvedAndroidVersion(for: .ndk) {
+                            values["ndkVersion"] = .string(ndk)
+                        }
+                        if let cmake = resolvedAndroidVersion(for: .cmake) {
+                            values["cmakeVersion"] = .string(cmake)
+                        }
+                    }
+                }
                 let created = try await LurosService.app.projectCreate(ProjectCreateRequest(
                     templateID: entry.template.id,
                     name: name,
+                    values: values,
                     automaticallyName: automaticallyName,
                     outputFormat: isIOSAppTemplate ? outputFormat : nil,
                 ))

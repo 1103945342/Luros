@@ -86,17 +86,33 @@ public struct AndroidStatusResponse: Codable, Sendable, Equatable {
     public var ndkReady: Bool
     public var components: [AndroidInstalledComponent]
     public var mirrorBaseURL: String?
+    /// Active default version per component kind (`platform`, `buildTools`, `gradle`, `cmake`, `ndk`).
+    public var defaultVersions: [String: String]?
 
     public init(
         baseReady: Bool,
         ndkReady: Bool,
         components: [AndroidInstalledComponent],
-        mirrorBaseURL: String? = nil
+        mirrorBaseURL: String? = nil,
+        defaultVersions: [String: String]? = nil
     ) {
         self.baseReady = baseReady
         self.ndkReady = ndkReady
         self.components = components
         self.mirrorBaseURL = mirrorBaseURL
+        self.defaultVersions = defaultVersions
+    }
+}
+
+/// Updates preferred default versions (keyed by `AndroidComponentKind.rawValue`)
+/// among currently installed Android components.
+public struct AndroidSetDefaultsRequest: OperationRequest {
+    public typealias Response = AndroidStatusResponse
+    public static let operation = AppOperation.androidSetDefaults
+    public var defaultVersions: [String: String]
+
+    public init(defaultVersions: [String: String]) {
+        self.defaultVersions = defaultVersions
     }
 }
 
@@ -408,6 +424,10 @@ public extension LurosService {
 
     func androidKeystoreList() async throws -> AndroidKeystoreListResponse {
         try await send(AndroidKeystoreListRequest())
+    }
+
+    func androidSetDefaults(_ defaultVersions: [String: String]) async throws -> AndroidStatusResponse {
+        try await send(AndroidSetDefaultsRequest(defaultVersions: defaultVersions))
     }
 
     func androidKeystoreCreate(

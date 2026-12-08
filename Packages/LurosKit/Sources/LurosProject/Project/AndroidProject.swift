@@ -44,6 +44,10 @@ public struct AndroidProjectConfig: Codable, Sendable, Equatable {
     public var minSdk: Int
     public var targetSdk: Int
     public var ndkEnabled: Bool
+    public var buildToolsVersion: String?
+    public var gradleVersion: String?
+    public var ndkVersion: String?
+    public var cmakeVersion: String?
     public var keystoreID: String?
     public var extraGradleArgs: [String]?
 
@@ -55,6 +59,10 @@ public struct AndroidProjectConfig: Codable, Sendable, Equatable {
         minSdk: Int = 24,
         targetSdk: Int = 35,
         ndkEnabled: Bool = false,
+        buildToolsVersion: String? = nil,
+        gradleVersion: String? = nil,
+        ndkVersion: String? = nil,
+        cmakeVersion: String? = nil,
         keystoreID: String? = nil,
         extraGradleArgs: [String]? = nil
     ) {
@@ -65,6 +73,10 @@ public struct AndroidProjectConfig: Codable, Sendable, Equatable {
         self.minSdk = minSdk
         self.targetSdk = targetSdk
         self.ndkEnabled = ndkEnabled
+        self.buildToolsVersion = buildToolsVersion
+        self.gradleVersion = gradleVersion
+        self.ndkVersion = ndkVersion
+        self.cmakeVersion = cmakeVersion
         self.keystoreID = keystoreID
         self.extraGradleArgs = extraGradleArgs
     }
@@ -183,6 +195,13 @@ public enum AndroidProject {
         let appID = extractQuotedValue(keys: ["applicationId", "namespace"], in: buildText)
             ?? "com.luros.android.\(sanitizedIdentifierComponent(name))"
         let ndkEnabled = buildText.contains("externalNativeBuild")
+        let compileSdk = extractIntValue(keys: ["compileSdk", "compileSdkVersion"], in: buildText) ?? 35
+        let minSdk = extractIntValue(keys: ["minSdk", "minSdkVersion"], in: buildText) ?? 24
+        let targetSdk = extractIntValue(keys: ["targetSdk", "targetSdkVersion"], in: buildText) ?? compileSdk
+        let buildToolsVersion = extractQuotedValue(keys: ["buildToolsVersion"], in: buildText)
+        let ndkVersion = extractQuotedValue(keys: ["ndkVersion"], in: buildText)
+        let cmakeVersion = extractCMakeVersion(in: buildText)
+        let gradleVersion = extractWrapperGradleVersion(in: root)
         return ResolvedAndroidProject(
             projectID: projectID,
             name: name,
@@ -191,10 +210,14 @@ public enum AndroidProject {
                 templateID: nil,
                 applicationId: appID,
                 module: "app",
-                compileSdk: 35,
-                minSdk: 24,
-                targetSdk: 35,
-                ndkEnabled: ndkEnabled
+                compileSdk: compileSdk,
+                minSdk: minSdk,
+                targetSdk: targetSdk,
+                ndkEnabled: ndkEnabled,
+                buildToolsVersion: buildToolsVersion,
+                gradleVersion: gradleVersion,
+                ndkVersion: ndkVersion,
+                cmakeVersion: cmakeVersion
             ),
             autoDetected: true
         )
@@ -224,9 +247,15 @@ public enum AndroidProject {
         _ template: AndroidTemplateID,
         name: String,
         applicationId: String,
+        config: AndroidProjectConfig? = nil,
         into staging: URL
     ) throws {
         let fm = FileManager.default
+        let resolvedConfig = config ?? AndroidProjectConfig(
+            templateID: template.rawValue,
+            applicationId: applicationId,
+            ndkEnabled: template.requiresNDK
+        )
         let packagePath = applicationId.replacingOccurrences(of: ".", with: "/")
         let kotlinDir = staging.appendingPathComponent("app/src/main/java/\(packagePath)", isDirectory: true)
         let valuesDir = staging.appendingPathComponent("app/src/main/res/values", isDirectory: true)
@@ -235,8 +264,11 @@ public enum AndroidProject {
 
         try writeText(settingsGradleKts(name: name), to: staging.appendingPathComponent("settings.gradle.kts"))
         try writeText(rootBuildGradleKts(template: template), to: staging.appendingPathComponent("build.gradle.kts"))
-        try writeText(gradleProperties(), to: staging.appendingPathComponent("gradle.properties"))
-        try writeText(appBuildGradleKts(template: template, applicationId: applicationId), to: staging.appendingPathComponent("app/build.gradle.kts"))
+        try writeText(gradleProperties(compileSdk: resolvedConfig.compileSdk), to: staging.appendingPathComponent("gradle.properties"))
+        try writeText(
+            appBuildGradleKts(template: template, applicationId: applicationId, config: resolvedConfig),
+            to: staging.appendingPathComponent("app/build.gradle.kts")
+        )
         try writeText(manifestXML(), to: staging.appendingPathComponent("app/src/main/AndroidManifest.xml"))
         try writeText(stringsXML(appName: name), to: valuesDir.appendingPathComponent("strings.xml"))
         try writeText(gitignore(), to: staging.appendingPathComponent(".gitignore"))
@@ -289,14 +321,65 @@ public enum AndroidProject {
         for line in text.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             for key in keys where trimmed.hasPrefix(key) {
-                if let firstQuote = trimmed.firstIndex(of: "\""),
-                   let lastQuote = trimmed.lastIndex(of: "\""),
-                   firstQuote < lastQuote
-                {
-                    let value = String(trimmed[trimmed.index(after: firstQuote) ..< lastQuote])
-                    if !value.isEmpty { return value }
+                for quote in ["\"", "'"] {
+                    if let firstQuote = trimmed.firstIndex(of: Character(quote)),
+                       let lastQuote = trimmed.lastIndex(of: Character(quote)),
+                       firstQuote < lastQuote
+                    {
+                        let value = String(trimmed[trimmed.index(after: firstQuote) ..< lastQuote])
+                        if !value.isEmpty { return value }
+                    }
                 }
             }
+        }
+        return nil
+    }
+
+    private static func extractIntValue(keys: [String], in text: String) -> Int? {
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            for key in keys where trimmed.hasPrefix(key) {
+                let tail = trimmed.dropFirst(key.count)
+                guard let first = tail.first, first == " " || first == "=" || first == "(" else { continue }
+                let digits = tail.drop(while: { !$0.isNumber }).prefix(while: { $0.isNumber })
+                if let value = Int(digits), value > 0 { return value }
+            }
+        }
+        return nil
+    }
+
+    private static func extractCMakeVersion(in text: String) -> String? {
+        var inCMake = false
+        var depth = 0
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !inCMake, trimmed.hasPrefix("cmake"), trimmed.contains("{") {
+                inCMake = true
+                depth = 1
+                continue
+            }
+            if inCMake {
+                if trimmed.hasPrefix("version"), let ver = extractQuotedValue(keys: ["version"], in: trimmed) {
+                    return ver
+                }
+                depth += trimmed.filter { $0 == "{" }.count
+                depth -= trimmed.filter { $0 == "}" }.count
+                if depth <= 0 { inCMake = false }
+            }
+        }
+        return nil
+    }
+
+    private static func extractWrapperGradleVersion(in root: URL) -> String? {
+        let props = root.appendingPathComponent("gradle/wrapper/gradle-wrapper.properties")
+        guard let text = try? String(contentsOf: props, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("distributionUrl") else { continue }
+            guard let range = trimmed.range(of: "gradle-") else { continue }
+            let after = trimmed[range.upperBound...]
+            let version = after.prefix(while: { $0.isNumber || $0 == "." })
+            if !version.isEmpty { return String(version) }
         }
         return nil
     }
@@ -343,8 +426,9 @@ public enum AndroidProject {
         }
     }
 
-    private static func gradleProperties() -> String {
-        """
+    private static func gradleProperties(compileSdk: Int = 35) -> String {
+        let suppress = compileSdk >= 35 ? "\nandroid.suppressUnsupportedCompileSdk=\(compileSdk)" : ""
+        return """
         org.gradle.daemon=false
         org.gradle.jvmargs=-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx768m -XX:MaxMetaspaceSize=256m
         org.gradle.parallel=false
@@ -354,12 +438,22 @@ public enum AndroidProject {
         kotlin.daemon.enabled=false
         kotlin.compiler.execution.strategy=in-process
         android.useAndroidX=true
-        android.nonTransitiveRClass=true
-        android.suppressUnsupportedCompileSdk=35
+        android.nonTransitiveRClass=true\(suppress)
         """
     }
 
-    private static func appBuildGradleKts(template: AndroidTemplateID, applicationId: String) -> String {
+    private static func appBuildGradleKts(
+        template: AndroidTemplateID,
+        applicationId: String,
+        config: AndroidProjectConfig
+    ) -> String {
+        let compileSdk = config.compileSdk
+        let targetSdk = config.targetSdk
+        let minSdk = config.minSdk
+        let buildTools = config.buildToolsVersion ?? "35.0.1"
+        let ndkVersion = config.ndkVersion ?? "27.3.13750724"
+        let cmakeVersion = config.cmakeVersion ?? "3.22.1"
+
         switch template {
         case .kotlinViews:
             return """
@@ -370,13 +464,13 @@ public enum AndroidProject {
 
             android {
                 namespace = "\(applicationId)"
-                compileSdk = 35
-                buildToolsVersion = "35.0.1"
+                compileSdk = \(compileSdk)
+                buildToolsVersion = "\(buildTools)"
 
                 defaultConfig {
                     applicationId = "\(applicationId)"
-                    minSdk = 24
-                    targetSdk = 35
+                    minSdk = \(minSdk)
+                    targetSdk = \(targetSdk)
                     versionCode = 1
                     versionName = "1.0.0"
                 }
@@ -409,13 +503,13 @@ public enum AndroidProject {
 
             android {
                 namespace = "\(applicationId)"
-                compileSdk = 35
-                buildToolsVersion = "35.0.1"
+                compileSdk = \(compileSdk)
+                buildToolsVersion = "\(buildTools)"
 
                 defaultConfig {
                     applicationId = "\(applicationId)"
-                    minSdk = 24
-                    targetSdk = 35
+                    minSdk = \(minSdk)
+                    targetSdk = \(targetSdk)
                     versionCode = 1
                     versionName = "1.0.0"
                 }
@@ -454,14 +548,14 @@ public enum AndroidProject {
 
             android {
                 namespace = "\(applicationId)"
-                compileSdk = 35
-                buildToolsVersion = "35.0.1"
-                ndkVersion = "27.3.13750724"
+                compileSdk = \(compileSdk)
+                buildToolsVersion = "\(buildTools)"
+                ndkVersion = "\(ndkVersion)"
 
                 defaultConfig {
                     applicationId = "\(applicationId)"
-                    minSdk = 24
-                    targetSdk = 35
+                    minSdk = \(minSdk)
+                    targetSdk = \(targetSdk)
                     versionCode = 1
                     versionName = "1.0.0"
 
@@ -480,7 +574,7 @@ public enum AndroidProject {
                 externalNativeBuild {
                     cmake {
                         path = file("src/main/cpp/CMakeLists.txt")
-                        version = "3.22.1"
+                        version = "\(cmakeVersion)"
                     }
                 }
 
@@ -729,6 +823,13 @@ public extension ProjectStore {
         name: String,
         template: AndroidTemplateID,
         applicationId: String,
+        compileSdk: Int = 35,
+        minSdk: Int = 24,
+        targetSdk: Int? = nil,
+        buildToolsVersion: String? = nil,
+        gradleVersion: String? = nil,
+        ndkVersion: String? = nil,
+        cmakeVersion: String? = nil,
         automaticallyName: Bool = false
     ) throws -> ProjectCreateResponse {
         if let problem = ProjectName.validate(name) {
@@ -743,26 +844,37 @@ public extension ProjectStore {
         defer { try? FileManager.default.removeItem(at: staging) }
 
         let id = UUID().uuidString.lowercased()
+        let config = AndroidProjectConfig(
+            templateID: template.rawValue,
+            applicationId: applicationId,
+            module: "app",
+            compileSdk: compileSdk,
+            minSdk: minSdk,
+            targetSdk: targetSdk ?? compileSdk,
+            ndkEnabled: template.requiresNDK,
+            buildToolsVersion: buildToolsVersion,
+            gradleVersion: gradleVersion,
+            ndkVersion: template.requiresNDK ? ndkVersion : nil,
+            cmakeVersion: template.requiresNDK ? cmakeVersion : nil
+        )
         let manifest = AndroidProjectManifest(
             projectID: id,
             displayName: name,
             autoName: automaticallyName,
-            android: AndroidProjectConfig(
-                templateID: template.rawValue,
-                applicationId: applicationId,
-                module: "app",
-                compileSdk: 35,
-                minSdk: 24,
-                targetSdk: 35,
-                ndkEnabled: template.requiresNDK
-            )
+            android: config
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let manifestData = try encoder.encode(manifest)
         try manifestData.write(to: staging.appendingPathComponent(Self.projectFileName), options: .atomic)
 
-        try AndroidProject.writeTemplate(template, name: name, applicationId: applicationId, into: staging)
+        try AndroidProject.writeTemplate(
+            template,
+            name: name,
+            applicationId: applicationId,
+            config: config,
+            into: staging
+        )
         try EmptyRepository.make(in: staging)
         AndroidProject.appendGitExcludes(in: staging)
 

@@ -92,6 +92,10 @@ final class ServiceTableTests: XCTestCase {
             return Row(reply: AndroidKeystoreSummary(id: "release", alias: "release", relativePath: "keystores/release.jks", managed: true, createdAt: Date(timeIntervalSince1970: 0))) {
                 _ = try await $0.androidKeystoreCreate(id: "release", storePassword: "p", keyPassword: "p")
             }
+        case .androidSetDefaults:
+            return Row(reply: AndroidStatusResponse(baseReady: true, ndkReady: false, components: [])) {
+                _ = try await $0.androidSetDefaults(["gradle": "8.7"])
+            }
         case .extensionList:
             return Row(reply: ExtensionListResponse()) { _ = try await $0.extensionList() }
         case .projectCreate:

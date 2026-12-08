@@ -41,6 +41,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case androidLogcat
     case androidKeystoreList
     case androidKeystoreCreate
+    case androidSetDefaults
 
     case extensionList
     case projectCreate
@@ -232,7 +233,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .environmentAttach, .environmentCancel, .developmentTools,
              .androidStatus, .androidCatalog, .androidInstall, .androidRemove, .androidSelfTest,
              .androidDevices, .androidPair, .androidConnect, .androidInstallAPK, .androidLogcat,
-             .androidKeystoreList, .androidKeystoreCreate:
+             .androidKeystoreList, .androidKeystoreCreate, .androidSetDefaults:
             .environment
         case .extensionList, .projectCreate, .projectCheck, .projectRename, .projectConfigureObfuscation, .projectDelete: .project
         case .buildStart, .buildAttach, .buildCancel: .build
@@ -302,6 +303,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .androidLogcat: AndroidLogcatRequest.self
         case .androidKeystoreList: AndroidKeystoreListRequest.self
         case .androidKeystoreCreate: AndroidKeystoreCreateRequest.self
+        case .androidSetDefaults: AndroidSetDefaultsRequest.self
         case .extensionList: ExtensionListRequest.self
         case .projectCreate: ProjectCreateRequest.self
         case .projectCheck: ProjectCheckRequest.self

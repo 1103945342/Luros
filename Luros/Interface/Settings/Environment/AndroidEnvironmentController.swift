@@ -36,6 +36,54 @@ final class AndroidEnvironmentController: UITableViewController {
 
     private static let activeTasksDefaultsKey = "androidEnvironmentActiveTasks"
     private static let mirrorURLDefaultsKey = "androidEnvironmentMirrorBaseURL"
+    private static let ndkPresetIDs: Set<String> = ["cmake-3.22.1", "ndk-27.3.13750724"]
+
+    private enum ComponentEntry {
+        case category(AndroidComponentKind)
+        case single(AndroidCatalogItem)
+    }
+
+    private var componentEntries: [ComponentEntry] {
+        guard !catalog.isEmpty else { return [] }
+        var entries: [ComponentEntry] = [
+            .category(.platform),
+            .category(.buildTools),
+            .category(.gradle),
+            .category(.ndk),
+            .category(.cmake),
+        ]
+        if let jdk = catalog.first(where: { $0.kind == .jdk }) {
+            entries.append(.single(jdk))
+        }
+        if let pt = catalog.first(where: { $0.kind == .platformTools }) {
+            entries.append(.single(pt))
+        }
+        return entries
+    }
+
+    private static func categoryTitle(for kind: AndroidComponentKind) -> String {
+        switch kind {
+        case .platform: String(localized: "SDK Platforms")
+        case .buildTools: String(localized: "Build-Tools")
+        case .gradle: String(localized: "Gradle")
+        case .ndk: String(localized: "NDK")
+        case .cmake: String(localized: "CMake")
+        case .jdk: String(localized: "OpenJDK")
+        case .platformTools: String(localized: "Platform-Tools")
+        }
+    }
+
+    private static func categorySymbol(for kind: AndroidComponentKind) -> String {
+        switch kind {
+        case .platform: "square.stack.3d.up"
+        case .buildTools: "hammer"
+        case .gradle: "gearshape.2"
+        case .ndk: "cpu"
+        case .cmake: "wrench.and.screwdriver"
+        case .jdk: "cup.and.saucer"
+        case .platformTools: "antenna.radiowaves.left.and.right"
+        }
+    }
 
     private var status: AndroidStatusResponse?
     private var catalog: [AndroidCatalogItem] = []
@@ -251,7 +299,7 @@ final class AndroidEnvironmentController: UITableViewController {
                 self?.confirmBatchRemove(
                     title: String(localized: "Remove All Android Components?"),
                     message: String(localized: "Deletes all installed Android SDK, JDK, Gradle, and NDK components. Your projects and keystores are kept."),
-                    componentIDs: ["base", "ndk"]
+                    componentIDs: ["all"]
                 )
             })
             items.append(UIMenu(options: .displayInline, children: removeActions))
@@ -286,7 +334,7 @@ final class AndroidEnvironmentController: UITableViewController {
             }
             return String(localized: "Base Suite installs OpenJDK 17, Android API 35, Build-Tools, Gradle 8.7, and Wireless ADB. NDK adds CMake 3.22.1, Ninja, and selective arm64-v8a NDK r27d.")
         case .components:
-            return catalog.isEmpty ? nil : String(localized: "Tap any component to install, reinstall, inspect, or remove. Swipe left on an installed component to delete it.")
+            return catalog.isEmpty ? nil : String(localized: "Tap a category to install multiple versions, switch the default version, or remove unused ones.")
         case .devices:
             return String(localized: "Enable Wireless debugging in Developer options on your Android device, pair once, then connect over Wi-Fi. Tap a connected device to view Logcat.")
         default:
@@ -298,7 +346,7 @@ final class AndroidEnvironmentController: UITableViewController {
         switch Section(rawValue: section) {
         case .tasks: activeTasks.count
         case .overview: 4
-        case .components: max(1, catalog.count)
+        case .components: max(1, componentEntries.count)
         case .devices: devices.count + 2
         case .signing: keystores.count + 2
         case nil: 0
@@ -332,8 +380,8 @@ final class AndroidEnvironmentController: UITableViewController {
                 } else if let status {
                     let base = status.baseReady ? String(localized: "Base Ready") : String(localized: "Base Not Installed")
                     let ndk = status.ndkReady ? String(localized: "NDK Ready") : String(localized: "NDK Optional")
-                    let total = max(catalog.count, status.components.count)
-                    let countText = total > 0 ? " (\(status.components.count)/\(total))" : ""
+                    let count = status.components.count
+                    let countText = count > 0 ? " (\(String(localized: "\(count) installed")))" : ""
                     content.secondaryText = "\(base) · \(ndk)\(countText)"
                 } else {
                     content.secondaryText = String(localized: "Unavailable")
@@ -354,7 +402,7 @@ final class AndroidEnvironmentController: UITableViewController {
                 content.imageProperties.tintColor = busyAction ? .secondaryLabel : view.tintColor
                 cell.selectionStyle = busyAction ? .none : .default
             case 2:
-                let ndkBytes = catalog.filter { !$0.requiredForBase }.reduce(Int64(0)) { $0 + $1.downloadBytes }
+                let ndkBytes = catalog.filter { Self.ndkPresetIDs.contains($0.id) }.reduce(Int64(0)) { $0 + $1.downloadBytes }
                 content.text = status?.ndkReady == true
                     ? String(localized: "Reinstall NDK & CMake")
                     : String(localized: "Install NDK & CMake")
@@ -381,33 +429,64 @@ final class AndroidEnvironmentController: UITableViewController {
             }
 
         case .components:
-            if catalog.isEmpty {
+            let entries = componentEntries
+            if entries.isEmpty {
                 content.text = loading ? String(localized: "Loading catalog…") : String(localized: "No components available")
                 content.textProperties.color = .secondaryLabel
                 cell.selectionStyle = .none
             } else {
-                let item = catalog[indexPath.row]
-                let installed = status?.components.first { $0.id == item.id }
-                content.text = item.displayName
-                let sizeText = ByteCountFormatter.string(fromByteCount: item.downloadBytes, countStyle: .file)
-                if let installed {
-                    let testMark = installed.selfTestPassed
-                        ? String(localized: "Verified")
-                        : String(localized: "Check Failed")
-                    content.secondaryText = "\(String(localized: "Installed")) · \(installed.version) · \(testMark)"
-                    content.secondaryTextProperties.color = installed.selfTestPassed ? .secondaryLabel : .systemOrange
-                    content.image = UIImage(
-                        systemName: installed.selfTestPassed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-                    )
-                    content.imageProperties.tintColor = installed.selfTestPassed ? .systemGreen : .systemOrange
+                switch entries[indexPath.row] {
+                case let .category(kind):
+                    let installed = status?.components.filter { $0.kind == kind } ?? []
+                    let defaultVer = status?.defaultVersions?[kind.rawValue]
+                    content.text = Self.categoryTitle(for: kind)
+                    content.image = UIImage(systemName: Self.categorySymbol(for: kind))
+                    if installed.isEmpty {
+                        content.secondaryText = String(localized: "Not Installed")
+                        content.secondaryTextProperties.color = .secondaryLabel
+                        content.imageProperties.tintColor = .secondaryLabel
+                    } else {
+                        let summary: String
+                        if let defaultVer {
+                            let label = kind == .platform ? "API \(defaultVer)" : defaultVer
+                            if installed.count > 1 {
+                                summary = "\(label) (\(String(localized: "Default"))) · \(String(localized: "\(installed.count) installed"))"
+                            } else {
+                                summary = label
+                            }
+                        } else {
+                            summary = String(localized: "\(installed.count) installed")
+                        }
+                        let allPassed = installed.allSatisfy(\.selfTestPassed)
+                        content.secondaryText = summary
+                        content.secondaryTextProperties.color = allPassed ? .secondaryLabel : .systemOrange
+                        content.imageProperties.tintColor = allPassed ? .systemGreen : .systemOrange
+                    }
                     cell.accessoryType = .disclosureIndicator
-                } else {
-                    let group = item.requiredForBase ? String(localized: "Base") : String(localized: "Optional")
-                    content.secondaryText = "\(item.version) · \(sizeText) · \(group)"
-                    content.secondaryTextProperties.color = .secondaryLabel
-                    content.image = UIImage(systemName: "arrow.down.circle")
-                    content.imageProperties.tintColor = .secondaryLabel
-                    cell.accessoryType = .disclosureIndicator
+
+                case let .single(item):
+                    let installed = status?.components.first { $0.id == item.id }
+                    content.text = item.displayName
+                    let sizeText = ByteCountFormatter.string(fromByteCount: item.downloadBytes, countStyle: .file)
+                    if let installed {
+                        let testMark = installed.selfTestPassed
+                            ? String(localized: "Verified")
+                            : String(localized: "Check Failed")
+                        content.secondaryText = "\(String(localized: "Installed")) · \(installed.version) · \(testMark)"
+                        content.secondaryTextProperties.color = installed.selfTestPassed ? .secondaryLabel : .systemOrange
+                        content.image = UIImage(
+                            systemName: installed.selfTestPassed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                        )
+                        content.imageProperties.tintColor = installed.selfTestPassed ? .systemGreen : .systemOrange
+                        cell.accessoryType = .disclosureIndicator
+                    } else {
+                        let group = item.requiredForBase ? String(localized: "Base") : String(localized: "Optional")
+                        content.secondaryText = "\(item.version) · \(sizeText) · \(group)"
+                        content.secondaryTextProperties.color = .secondaryLabel
+                        content.image = UIImage(systemName: "arrow.down.circle")
+                        content.imageProperties.tintColor = .secondaryLabel
+                        cell.accessoryType = .disclosureIndicator
+                    }
                 }
             }
 
@@ -456,10 +535,11 @@ final class AndroidEnvironmentController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let entries = componentEntries
         guard Section(rawValue: indexPath.section) == .components,
-              indexPath.row < catalog.count
+              indexPath.row < entries.count,
+              case let .single(item) = entries[indexPath.row]
         else { return nil }
-        let item = catalog[indexPath.row]
         guard status?.components.contains(where: { $0.id == item.id }) == true else { return nil }
         let remove = UIContextualAction(style: .destructive, title: String(localized: "Remove")) { [weak self] _, _, done in
             self?.confirmRemove(item)
@@ -505,8 +585,21 @@ final class AndroidEnvironmentController: UITableViewController {
             }
 
         case .components:
-            guard !catalog.isEmpty, indexPath.row < catalog.count else { return }
-            presentComponentActions(catalog[indexPath.row], at: indexPath)
+            let entries = componentEntries
+            guard !entries.isEmpty, indexPath.row < entries.count else { return }
+            switch entries[indexPath.row] {
+            case let .category(kind):
+                let page = AndroidVersionListController(
+                    kind: kind,
+                    title: Self.categoryTitle(for: kind),
+                    items: catalog.filter { $0.kind == kind },
+                    status: status,
+                    mirrorBaseURL: effectiveMirrorURL
+                )
+                navigationController?.pushViewController(page, animated: true)
+            case let .single(item):
+                presentComponentActions(item, at: indexPath)
+            }
 
         case .devices:
             if indexPath.row < devices.count {
@@ -552,7 +645,7 @@ final class AndroidEnvironmentController: UITableViewController {
         if componentIDs == ["base"] {
             matching = catalog.filter(\.requiredForBase)
         } else if componentIDs == ["ndk"] {
-            matching = catalog.filter { !$0.requiredForBase }
+            matching = catalog.filter { Self.ndkPresetIDs.contains($0.id) }
         } else {
             let wanted = Set(componentIDs)
             matching = catalog.filter { wanted.contains($0.id) }
@@ -948,6 +1041,281 @@ final class AndroidEnvironmentController: UITableViewController {
         else { return }
         pop.sourceView = cell
         pop.sourceRect = cell.bounds
+    }
+
+    private func presentMessage(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "Close"), style: .default))
+        present(alert, animated: true)
+    }
+}
+
+/// Lists all curated versions for one multi-version Android component category
+/// (SDK Platforms, Build-Tools, Gradle, NDK, or CMake), allowing side-by-side
+/// installation, switching the active default version, and individual removal.
+final class AndroidVersionListController: UITableViewController {
+    private let kind: AndroidComponentKind
+    private var items: [AndroidCatalogItem]
+    private var status: AndroidStatusResponse?
+    private let mirrorBaseURL: String?
+    private var busy = false
+
+    init(
+        kind: AndroidComponentKind,
+        title: String,
+        items: [AndroidCatalogItem],
+        status: AndroidStatusResponse?,
+        mirrorBaseURL: String?
+    ) {
+        self.kind = kind
+        self.items = items
+        self.status = status
+        self.mirrorBaseURL = mirrorBaseURL
+        super.init(style: .insetGrouped)
+        self.title = title
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.backButtonDisplayMode = .minimal
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "version")
+        let refresh = UIRefreshControl()
+        refresh.addAction(UIKit.UIAction { [weak self] _ in self?.reload() }, for: .valueChanged)
+        refreshControl = refresh
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        reload()
+    }
+
+    private func reload() {
+        Task { [weak self] in
+            guard let self else { return }
+            let fetchedStatus = try? await LurosService.app.androidStatus()
+            let fetchedCatalog = try? await LurosService.app.androidCatalog()
+            await MainActor.run {
+                if let fetchedStatus { self.status = fetchedStatus }
+                if let fetchedCatalog {
+                    self.items = fetchedCatalog.items.filter { $0.kind == self.kind }
+                }
+                self.refreshControl?.endRefreshing()
+                self.tableView.reloadData()
+            }
+        }
+    }
+
+    private var defaultVersion: String? {
+        status?.defaultVersions?[kind.rawValue]
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        1
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        String(localized: "Multiple versions can be installed side by side. Tap an installed version to set it as the default, reinstall, or remove it.")
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        max(1, items.count)
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "version", for: indexPath)
+        var content = cell.defaultContentConfiguration()
+        cell.accessoryType = .none
+        cell.selectionStyle = .default
+
+        guard !items.isEmpty else {
+            content.text = String(localized: "No components available")
+            content.textProperties.color = .secondaryLabel
+            cell.selectionStyle = .none
+            cell.contentConfiguration = content
+            return cell
+        }
+
+        let item = items[indexPath.row]
+        let installed = status?.components.first { $0.id == item.id }
+        let isDefault = installed != nil && defaultVersion == item.version
+        let sizeText = ByteCountFormatter.string(fromByteCount: item.downloadBytes, countStyle: .file)
+
+        content.text = item.displayName
+        if let installed {
+            var parts: [String] = [String(localized: "Installed")]
+            if isDefault { parts.append(String(localized: "Default")) }
+            parts.append(installed.selfTestPassed ? String(localized: "Verified") : String(localized: "Check Failed"))
+            content.secondaryText = parts.joined(separator: " · ")
+            content.secondaryTextProperties.color = installed.selfTestPassed ? .secondaryLabel : .systemOrange
+            content.image = UIImage(
+                systemName: installed.selfTestPassed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+            )
+            content.imageProperties.tintColor = installed.selfTestPassed ? .systemGreen : .systemOrange
+            cell.accessoryType = isDefault ? .checkmark : .disclosureIndicator
+        } else {
+            content.secondaryText = "\(item.version) · \(sizeText)"
+            content.secondaryTextProperties.color = .secondaryLabel
+            content.image = UIImage(systemName: "arrow.down.circle")
+            content.imageProperties.tintColor = .secondaryLabel
+            cell.accessoryType = .disclosureIndicator
+        }
+
+        cell.contentConfiguration = content
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard indexPath.row < items.count else { return nil }
+        let item = items[indexPath.row]
+        guard status?.components.contains(where: { $0.id == item.id }) == true else { return nil }
+        let remove = UIContextualAction(style: .destructive, title: String(localized: "Remove")) { [weak self] _, _, done in
+            self?.confirmRemove(item)
+            done(true)
+        }
+        return UISwipeActionsConfiguration(actions: [remove])
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard !busy, indexPath.row < items.count else { return }
+        presentActions(for: items[indexPath.row], at: indexPath)
+    }
+
+    private func presentActions(for item: AndroidCatalogItem, at indexPath: IndexPath) {
+        let installed = status?.components.first { $0.id == item.id }
+        let isDefault = installed != nil && defaultVersion == item.version
+        let sizeText = ByteCountFormatter.string(fromByteCount: item.downloadBytes, countStyle: .file)
+
+        var lines: [String] = []
+        if let installed {
+            let stateText = installed.selfTestPassed ? String(localized: "Verified") : String(localized: "Check Failed")
+            lines.append("\(String(localized: "Version")): \(installed.version) (\(stateText))")
+            lines.append("\(String(localized: "Path")): Android/\(installed.relativePath)")
+        } else {
+            lines.append("\(String(localized: "Version")): \(item.version) · \(sizeText)")
+        }
+        if let notes = item.notes, !notes.isEmpty {
+            lines.append(notes)
+        }
+
+        let sheet = UIAlertController(title: item.displayName, message: lines.joined(separator: "\n"), preferredStyle: .actionSheet)
+        if let installed {
+            if !isDefault {
+                sheet.addAction(UIAlertAction(title: String(localized: "Set as Default"), style: .default) { [weak self] _ in
+                    self?.setAsDefault(version: installed.version)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: String(localized: "Reinstall / Repair"), style: .default) { [weak self] _ in
+                self?.startInstall(item)
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Copy Path"), style: .default) { _ in
+                UIPasteboard.general.string = "Android/\(installed.relativePath)"
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Remove"), style: .destructive) { [weak self] _ in
+                self?.confirmRemove(item)
+            })
+        } else {
+            sheet.addAction(UIAlertAction(title: String(localized: "Install (\(sizeText))"), style: .default) { [weak self] _ in
+                self?.startInstall(item)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        if let pop = sheet.popoverPresentationController, let cell = tableView.cellForRow(at: indexPath) {
+            pop.sourceView = cell
+            pop.sourceRect = cell.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    private func setAsDefault(version: String) {
+        busy = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let updated = try await LurosService.app.androidSetDefaults([kind.rawValue: version])
+                await MainActor.run {
+                    self.busy = false
+                    self.status = updated
+                    self.tableView.reloadData()
+                }
+            } catch {
+                await MainActor.run {
+                    self.busy = false
+                    self.presentMessage(title: String(localized: "Unable to Set Default"), message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func startInstall(_ item: AndroidCatalogItem) {
+        busy = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let handle = try await LurosService.app.androidInstall(
+                    componentIDs: [item.id],
+                    mirrorBaseURL: mirrorBaseURL
+                )
+                await MainActor.run {
+                    self.busy = false
+                    let page = EnvironmentTaskController(
+                        handle: handle,
+                        work: .androidSetup,
+                        title: item.displayName,
+                        doneTitle: String(localized: "Installed")
+                    )
+                    page.onFinish = { [weak self] in self?.reload() }
+                    self.navigationController?.pushViewController(page, animated: true)
+                }
+            } catch {
+                await MainActor.run {
+                    self.busy = false
+                    self.presentMessage(title: String(localized: "Android Setup Failed"), message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func confirmRemove(_ item: AndroidCatalogItem) {
+        let alert = UIAlertController(
+            title: item.displayName,
+            message: String(localized: "Remove this Android component from the device?"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Remove"), style: .destructive) { [weak self] _ in
+            self?.startRemove(item)
+        })
+        present(alert, animated: true)
+    }
+
+    private func startRemove(_ item: AndroidCatalogItem) {
+        busy = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let handle = try await LurosService.app.androidRemove(componentIDs: [item.id])
+                await MainActor.run {
+                    self.busy = false
+                    let page = EnvironmentTaskController(
+                        handle: handle,
+                        work: .androidRemoval,
+                        title: String(localized: "Removing \(item.displayName)"),
+                        doneTitle: String(localized: "Removed")
+                    )
+                    page.onFinish = { [weak self] in self?.reload() }
+                    self.navigationController?.pushViewController(page, animated: true)
+                }
+            } catch {
+                await MainActor.run {
+                    self.busy = false
+                    self.presentMessage(title: String(localized: "Remove Failed"), message: error.localizedDescription)
+                }
+            }
+        }
     }
 
     private func presentMessage(title: String, message: String) {

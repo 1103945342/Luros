@@ -439,6 +439,10 @@ public final class EnvironmentWorker: @unchecked Sendable {
             await WorkerMain.serve(AndroidKeystoreCreateRequest.self, request) { [self] in
                 try android.createKeystore($0)
             }
+        case .androidSetDefaults:
+            await WorkerMain.serve(AndroidSetDefaultsRequest.self, request) { [self] in
+                try android.setDefaults($0)
+            }
         default:
             WorkerMain.unimplemented(request)
         }

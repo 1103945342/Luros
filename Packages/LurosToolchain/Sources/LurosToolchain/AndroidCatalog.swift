@@ -83,7 +83,33 @@ public enum AndroidCatalog {
         "ndk-27.3.13750724",
     ]
 
+    /// Recommended default version for each multi-version component kind when the
+    /// user has not explicitly chosen a default yet.
+    public static let recommendedDefaults: [String: String] = [
+        "platform": "35",
+        "buildTools": "35.0.1",
+        "gradle": "8.7",
+        "cmake": "3.22.1",
+        "ndk": "27.3.13750724",
+    ]
+
+    /// Numeric dot-separated version comparison (`8.13 > 8.11.1 > 8.9 > 8.7`).
+    public static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let a = lhs.split(whereSeparator: { $0 == "." || $0 == "-" || $0 == "+" }).map { Int($0) ?? -1 }
+        let b = rhs.split(whereSeparator: { $0 == "." || $0 == "-" || $0 == "+" }).map { Int($0) ?? -1 }
+        let count = max(a.count, b.count)
+        for i in 0 ..< count {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv {
+                return av < bv ? .orderedAscending : .orderedDescending
+            }
+        }
+        return lhs.compare(rhs)
+    }
+
     public static let releases: [Release] = [
+        // MARK: JDK
         Release(
             id: "jdk-17",
             kind: "jdk",
@@ -100,6 +126,23 @@ public enum AndroidCatalog {
             needsMachORetarget: true,
             notes: "Runs in mixed JIT mode via libwx_jit.dylib"
         ),
+
+        // MARK: SDK Platforms
+        Release(
+            id: "platform-36",
+            kind: "platform",
+            displayName: "Android 16 SDK Platform (API 36)",
+            version: "36",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://dl.google.com/android/repository/platform-36_r02.zip",
+            ],
+            relativeDestination: "sdk/platforms/android-36",
+            downloadBytes: 65_878_410,
+            needsMachORetarget: false,
+            notes: "Android 16 (API 36) android.jar, resources, and build.prop"
+        ),
         Release(
             id: "platform-35",
             kind: "platform",
@@ -113,7 +156,54 @@ public enum AndroidCatalog {
             relativeDestination: "sdk/platforms/android-35",
             downloadBytes: 64_273_788,
             needsMachORetarget: false,
-            notes: "Platform android.jar, resources, and build.prop"
+            notes: "Platform android.jar, resources, and build.prop (recommended)"
+        ),
+        Release(
+            id: "platform-34",
+            kind: "platform",
+            displayName: "Android 14 SDK Platform (API 34)",
+            version: "34",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://dl.google.com/android/repository/platform-34-ext7_r03.zip",
+            ],
+            relativeDestination: "sdk/platforms/android-34",
+            downloadBytes: 63_180_081,
+            needsMachORetarget: false,
+            notes: "Android 14 (API 34) android.jar, resources, and build.prop"
+        ),
+        Release(
+            id: "platform-33",
+            kind: "platform",
+            displayName: "Android 13 SDK Platform (API 33)",
+            version: "33",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://dl.google.com/android/repository/platform-33-ext3_r03.zip",
+            ],
+            relativeDestination: "sdk/platforms/android-33",
+            downloadBytes: 67_334_237,
+            needsMachORetarget: false,
+            notes: "Android 13 (API 33) android.jar, resources, and build.prop"
+        ),
+
+        // MARK: Build-Tools
+        Release(
+            id: "build-tools-36.0.0",
+            kind: "buildTools",
+            displayName: "Android Build-Tools 36.0.0",
+            version: "36.0.0",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://dl.google.com/android/repository/build-tools_r36_macosx.zip",
+            ],
+            relativeDestination: "sdk/build-tools/36.0.0",
+            downloadBytes: 79_121_749,
+            needsMachORetarget: true,
+            notes: "aapt2, zipalign, aidl, d8.jar, apksigner.jar (API 36)"
         ),
         Release(
             id: "build-tools-35.0.1",
@@ -128,8 +218,25 @@ public enum AndroidCatalog {
             relativeDestination: "sdk/build-tools/35.0.1",
             downloadBytes: 76_857_925,
             needsMachORetarget: true,
-            notes: "aapt2, zipalign, aidl, d8.jar, apksigner.jar"
+            notes: "aapt2, zipalign, aidl, d8.jar, apksigner.jar (recommended)"
         ),
+        Release(
+            id: "build-tools-34.0.0",
+            kind: "buildTools",
+            displayName: "Android Build-Tools 34.0.0",
+            version: "34.0.0",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://dl.google.com/android/repository/build-tools_r34-macosx.zip",
+            ],
+            relativeDestination: "sdk/build-tools/34.0.0",
+            downloadBytes: 76_559_180,
+            needsMachORetarget: true,
+            notes: "aapt2, zipalign, aidl, d8.jar, apksigner.jar (API 34)"
+        ),
+
+        // MARK: Platform-Tools
         Release(
             id: "platform-tools-37.0.3",
             kind: "platformTools",
@@ -145,6 +252,53 @@ public enum AndroidCatalog {
             needsMachORetarget: true,
             notes: "Wireless adb pair/connect/install/logcat"
         ),
+
+        // MARK: Gradle
+        Release(
+            id: "gradle-8.13",
+            kind: "gradle",
+            displayName: "Gradle 8.13",
+            version: "8.13",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://services.gradle.org/distributions/gradle-8.13-bin.zip",
+            ],
+            relativeDestination: "gradle/8.13",
+            downloadBytes: 136_983_045,
+            needsMachORetarget: false,
+            notes: "Compatible with AGP 8.5–8.10 and Kotlin 1.9/2.x on JDK 17"
+        ),
+        Release(
+            id: "gradle-8.11.1",
+            kind: "gradle",
+            displayName: "Gradle 8.11.1",
+            version: "8.11.1",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip",
+            ],
+            relativeDestination: "gradle/8.11.1",
+            downloadBytes: 136_920_070,
+            needsMachORetarget: false,
+            notes: "Compatible with AGP 8.5–8.9 and Kotlin 1.9/2.x on JDK 17"
+        ),
+        Release(
+            id: "gradle-8.9",
+            kind: "gradle",
+            displayName: "Gradle 8.9",
+            version: "8.9",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://services.gradle.org/distributions/gradle-8.9-bin.zip",
+            ],
+            relativeDestination: "gradle/8.9",
+            downloadBytes: 136_114_148,
+            needsMachORetarget: false,
+            notes: "Compatible with AGP 8.5–8.7 and Kotlin 1.9/2.0 on JDK 17"
+        ),
         Release(
             id: "gradle-8.7",
             kind: "gradle",
@@ -158,7 +312,24 @@ public enum AndroidCatalog {
             relativeDestination: "gradle/8.7",
             downloadBytes: 134_184_980,
             needsMachORetarget: false,
-            notes: "Compatible with AGP 8.5 and Kotlin 1.9/2.0 on JDK 17"
+            notes: "Compatible with AGP 8.5 and Kotlin 1.9/2.0 on JDK 17 (recommended)"
+        ),
+
+        // MARK: CMake
+        Release(
+            id: "cmake-3.31.6",
+            kind: "cmake",
+            displayName: "CMake 3.31.6 & Ninja",
+            version: "3.31.6",
+            requiredForBase: false,
+            archiveKind: .zip,
+            urls: [
+                "https://dl.google.com/android/repository/cmake-3.31.6-darwin.zip",
+            ],
+            relativeDestination: "sdk/cmake/3.31.6",
+            downloadBytes: 42_861_179,
+            needsMachORetarget: true,
+            notes: "Latest CMake 3.31 for Gradle externalNativeBuild"
         ),
         Release(
             id: "cmake-3.22.1",
@@ -171,9 +342,26 @@ public enum AndroidCatalog {
                 "https://dl.google.com/android/repository/cmake-3.22.1-darwin.zip",
             ],
             relativeDestination: "sdk/cmake/3.22.1",
-            downloadBytes: 38_200_000,
+            downloadBytes: 38_223_266,
             needsMachORetarget: true,
-            notes: "Required for Gradle externalNativeBuild CMake projects"
+            notes: "Standard CMake 3.22 for Gradle externalNativeBuild (recommended)"
+        ),
+
+        // MARK: NDK
+        Release(
+            id: "ndk-28.2.13676358",
+            kind: "ndk",
+            displayName: "Android NDK r28c (arm64-v8a selective)",
+            version: "28.2.13676358",
+            requiredForBase: false,
+            archiveKind: .selectiveNDKZip,
+            urls: [
+                "https://dl.google.com/android/repository/android-ndk-r28c-darwin.zip",
+            ],
+            relativeDestination: "sdk/ndk/28.2.13676358",
+            downloadBytes: 310_000_000,
+            needsMachORetarget: true,
+            notes: "Selectively fetches arm64-v8a sysroot + Clang 19 + LLD 19 via HTTP Range"
         ),
         Release(
             id: "ndk-27.3.13750724",
@@ -188,7 +376,22 @@ public enum AndroidCatalog {
             relativeDestination: "sdk/ndk/27.3.13750724",
             downloadBytes: 279_000_000,
             needsMachORetarget: true,
-            notes: "Selectively fetches arm64-v8a sysroot + Clang 18 + LLD 18 via HTTP Range (~266 MB vs 800 MB)"
+            notes: "Selectively fetches arm64-v8a sysroot + Clang 18 + LLD 18 via HTTP Range (LTS)"
+        ),
+        Release(
+            id: "ndk-26.3.11579264",
+            kind: "ndk",
+            displayName: "Android NDK r26d (arm64-v8a selective)",
+            version: "26.3.11579264",
+            requiredForBase: false,
+            archiveKind: .selectiveNDKZip,
+            urls: [
+                "https://dl.google.com/android/repository/android-ndk-r26d-darwin.zip",
+            ],
+            relativeDestination: "sdk/ndk/26.3.11579264",
+            downloadBytes: 270_000_000,
+            needsMachORetarget: true,
+            notes: "Selectively fetches arm64-v8a sysroot + Clang 17 + LLD 17 via HTTP Range (LTS)"
         ),
     ]
 
@@ -242,12 +445,16 @@ public enum AndroidCatalog {
         if sub.hasPrefix("bin/") {
             let binary = String(sub.dropFirst(4))
             let needed: Set<String> = [
-                "clang", "clang++", "clang-18", "lld", "ld.lld", "ld",
+                "clang", "clang++", "lld", "ld.lld", "ld",
                 "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump",
                 "llvm-readelf", "llvm-readobj", "llvm-nm", "llvm-strings", "llvm-size",
                 "llvm-symbolizer",
             ]
-            return needed.contains(binary) || binary.hasPrefix("aarch64-linux-android")
+            // Versioned clang driver (`clang-17`, `clang-18`, `clang-19`, …) referenced by the `clang` symlink.
+            let isVersionedClang = binary.hasPrefix("clang-")
+                && !binary.dropFirst(6).isEmpty
+                && binary.dropFirst(6).allSatisfy(\.isNumber)
+            return needed.contains(binary) || isVersionedClang || binary.hasPrefix("aarch64-linux-android")
         }
         if sub.hasPrefix("lib/") {
             let excluded = ["/i386/", "/x86_64/", "/arm/", "/riscv64/", "libclang.dylib", "liblldb", "libLTO", "python3"]

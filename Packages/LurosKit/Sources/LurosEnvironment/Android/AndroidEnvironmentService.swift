@@ -19,15 +19,18 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         var components: PreservedList<AndroidInstalledComponent>
         var keystores: PreservedList<AndroidKeystoreSummary>
         var mirrorBaseURL: String?
+        var defaultVersions: [String: String]?
 
         init(
             components: PreservedList<AndroidInstalledComponent> = PreservedList(),
             keystores: PreservedList<AndroidKeystoreSummary> = PreservedList(),
-            mirrorBaseURL: String? = nil
+            mirrorBaseURL: String? = nil,
+            defaultVersions: [String: String]? = nil
         ) {
             self.components = components
             self.keystores = keystores
             self.mirrorBaseURL = mirrorBaseURL
+            self.defaultVersions = defaultVersions
         }
     }
 
@@ -58,15 +61,70 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             let path = layout.data.android.appendingPathComponent(item.relativePath).path
             return FileManager.default.fileExists(atPath: path)
         }
-        let ids = Set(present.map { $0.id })
-        let baseReady = Set(AndroidCatalog.basePresetIDs).isSubset(of: ids)
-        let ndkReady = Set(AndroidCatalog.ndkPresetIDs).isSubset(of: ids)
+        let installedKinds = Set(present.map(\.kind))
+        let baseRequired: Set<AndroidComponentKind> = [.jdk, .platform, .buildTools, .platformTools, .gradle]
+        let baseReady = baseRequired.isSubset(of: installedKinds)
+        let ndkReady = installedKinds.contains(.cmake) && installedKinds.contains(.ndk)
+        let defaults = resolvedDefaultVersions(present: present, saved: reg.defaultVersions)
         return AndroidStatusResponse(
             baseReady: baseReady,
             ndkReady: ndkReady,
             components: present,
-            mirrorBaseURL: reg.mirrorBaseURL
+            mirrorBaseURL: reg.mirrorBaseURL,
+            defaultVersions: defaults
         )
+    }
+
+    public func setDefaults(_ request: AndroidSetDefaultsRequest) throws -> AndroidStatusResponse {
+        var reg = loadRegistry()
+        let present = reg.components.items.filter { item in
+            let path = layout.data.android.appendingPathComponent(item.relativePath).path
+            return FileManager.default.fileExists(atPath: path)
+        }
+        var updated = reg.defaultVersions ?? [:]
+        for (rawKind, version) in request.defaultVersions {
+            guard let kind = AndroidComponentKind(rawValue: rawKind) else {
+                throw LurosError(.badRequest, "unknown Android component kind: \(rawKind)")
+            }
+            let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                updated.removeValue(forKey: rawKind)
+                continue
+            }
+            guard present.contains(where: { $0.kind == kind && $0.version == trimmed }) else {
+                throw LurosError(.notFound, "\(rawKind) version \(trimmed) is not installed")
+            }
+            updated[rawKind] = trimmed
+        }
+        reg.defaultVersions = updated.isEmpty ? nil : updated
+        try saveRegistry(reg)
+        return status()
+    }
+
+    private func resolvedDefaultVersions(
+        present: [AndroidInstalledComponent],
+        saved: [String: String]?
+    ) -> [String: String] {
+        let multiKinds: [AndroidComponentKind] = [.platform, .buildTools, .gradle, .cmake, .ndk]
+        var result: [String: String] = [:]
+        for kind in multiKinds {
+            let installed = present.filter { $0.kind == kind }
+            guard !installed.isEmpty else { continue }
+            if let preferred = saved?[kind.rawValue],
+               installed.contains(where: { $0.version == preferred })
+            {
+                result[kind.rawValue] = preferred
+            } else if let recommended = AndroidCatalog.recommendedDefaults[kind.rawValue],
+                      installed.contains(where: { $0.version == recommended })
+            {
+                result[kind.rawValue] = recommended
+            } else if let highest = installed.sorted(by: {
+                AndroidCatalog.compareVersions($0.version, $1.version) == .orderedDescending
+            }).first {
+                result[kind.rawValue] = highest.version
+            }
+        }
+        return result
     }
 
     // MARK: Install / remove / self-test
@@ -191,12 +249,28 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
 
     public func remove(_ request: AndroidRemoveRequest, reporter: TaskReporter) throws -> AndroidStatusResponse {
         var reg = loadRegistry()
-        let targets = Set(AndroidCatalog.expand(componentIDs: request.componentIDs).map { $0.id })
-        guard !targets.isEmpty else {
+        let requested = Set(request.componentIDs)
+        let matching: [AndroidInstalledComponent]
+        if requested.contains("all") {
+            matching = reg.components.items
+        } else {
+            let baseKinds: Set<AndroidComponentKind> = [.jdk, .platform, .buildTools, .platformTools, .gradle]
+            let ndkKinds: Set<AndroidComponentKind> = [.cmake, .ndk]
+            var explicitIDs = Set(AndroidCatalog.expand(componentIDs: request.componentIDs.filter { $0 != "base" && $0 != "ndk" }).map(\.id))
+            for id in request.componentIDs where id != "base" && id != "ndk" {
+                explicitIDs.insert(id)
+            }
+            matching = reg.components.items.filter { item in
+                if requested.contains("base"), baseKinds.contains(item.kind) { return true }
+                if requested.contains("ndk"), ndkKinds.contains(item.kind) { return true }
+                return explicitIDs.contains(item.id)
+            }
+        }
+        guard !matching.isEmpty else {
             throw LurosError(.badRequest, "no Android components matched \(request.componentIDs)")
         }
 
-        let matching = reg.components.items.filter { targets.contains($0.id) }
+        let removedIDs = Set(matching.map(\.id))
         reporter.stage("removing")
         for (idx, item) in matching.enumerated() {
             try reporter.checkCancelled()
@@ -206,7 +280,16 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             guard CanonicalPath.isCanonical(url.path, inside: layout.data.android.path) else { continue }
             try? FileManager.default.removeItem(at: url)
         }
-        reg.components.items.removeAll { targets.contains($0.id) }
+        reg.components.items.removeAll { removedIDs.contains($0.id) }
+        if var defaults = reg.defaultVersions {
+            for (rawKind, version) in defaults {
+                guard let kind = AndroidComponentKind(rawValue: rawKind) else { continue }
+                if !reg.components.items.contains(where: { $0.kind == kind && $0.version == version }) {
+                    defaults.removeValue(forKey: rawKind)
+                }
+            }
+            reg.defaultVersions = defaults.isEmpty ? nil : defaults
+        }
         try saveRegistry(reg)
         reporter.progress("removing", completed: Int64(max(1, matching.count)), total: Int64(max(1, matching.count)), detail: nil)
         return status()

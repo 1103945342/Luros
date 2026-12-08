@@ -236,12 +236,45 @@ public final class BuildWorker: @unchecked Sendable {
         }
         if let androidTemplate = AndroidTemplateID(rawValue: request.templateID) {
             try validateAndroidEnvironment(for: androidTemplate)
+            let defaults = AndroidGradleBuild.savedDefaultVersions(dataFolder: dataFolder)
+            let sdkRoot = dataFolder.androidSDK
+            let platforms = AndroidGradleBuild.installedPlatforms(in: sdkRoot)
+            let buildTools = AndroidGradleBuild.installedBuildTools(in: sdkRoot)
+            let gradles = AndroidGradleBuild.installedGradles(in: dataFolder.androidGradle)
+            let ndks = AndroidGradleBuild.installedNDKs(in: sdkRoot)
+            let cmakes = AndroidGradleBuild.installedCMakes(in: sdkRoot)
+
+            let defaultPlatform = defaults["platform"].flatMap(Int.init).flatMap { platforms.contains($0) ? $0 : nil }
+                ?? platforms.first ?? 35
+            let requestedCompileSdk: Int = {
+                if let raw = request.values["compileSdk"]?.stringValue, let parsed = Int(raw) { return parsed }
+                if case let .number(parsed)? = request.values["compileSdk"] { return Int(parsed) }
+                return defaultPlatform
+            }()
+            let defaultBuildTools = defaults["buildTools"].flatMap { buildTools.contains($0) ? $0 : nil }
+                ?? buildTools.first(where: { $0.hasPrefix("\(requestedCompileSdk).") })
+                ?? buildTools.first
+            let requestedBuildTools = request.values["buildToolsVersion"]?.stringValue ?? defaultBuildTools
+            let defaultGradle = defaults["gradle"].flatMap { gradles.contains($0) ? $0 : nil } ?? gradles.first
+            let requestedGradle = request.values["gradleVersion"]?.stringValue ?? defaultGradle
+            let defaultNDK = defaults["ndk"].flatMap { ndks.contains($0) ? $0 : nil } ?? ndks.first
+            let requestedNDK = request.values["ndkVersion"]?.stringValue ?? defaultNDK
+            let defaultCMake = defaults["cmake"].flatMap { cmakes.contains($0) ? $0 : nil } ?? cmakes.first
+            let requestedCMake = request.values["cmakeVersion"]?.stringValue ?? defaultCMake
+
             let appID = request.values["applicationId"]?.stringValue
                 ?? "com.luros.\(request.name.lowercased().filter { $0.isLetter || $0.isNumber })"
             return try store.createAndroid(
                 name: request.name,
                 template: androidTemplate,
                 applicationId: appID,
+                compileSdk: requestedCompileSdk,
+                minSdk: 24,
+                targetSdk: requestedCompileSdk,
+                buildToolsVersion: requestedBuildTools,
+                gradleVersion: requestedGradle,
+                ndkVersion: requestedNDK,
+                cmakeVersion: requestedCMake,
                 automaticallyName: request.automaticallyName == true,
             )
         }
@@ -377,14 +410,13 @@ public final class BuildWorker: @unchecked Sendable {
             guard let runtime = try? AndroidGradleBuild.resolveRuntime(dataFolder: dataFolder, installRoot: installRoot) else {
                 return false
             }
-            let platformJar = runtime.sdkRoot.appendingPathComponent("platforms/android-35/android.jar")
+            let hasPlatform = !AndroidGradleBuild.installedPlatforms(in: runtime.sdkRoot).isEmpty
             let adbBin = runtime.sdkRoot.appendingPathComponent("platform-tools/adb")
-            return fm.fileExists(atPath: platformJar.path) && fm.fileExists(atPath: adbBin.path)
+            return hasPlatform && fm.fileExists(atPath: adbBin.path)
         }()
         let ndkReady: Bool = {
-            let cmakeBin = dataFolder.androidSDK.appendingPathComponent("cmake/3.22.1/bin/cmake")
-            let ndkDir = dataFolder.androidSDK.appendingPathComponent("ndk/27.3.13750724")
-            return fm.fileExists(atPath: cmakeBin.path) && fm.fileExists(atPath: ndkDir.path)
+            !AndroidGradleBuild.installedCMakes(in: dataFolder.androidSDK).isEmpty
+                && !AndroidGradleBuild.installedNDKs(in: dataFolder.androidSDK).isEmpty
         }()
 
         if !baseReady, template.requiresNDK, !ndkReady {
@@ -410,20 +442,29 @@ public final class BuildWorker: @unchecked Sendable {
     private func androidCheck(_ project: ResolvedAndroidProject, purpose: ProjectCheckPurpose?) -> ProjectCheckResponse {
         var diagnostics: [ProjectDiagnostic] = []
         do {
-            let runtime = try AndroidGradleBuild.resolveRuntime(dataFolder: dataFolder, installRoot: installRoot)
-            if project.config.ndkEnabled {
-                let cmakeBin = runtime.sdkRoot.appendingPathComponent("cmake/3.22.1/bin/cmake")
-                let ndkDir = runtime.sdkRoot.appendingPathComponent("ndk/27.3.13750724")
-                if !FileManager.default.fileExists(atPath: cmakeBin.path)
-                    || !FileManager.default.fileExists(atPath: ndkDir.path)
-                {
-                    diagnostics.append(ProjectDiagnostic(
-                        code: "android.ndk.missing",
-                        severity: .error,
-                        message: "Android NDK r27d and CMake 3.22.1 are required for this project. Install the NDK component in Settings ▸ Environment ▸ Android.",
-                        field: "/android/ndkEnabled",
-                    ))
-                }
+            let runtime = try AndroidGradleBuild.resolveRuntime(
+                dataFolder: dataFolder,
+                installRoot: installRoot,
+                project: project,
+            )
+            let platformJar = runtime.sdkRoot.appendingPathComponent("platforms/android-\(project.config.compileSdk)/android.jar")
+            if !FileManager.default.fileExists(atPath: platformJar.path) {
+                diagnostics.append(ProjectDiagnostic(
+                    code: "android.platform.missing",
+                    severity: .error,
+                    message: "Android SDK Platform API \(project.config.compileSdk) is not installed. Install it in Settings ▸ Environment ▸ Android.",
+                    field: "/android/compileSdk",
+                ))
+            }
+            if project.config.ndkEnabled,
+               let ndkProblem = AndroidGradleBuild.validateNDKAndCMake(for: project, sdkRoot: runtime.sdkRoot)
+            {
+                diagnostics.append(ProjectDiagnostic(
+                    code: "android.ndk.missing",
+                    severity: .error,
+                    message: ndkProblem,
+                    field: "/android/ndkEnabled",
+                ))
             }
             if purpose == .distribution,
                !AndroidGradleBuild.projectHasOwnReleaseSigning(project: project),

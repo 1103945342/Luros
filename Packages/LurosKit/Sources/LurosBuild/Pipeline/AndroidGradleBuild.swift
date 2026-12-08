@@ -65,9 +65,13 @@ public enum AndroidGradleBuild {
         cancellation: BuildCancellation
     ) throws -> ArtifactRecord {
         let dataFolder = store.dataFolder
-        let runtime = try resolveRuntime(dataFolder: dataFolder, installRoot: inputs.installRoot)
+        let runtime = try resolveRuntime(dataFolder: dataFolder, installRoot: inputs.installRoot, project: inputs.project)
 
         reporter.stage("check", product: nil)
+        let platformJar = runtime.sdkRoot.appendingPathComponent("platforms/android-\(inputs.project.config.compileSdk)/android.jar")
+        guard FileManager.default.fileExists(atPath: platformJar.path) else {
+            throw BuildFailure("Android SDK Platform API \(inputs.project.config.compileSdk) is not installed. Install it in Settings ▸ Environment ▸ Android.")
+        }
         if inputs.configuration == .release,
            inputs.signing == nil,
            !Self.projectHasOwnReleaseSigning(project: inputs.project)
@@ -75,12 +79,8 @@ public enum AndroidGradleBuild {
             throw BuildFailure("Release APK signing is not configured. Select or create a Release Keystore in Distribute… or Settings ▸ Environment ▸ Android.")
         }
         if inputs.project.config.ndkEnabled {
-            let cmakeBin = runtime.sdkRoot.appendingPathComponent("cmake/3.22.1/bin/cmake")
-            let ndkDir = runtime.sdkRoot.appendingPathComponent("ndk/27.3.13750724")
-            guard FileManager.default.fileExists(atPath: cmakeBin.path),
-                  FileManager.default.fileExists(atPath: ndkDir.path)
-            else {
-                throw BuildFailure("Android NDK/CMake is not installed. Install the NDK component in Settings ▸ Environment ▸ Android.")
+            if let ndkProblem = Self.validateNDKAndCMake(for: inputs.project, sdkRoot: runtime.sdkRoot) {
+                throw BuildFailure(ndkProblem)
             }
         }
 
@@ -157,6 +157,7 @@ public enum AndroidGradleBuild {
         }
 
         reporter.stage("gradle", product: inputs.project.config.module)
+        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk)")
         let invocation: ToolInvocation
         if let launcherJar = runtime.gradleLauncherJar {
             let javaArgs = runtime.gradleJVMArguments(tmpDir: tmpDir)
@@ -264,7 +265,9 @@ public enum AndroidGradleBuild {
         public let sdkRoot: URL
         public let gradleBin: URL
         public let gradleLauncherJar: URL?
+        public let gradleVersion: String
         public let gradleHome: URL
+        public let buildToolsVersion: String
         public let aapt2: URL
         public let apksignerJar: URL
         public let shimDylib: URL?
@@ -331,7 +334,111 @@ public enum AndroidGradleBuild {
         }
     }
 
-    public static func resolveRuntime(dataFolder: DataFolder, installRoot: String) throws -> ResolvedRuntime {
+    public static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let a = lhs.split(whereSeparator: { $0 == "." || $0 == "-" || $0 == "+" }).map { Int($0) ?? -1 }
+        let b = rhs.split(whereSeparator: { $0 == "." || $0 == "-" || $0 == "+" }).map { Int($0) ?? -1 }
+        let count = max(a.count, b.count)
+        for i in 0 ..< count {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv {
+                return av < bv ? .orderedAscending : .orderedDescending
+            }
+        }
+        return lhs.compare(rhs)
+    }
+
+    public static func savedDefaultVersions(dataFolder: DataFolder) -> [String: String] {
+        struct PartialRegistry: Decodable {
+            var defaultVersions: [String: String]?
+        }
+        guard let data = try? Data(contentsOf: dataFolder.androidRegistry) else { return [:] }
+        // persisted-read: read-only default version lookup; never written back.
+        let decoded = try? JSONDecoder().decode(PartialRegistry.self, from: data)
+        return decoded?.defaultVersions ?? [:]
+    }
+
+    public static func installedPlatforms(in sdkRoot: URL) -> [Int] {
+        let dir = sdkRoot.appendingPathComponent("platforms", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return names.compactMap { name -> Int? in
+            guard name.hasPrefix("android-"),
+                  let api = Int(name.dropFirst("android-".count)),
+                  FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(name)/android.jar").path)
+            else { return nil }
+            return api
+        }.sorted(by: >)
+    }
+
+    public static func installedBuildTools(in sdkRoot: URL) -> [String] {
+        let dir = sdkRoot.appendingPathComponent("build-tools", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return names.filter { ver in
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(ver)/aapt2").path)
+        }.sorted { compareVersions($0, $1) == .orderedDescending }
+    }
+
+    public static func installedGradles(in gradleRoot: URL) -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: gradleRoot.path)) ?? []
+        return names.filter { ver in
+            gradleBinaryURL(version: ver, in: gradleRoot) != nil
+        }.sorted { compareVersions($0, $1) == .orderedDescending }
+    }
+
+    public static func installedNDKs(in sdkRoot: URL) -> [String] {
+        let dir = sdkRoot.appendingPathComponent("ndk", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return names.filter { ver in
+            FileManager.default.fileExists(
+                atPath: dir.appendingPathComponent("\(ver)/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang").path
+            )
+        }.sorted { compareVersions($0, $1) == .orderedDescending }
+    }
+
+    public static func installedCMakes(in sdkRoot: URL) -> [String] {
+        let dir = sdkRoot.appendingPathComponent("cmake", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return names.filter { ver in
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(ver)/bin/cmake").path)
+        }.sorted { compareVersions($0, $1) == .orderedDescending }
+    }
+
+    private static func gradleBinaryURL(version: String, in gradleRoot: URL) -> URL? {
+        let fm = FileManager.default
+        let primary = gradleRoot.appendingPathComponent("\(version)/gradle-\(version)/bin/gradle")
+        if fm.fileExists(atPath: primary.path) { return primary }
+        let alt = gradleRoot.appendingPathComponent("\(version)/bin/gradle")
+        if fm.fileExists(atPath: alt.path) { return alt }
+        return nil
+    }
+
+    /// Validates that required NDK and CMake versions are installed for an NDK-enabled project.
+    public static func validateNDKAndCMake(for project: ResolvedAndroidProject, sdkRoot: URL) -> String? {
+        let cmakes = installedCMakes(in: sdkRoot)
+        if let wantedCMake = project.config.cmakeVersion, !wantedCMake.isEmpty {
+            if !cmakes.contains(wantedCMake) {
+                return "CMake \(wantedCMake) is required by this project. Install it in Settings ▸ Environment ▸ Android."
+            }
+        } else if cmakes.isEmpty {
+            return "CMake is required for this NDK project. Install CMake in Settings ▸ Environment ▸ Android."
+        }
+
+        let ndks = installedNDKs(in: sdkRoot)
+        if let wantedNDK = project.config.ndkVersion, !wantedNDK.isEmpty {
+            if !ndks.contains(wantedNDK) {
+                return "Android NDK \(wantedNDK) is required by this project. Install it in Settings ▸ Environment ▸ Android."
+            }
+        } else if ndks.isEmpty {
+            return "Android NDK is required for this project. Install an NDK version in Settings ▸ Environment ▸ Android."
+        }
+        return nil
+    }
+
+    public static func resolveRuntime(
+        dataFolder: DataFolder,
+        installRoot: String,
+        project: ResolvedAndroidProject? = nil
+    ) throws -> ResolvedRuntime {
         let fm = FileManager.default
         let javaHome = dataFolder.androidJDK.appendingPathComponent("17/usr/lib/jvm/java-17-openjdk", isDirectory: true)
         let altJavaHome = dataFolder.androidJDK.appendingPathComponent("17", isDirectory: true)
@@ -343,18 +450,58 @@ public enum AndroidGradleBuild {
             throw BuildFailure("OpenJDK 17 is not installed. Install the Android Base Suite in Settings ▸ Environment ▸ Android.")
         }
 
+        let defaults = savedDefaultVersions(dataFolder: dataFolder)
         let sdkRoot = dataFolder.androidSDK
-        let aapt2 = sdkRoot.appendingPathComponent("build-tools/35.0.1/aapt2")
-        guard fm.fileExists(atPath: aapt2.path) else {
-            throw BuildFailure("Android Build-Tools 35.0.1 is not installed. Install the Android Base Suite in Settings ▸ Environment ▸ Android.")
-        }
-        let apksignerJar = sdkRoot.appendingPathComponent("build-tools/35.0.1/lib/apksigner.jar")
 
-        let gradleBin = dataFolder.androidGradle.appendingPathComponent("8.7/gradle-8.7/bin/gradle")
-        let altGradleBin = dataFolder.androidGradle.appendingPathComponent("8.7/bin/gradle")
-        let resolvedGradle = fm.fileExists(atPath: gradleBin.path) ? gradleBin : altGradleBin
-        guard fm.fileExists(atPath: resolvedGradle.path) else {
-            throw BuildFailure("Gradle 8.7 is not installed. Install the Android Base Suite in Settings ▸ Environment ▸ Android.")
+        // Resolve Build-Tools: project explicit -> matching compileSdk major -> user default -> highest installed.
+        let buildToolsInstalled = installedBuildTools(in: sdkRoot)
+        guard !buildToolsInstalled.isEmpty else {
+            throw BuildFailure("Android Build-Tools is not installed. Install the Android Base Suite in Settings ▸ Environment ▸ Android.")
+        }
+        let selectedBuildTools: String
+        if let requested = project?.config.buildToolsVersion, !requested.isEmpty {
+            if buildToolsInstalled.contains(requested) {
+                selectedBuildTools = requested
+            } else if project?.autoDetected == false {
+                throw BuildFailure("Android Build-Tools \(requested) is not installed. Install it in Settings ▸ Environment ▸ Android.")
+            } else {
+                selectedBuildTools = defaults["buildTools"].flatMap { buildToolsInstalled.contains($0) ? $0 : nil }
+                    ?? buildToolsInstalled[0]
+            }
+        } else if let api = project?.config.compileSdk,
+                  let matchingMajor = buildToolsInstalled.first(where: { $0.hasPrefix("\(api).") })
+        {
+            selectedBuildTools = matchingMajor
+        } else if let pref = defaults["buildTools"], buildToolsInstalled.contains(pref) {
+            selectedBuildTools = pref
+        } else {
+            selectedBuildTools = buildToolsInstalled[0]
+        }
+        let aapt2 = sdkRoot.appendingPathComponent("build-tools/\(selectedBuildTools)/aapt2")
+        let apksignerJar = sdkRoot.appendingPathComponent("build-tools/\(selectedBuildTools)/lib/apksigner.jar")
+
+        // Resolve Gradle: project explicit -> user default -> highest installed.
+        let gradlesInstalled = installedGradles(in: dataFolder.androidGradle)
+        guard !gradlesInstalled.isEmpty else {
+            throw BuildFailure("Gradle is not installed. Install the Android Base Suite in Settings ▸ Environment ▸ Android.")
+        }
+        let selectedGradle: String
+        if let requested = project?.config.gradleVersion, !requested.isEmpty {
+            if gradlesInstalled.contains(requested) {
+                selectedGradle = requested
+            } else if project?.autoDetected == false {
+                throw BuildFailure("Gradle \(requested) is not installed. Install Gradle \(requested) in Settings ▸ Environment ▸ Android.")
+            } else {
+                selectedGradle = defaults["gradle"].flatMap { gradlesInstalled.contains($0) ? $0 : nil }
+                    ?? gradlesInstalled[0]
+            }
+        } else if let pref = defaults["gradle"], gradlesInstalled.contains(pref) {
+            selectedGradle = pref
+        } else {
+            selectedGradle = gradlesInstalled[0]
+        }
+        guard let resolvedGradle = gradleBinaryURL(version: selectedGradle, in: dataFolder.androidGradle) else {
+            throw BuildFailure("Gradle \(selectedGradle) is not installed. Install it in Settings ▸ Environment ▸ Android.")
         }
         let gradleLibDir = resolvedGradle.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib", isDirectory: true)
         let gradleLauncherJar: URL? = ((try? fm.contentsOfDirectory(atPath: gradleLibDir.path)) ?? [])
@@ -379,7 +526,9 @@ public enum AndroidGradleBuild {
             sdkRoot: sdkRoot,
             gradleBin: resolvedGradle,
             gradleLauncherJar: gradleLauncherJar,
+            gradleVersion: selectedGradle,
             gradleHome: dataFolder.androidGradleHome,
+            buildToolsVersion: selectedBuildTools,
             aapt2: aapt2,
             apksignerJar: apksignerJar,
             shimDylib: shim,
