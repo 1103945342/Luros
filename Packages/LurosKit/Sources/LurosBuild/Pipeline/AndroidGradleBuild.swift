@@ -115,6 +115,7 @@ public enum AndroidGradleBuild {
         let taskName = inputs.configuration == .debug
             ? ":\(inputs.project.config.module):assembleDebug"
             : ":\(inputs.project.config.module):assembleRelease"
+        let heapMB = runtime.resolvedHeapMB(for: inputs.project)
 
         var args: [String] = [
             taskName,
@@ -122,7 +123,7 @@ public enum AndroidGradleBuild {
             "--console=plain",
             "-Dorg.gradle.native=false",
             "-Dorg.gradle.vfs.watch=false",
-            "-Dorg.gradle.jvmargs=\(runtime.gradleJVMArgsString(tmpDir: tmpDir))",
+            "-Dorg.gradle.jvmargs=\(runtime.gradleJVMArgsString(tmpDir: tmpDir, heapMB: heapMB))",
             "-Dkotlin.daemon.enabled=false",
             "-Dkotlin.compiler.execution.strategy=in-process",
             "-Pandroid.aapt2FromMavenOverride=\(runtime.aapt2.path)",
@@ -148,7 +149,7 @@ public enum AndroidGradleBuild {
             args.append(contentsOf: extra)
         }
 
-        var env = runtime.environment(tmpDir: tmpDir)
+        var env = runtime.environment(tmpDir: tmpDir, heapMB: heapMB)
         if inputs.configuration == .release, let signing = inputs.signing {
             env["LUROS_ANDROID_KEYSTORE"] = signing.keystorePath
             env["LUROS_ANDROID_KEY_ALIAS"] = signing.alias
@@ -157,10 +158,10 @@ public enum AndroidGradleBuild {
         }
 
         reporter.stage("gradle", product: inputs.project.config.module)
-        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk)")
+        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk), JVM heap \(heapMB)m")
         let invocation: ToolInvocation
         if let launcherJar = runtime.gradleLauncherJar {
-            let javaArgs = runtime.gradleJVMArguments(tmpDir: tmpDir)
+            let javaArgs = runtime.gradleJVMArguments(tmpDir: tmpDir, heapMB: heapMB)
                 + ["-classpath", launcherJar.path, "org.gradle.launcher.GradleMain"]
                 + args
             invocation = ToolInvocation(
@@ -274,14 +275,15 @@ public enum AndroidGradleBuild {
         public let shellPath: String
         public let installRoot: String
 
-        public func gradleJVMArguments(tmpDir: URL) -> [String] {
-            let heapMB = recommendedHeapMB()
+        public func gradleJVMArguments(tmpDir: URL, heapMB: Int? = nil) -> [String] {
+            let resolved = heapMB ?? recommendedHeapMB()
+            let metaspaceMB = resolved >= 1024 ? 384 : 256
             return [
                 "-XX:ReservedCodeCacheSize=64m",
                 "-XX:-UseCompressedClassPointers",
                 "-XX:-UseCompressedOops",
-                "-Xmx\(heapMB)m",
-                "-XX:MaxMetaspaceSize=256m",
+                "-Xmx\(resolved)m",
+                "-XX:MaxMetaspaceSize=\(metaspaceMB)m",
                 "-Dorg.gradle.appname=gradle",
                 "-Dorg.gradle.native=false",
                 "-Djava.io.tmpdir=\(tmpDir.path)",
@@ -291,13 +293,14 @@ public enum AndroidGradleBuild {
         /// Matching `org.gradle.jvmargs` value passed to Gradle so a single-use daemon
         /// (if Gradle still spawns one under `--no-daemon`) never tries to reserve
         /// compressed class space on iOS.
-        public func gradleJVMArgsString(tmpDir: URL) -> String {
-            let heapMB = recommendedHeapMB()
-            return "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx\(heapMB)m -XX:MaxMetaspaceSize=256m -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
+        public func gradleJVMArgsString(tmpDir: URL, heapMB: Int? = nil) -> String {
+            let resolved = heapMB ?? recommendedHeapMB()
+            let metaspaceMB = resolved >= 1024 ? 384 : 256
+            return "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx\(resolved)m -XX:MaxMetaspaceSize=\(metaspaceMB)m -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
         }
 
-        public func environment(tmpDir: URL) -> [String: String] {
-            let jvmArgs = gradleJVMArgsString(tmpDir: tmpDir)
+        public func environment(tmpDir: URL, heapMB: Int? = nil) -> [String: String] {
+            let jvmArgs = gradleJVMArgsString(tmpDir: tmpDir, heapMB: heapMB)
             var env: [String: String] = [
                 "JAVA_HOME": javaHome.path,
                 "ANDROID_HOME": sdkRoot.path,
@@ -326,11 +329,56 @@ public enum AndroidGradleBuild {
             return env
         }
 
-        private func recommendedHeapMB() -> Int {
-            let gib = ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024)
-            if gib >= 8 { return 1024 }
-            if gib >= 6 { return 768 }
+        /// Effective Gradle JVM heap size in MiB:
+        /// 1. Explicit `android.maxHeapMB` in `luros-project.json` (clamped 256...4096).
+        /// 2. Otherwise the larger of the device tier (`recommendedHeapMB`) and any
+        ///    `-Xmx...` configured in `gradle.properties` (clamped to 4096).
+        public func resolvedHeapMB(for project: ResolvedAndroidProject?) -> Int {
+            if let explicit = project?.config.maxHeapMB {
+                return min(4096, max(256, explicit))
+            }
+            let base = recommendedHeapMB()
+            if let root = project?.root,
+               let configured = Self.parseGradlePropertiesHeapMB(in: root)
+            {
+                return min(4096, max(base, configured))
+            }
+            return base
+        }
+
+        /// iOS reserves ~0.4–0.6 GiB for baseband/GPU carveouts, so a 6 GB iPhone
+        /// reports ~5.5 GiB (`hw.memsize`) and an 8 GB iPhone reports ~7.4 GiB.
+        /// Use floating-point GiB thresholds instead of integer truncation.
+        public func recommendedHeapMB() -> Int {
+            let gib = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
+            if gib >= 10.5 { return 2048 }
+            if gib >= 7.0 { return 1536 }
+            if gib >= 5.0 { return 1024 }
+            if gib >= 3.2 { return 768 }
             return 512
+        }
+
+        private static func parseGradlePropertiesHeapMB(in root: URL) -> Int? {
+            let props = root.appendingPathComponent("gradle.properties")
+            guard let text = try? String(contentsOf: props, encoding: .utf8) else { return nil }
+            for rawLine in text.split(separator: "\n") {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                guard !line.hasPrefix("#"), line.hasPrefix("org.gradle.jvmargs") else { continue }
+                for token in line.split(whereSeparator: { $0.isWhitespace || $0 == "=" }) {
+                    guard token.hasPrefix("-Xmx"), token.count > 4 else { continue }
+                    let body = token.dropFirst(4)
+                    let digits = body.prefix(while: { $0.isNumber })
+                    guard let value = Int(digits), value > 0 else { continue }
+                    let unit = body.dropFirst(digits.count).lowercased()
+                    switch unit {
+                    case "g": return value * 1024
+                    case "m", "": return value
+                    case "k": return max(1, value / 1024)
+                    default: continue
+                    }
+                }
+            }
+            return nil
         }
     }
 

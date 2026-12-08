@@ -60,11 +60,13 @@ extension BuiltInSkills {
           8.5.2, Kotlin 1.9.24, `compileSdk = 35`, `targetSdk = 35`, `minSdk = 24`.
           Keep `android.suppressUnsupportedCompileSdk=35` in `gradle.properties`
           when pairing AGP 8.5 with API 35.
-        - **Memory & JVM flags**: OpenJDK 17 runs under tight mobile memory limits
-          with `-XX:-UseCompressedClassPointers -XX:-UseCompressedOops`. Keep
-          Gradle heap modest (`-Xmx512m` to `-Xmx768m` in `gradle.properties`),
-          avoid spawning extra Kotlin/Gradle daemons, and disable parallel workers
-          if memory pressure occurs.
+        - **Memory & JVM flags**: OpenJDK 17 runs on iOS with
+          `-XX:-UseCompressedClassPointers -XX:-UseCompressedOops`. Luros sizes
+          the default Gradle heap by device RAM (`1024m` on 6 GB iPhones, `1536m`
+          on 8 GB, `2048m` on 12 GB+) and respects higher `-Xmx` values in
+          `gradle.properties` or an explicit `android.maxHeapMB` in
+          `luros-project.json`. Avoid spawning extra Kotlin/Gradle daemons and
+          keep parallel workers disabled under memory pressure.
         - **Native / NDK ABI**: Selective NDK r27d installs the **`arm64-v8a`**
           sysroot and Clang/LLD 18 alone. Restrict `ndk { abiFilters += "arm64-v8a" }`
           in `app/build.gradle.kts` — requesting `armeabi-v7a`, `x86`, or `x86_64`

@@ -48,6 +48,7 @@ public struct AndroidProjectConfig: Codable, Sendable, Equatable {
     public var gradleVersion: String?
     public var ndkVersion: String?
     public var cmakeVersion: String?
+    public var maxHeapMB: Int?
     public var keystoreID: String?
     public var extraGradleArgs: [String]?
 
@@ -63,6 +64,7 @@ public struct AndroidProjectConfig: Codable, Sendable, Equatable {
         gradleVersion: String? = nil,
         ndkVersion: String? = nil,
         cmakeVersion: String? = nil,
+        maxHeapMB: Int? = nil,
         keystoreID: String? = nil,
         extraGradleArgs: [String]? = nil
     ) {
@@ -77,6 +79,7 @@ public struct AndroidProjectConfig: Codable, Sendable, Equatable {
         self.gradleVersion = gradleVersion
         self.ndkVersion = ndkVersion
         self.cmakeVersion = cmakeVersion
+        self.maxHeapMB = maxHeapMB
         self.keystoreID = keystoreID
         self.extraGradleArgs = extraGradleArgs
     }
@@ -430,7 +433,7 @@ public enum AndroidProject {
         let suppress = compileSdk >= 35 ? "\nandroid.suppressUnsupportedCompileSdk=\(compileSdk)" : ""
         return """
         org.gradle.daemon=false
-        org.gradle.jvmargs=-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx768m -XX:MaxMetaspaceSize=256m
+        org.gradle.jvmargs=-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx1024m -XX:MaxMetaspaceSize=384m
         org.gradle.parallel=false
         org.gradle.workers.max=2
         org.gradle.native=false
