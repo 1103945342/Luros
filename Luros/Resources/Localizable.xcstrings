@@ -8269,6 +8269,82 @@
         }
       }
     },
+    "A project and a conversation are deleted here for good, with their Git history and their messages. SDKs, toolchains, and the Android environment are removed on their own pages.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تُحذف المشاريع والمحادثات هنا نهائيًا مع سجل Git ورسائلها. وتُزال حزم SDK وسلاسل الأدوات وبيئة Android من صفحاتها الخاصة."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Projekte und Unterhaltungen werden hier endgültig samt Git-Verlauf und Nachrichten gelöscht. SDKs, Toolchains und die Android-Umgebung werden auf ihren eigenen Seiten entfernt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los proyectos y las conversaciones se eliminan aquí de forma permanente, junto con su historial de Git y sus mensajes. Los SDK, las cadenas de herramientas y el entorno Android se eliminan en sus propias páginas."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les projets et les conversations sont supprimés ici définitivement, avec leur historique Git et leurs messages. Les SDK, les chaînes d’outils et l’environnement Android se suppriment depuis leurs propres pages."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Progetti e conversazioni vengono eliminati qui in modo definitivo, insieme alla cronologia Git e ai messaggi. SDK, toolchain e ambiente Android si rimuovono dalle rispettive pagine."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトと会話は Git 履歴やメッセージを含めて完全に削除されます。SDK、ツールチェーン、Android 環境はそれぞれのページから削除します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프로젝트와 대화는 Git 기록 및 메시지와 함께 영구적으로 삭제됩니다. SDK, 툴체인 및 Android 환경은 각자의 페이지에서 제거할 수 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Projetos e conversas são apagados aqui permanentemente, com seu histórico Git e suas mensagens. SDKs, toolchains e o ambiente Android são removidos em suas próprias páginas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проекты и переписки удаляются здесь навсегда вместе с историей Git и сообщениями. SDK, наборы инструментов и среда Android удаляются на своих страницах."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dự án và cuộc trò chuyện sẽ bị xóa vĩnh viễn tại đây cùng lịch sử Git và tin nhắn. SDK, bộ công cụ và môi trường Android được gỡ bỏ trên trang riêng của chúng."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目与对话会在此永久删除，包括其 Git 历史与消息。SDK、工具链和 Android 环境请在各自页面中移除。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專案與對話會在此永久刪除，包含其 Git 歷史與訊息。SDK、工具鏈與 Android 環境請在各自頁面中移除。"
+          }
+        }
+      }
+    },
     "A project appears here once one is made.": {
       "localizations": {
         "ar": {
@@ -15748,6 +15824,82 @@
         }
       }
     },
+    "Android Environment": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "بيئة Android"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android-Umgebung"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entorno Android"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Environnement Android"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ambiente Android"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 環境"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 환경"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ambiente Android"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Среда Android"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Môi trường Android"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 环境"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 環境"
+          }
+        }
+      }
+    },
     "Android Environment Not Installed": {
       "extractionState": "manual",
       "localizations": {
@@ -23131,6 +23283,82 @@
           "stringUnit": {
             "state": "translated",
             "value": "建置在專案的「分發」頁面管理。"
+          }
+        }
+      }
+    },
+    "Builds, Gradle cache, temporary files, exports, logs and backups go: %@ in all.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "سيتم حذف البناءات وذاكرة تخزين Gradle المؤقتة والملفات المؤقتة والتصديرات والسجلات والنسخ الاحتياطية: %@ إجمالًا."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Builds, Gradle-Cache, temporäre Dateien, Exporte, Protokolle und Backups werden gelöscht: insgesamt %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se eliminarán compilaciones, caché de Gradle, archivos temporales, exportaciones, registros y copias de seguridad: %@ en total."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les builds, le cache Gradle, les fichiers temporaires, les exports, les journaux et les sauvegardes seront supprimés : %@ au total."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verranno eliminati build, cache Gradle, file temporanei, esportazioni, log e backup: %@ in totale."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビルド、Gradle キャッシュ、一時ファイル、エクスポート、ログ、バックアップが削除されます（合計 %@）。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빌드, Gradle 캐시, 임시 파일, 내보내기, 로그 및 백업이 삭제됩니다. 총 %@입니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compilações, cache do Gradle, arquivos temporários, exportações, registros e backups serão removidos: %@ no total."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сборки, кэш Gradle, временные файлы, экспорт, журналы и резервные копии будут удалены: всего %@."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bản dựng, bộ nhớ đệm Gradle, tệp tạm, tệp xuất, nhật ký và bản sao lưu sẽ bị xóa: tổng cộng %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "构建产物、Gradle 缓存、临时文件、导出文件、日志与备份都将被清除：共 %@。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建置產物、Gradle 快取、暫存檔案、匯出檔案、日誌與備份都將被清除：共 %@。"
           }
         }
       }
@@ -63912,6 +64140,82 @@
           "stringUnit": {
             "state": "translated",
             "value": "Google AI Studio"
+          }
+        }
+      }
+    },
+    "Gradle Cache": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ذاكرة تخزين Gradle المؤقتة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gradle-Cache"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caché de Gradle"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache Gradle"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache Gradle"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gradle キャッシュ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gradle 캐시"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache do Gradle"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кэш Gradle"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bộ nhớ đệm Gradle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gradle 缓存"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gradle 快取"
           }
         }
       }
