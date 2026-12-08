@@ -128,6 +128,15 @@ public enum AndroidGradleBuild {
             "-Dkotlin.compiler.execution.strategy=in-process",
             "-Pandroid.aapt2FromMavenOverride=\(runtime.aapt2.path)",
         ]
+        if !AndroidGradleBuild.ResolvedRuntime.hasGradleProperty("org.gradle.parallel", in: inputs.project.root) {
+            args.append("-Dorg.gradle.parallel=false")
+        }
+        let extraArgs = inputs.project.config.extraGradleArgs ?? []
+        let hasExplicitWorkers = AndroidGradleBuild.ResolvedRuntime.hasGradleProperty("org.gradle.workers.max", in: inputs.project.root)
+            || extraArgs.contains(where: { $0.hasPrefix("--max-workers") || $0.hasPrefix("-Dorg.gradle.workers.max") })
+        if !hasExplicitWorkers {
+            args.append("--max-workers=\(runtime.recommendedMaxWorkers())")
+        }
 
         // Inject Release signing via a temporary init script in work/tmp so
         // credentials never touch the project directory or git history.
@@ -158,10 +167,10 @@ public enum AndroidGradleBuild {
         }
 
         reporter.stage("gradle", product: inputs.project.config.module)
-        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk), JVM heap \(heapMB)m")
+        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk), JVM heap \(heapMB)m (CompressedOops+G1)")
         let invocation: ToolInvocation
         if let launcherJar = runtime.gradleLauncherJar {
-            let javaArgs = runtime.gradleJVMArguments(tmpDir: tmpDir, heapMB: heapMB)
+            let javaArgs = runtime.gradleLauncherJVMArguments(tmpDir: tmpDir)
                 + ["-classpath", launcherJar.path, "org.gradle.launcher.GradleMain"]
                 + args
             invocation = ToolInvocation(
@@ -205,7 +214,7 @@ public enum AndroidGradleBuild {
                 arguments: [
                     "-XX:ReservedCodeCacheSize=32m",
                     "-XX:-UseCompressedClassPointers",
-                    "-XX:-UseCompressedOops",
+                    "-XX:+UseCompressedOops",
                     "-Xmx256m",
                     "-jar", runtime.apksignerJar.path,
                     "verify", "--verbose", stagedAPK.path,
@@ -275,32 +284,51 @@ public enum AndroidGradleBuild {
         public let shellPath: String
         public let installRoot: String
 
-        public func gradleJVMArguments(tmpDir: URL, heapMB: Int? = nil) -> [String] {
-            let resolved = heapMB ?? recommendedHeapMB()
-            let metaspaceMB = resolved >= 1024 ? 384 : 256
-            return [
-                "-XX:ReservedCodeCacheSize=64m",
+        /// Thin outer Gradle client JVM args: under `--no-daemon`, Gradle forks a
+        /// single-use build daemon sized by `-Dorg.gradle.jvmargs=...`, so the
+        /// outer `GradleMain` shell only relays CLI args/logs and stays tiny.
+        public func gradleLauncherJVMArguments(tmpDir: URL) -> [String] {
+            [
+                "-XX:ReservedCodeCacheSize=32m",
                 "-XX:-UseCompressedClassPointers",
-                "-XX:-UseCompressedOops",
-                "-Xmx\(resolved)m",
-                "-XX:MaxMetaspaceSize=\(metaspaceMB)m",
+                "-XX:+UseCompressedOops",
+                "-Xmx128m",
+                "-XX:MaxMetaspaceSize=96m",
                 "-Dorg.gradle.appname=gradle",
                 "-Dorg.gradle.native=false",
                 "-Djava.io.tmpdir=\(tmpDir.path)",
             ]
         }
 
-        /// Matching `org.gradle.jvmargs` value passed to Gradle so a single-use daemon
-        /// (if Gradle still spawns one under `--no-daemon`) never tries to reserve
-        /// compressed class space on iOS.
+        public func gradleJVMArguments(tmpDir: URL, heapMB: Int? = nil) -> [String] {
+            let resolved = heapMB ?? recommendedHeapMB()
+            let metaspaceMB = metaspaceMB(forHeapMB: resolved)
+            return [
+                "-XX:ReservedCodeCacheSize=64m",
+                "-XX:-UseCompressedClassPointers",
+                "-XX:+UseCompressedOops",
+                "-XX:+UseG1GC",
+                "-XX:+UseStringDeduplication",
+                "-Xmx\(resolved)m",
+                "-XX:MaxMetaspaceSize=\(metaspaceMB)m",
+                "-Dfile.encoding=UTF-8",
+                "-Dorg.gradle.appname=gradle",
+                "-Dorg.gradle.native=false",
+                "-Djava.io.tmpdir=\(tmpDir.path)",
+            ]
+        }
+
+        /// Matching `org.gradle.jvmargs` value passed to Gradle's single-use daemon:
+        /// keeps `-XX:-UseCompressedClassPointers` (required on iOS) while enabling
+        /// `-XX:+UseCompressedOops` (~32% heap reduction) and G1 string deduplication.
         public func gradleJVMArgsString(tmpDir: URL, heapMB: Int? = nil) -> String {
             let resolved = heapMB ?? recommendedHeapMB()
-            let metaspaceMB = resolved >= 1024 ? 384 : 256
-            return "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx\(resolved)m -XX:MaxMetaspaceSize=\(metaspaceMB)m -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
+            let metaspaceMB = metaspaceMB(forHeapMB: resolved)
+            return "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops -XX:+UseG1GC -XX:+UseStringDeduplication -Xmx\(resolved)m -XX:MaxMetaspaceSize=\(metaspaceMB)m -Dfile.encoding=UTF-8 -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
         }
 
         public func environment(tmpDir: URL, heapMB: Int? = nil) -> [String: String] {
-            let jvmArgs = gradleJVMArgsString(tmpDir: tmpDir, heapMB: heapMB)
+            let launcherOpts = "-XX:ReservedCodeCacheSize=32m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops -Xmx128m -XX:MaxMetaspaceSize=96m -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
             var env: [String: String] = [
                 "JAVA_HOME": javaHome.path,
                 "ANDROID_HOME": sdkRoot.path,
@@ -309,11 +337,13 @@ public enum AndroidGradleBuild {
                 "LUROS_SH": shellPath,
                 "TMPDIR": tmpDir.path,
                 "HOME": gradleHome.deletingLastPathComponent().path,
-                "GRADLE_OPTS": jvmArgs,
+                "GRADLE_OPTS": launcherOpts,
                 // Inherited by every forked child JVM (Gradle single-use daemon, Kotlin
-                // worker, R8/D8, apksigner) so none ever attempts compressed class space.
-                "JAVA_TOOL_OPTIONS": "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops",
+                // worker, R8/D8, apksigner) so none ever attempts compressed class space
+                // while still keeping 32-bit CompressedOops for lower heap usage.
+                "JAVA_TOOL_OPTIONS": "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops",
             ]
+            _ = heapMB
             let prefix = installRoot == "/" ? "" : installRoot
             env["PATH"] = [
                 javaHome.appendingPathComponent("bin").path,
@@ -327,6 +357,30 @@ public enum AndroidGradleBuild {
                 env["DYLD_INSERT_LIBRARIES"] = shimDylib.path
             }
             return env
+        }
+
+        private func metaspaceMB(forHeapMB heapMB: Int) -> Int {
+            if heapMB >= 1536 { return 512 }
+            if heapMB >= 1024 { return 384 }
+            return 256
+        }
+
+        public func recommendedMaxWorkers() -> Int {
+            let gib = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
+            return gib >= 5.0 ? 2 : 1
+        }
+
+        public static func hasGradleProperty(_ key: String, in root: URL) -> Bool {
+            let props = root.appendingPathComponent("gradle.properties")
+            guard let text = try? String(contentsOf: props, encoding: .utf8) else { return false }
+            for rawLine in text.split(separator: "\n") {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                guard !line.hasPrefix("#"), !line.hasPrefix("!") else { continue }
+                if line.hasPrefix("\(key)=") || line.hasPrefix("\(key) ") || line.hasPrefix("\(key):") {
+                    return true
+                }
+            }
+            return false
         }
 
         /// Effective Gradle JVM heap size in MiB:

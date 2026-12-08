@@ -433,7 +433,7 @@ public enum AndroidProject {
         let suppress = compileSdk >= 35 ? "\nandroid.suppressUnsupportedCompileSdk=\(compileSdk)" : ""
         return """
         org.gradle.daemon=false
-        org.gradle.jvmargs=-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:-UseCompressedOops -Xmx1024m -XX:MaxMetaspaceSize=384m
+        org.gradle.jvmargs=-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops -XX:+UseG1GC -XX:+UseStringDeduplication -Xmx1024m -XX:MaxMetaspaceSize=384m -Dfile.encoding=UTF-8
         org.gradle.parallel=false
         org.gradle.workers.max=2
         org.gradle.native=false
