@@ -211,17 +211,15 @@ def apply_dev_flavor(rel_path: str, text: str) -> str:
         )
     elif norm == "Lurosd/Session/WorkerSupervisor.swift":
         text = text.replace(
-            'usr/libexec/luros/',
-            'usr/libexec/luros-dev/',
+            'let path = installRoot == "/" ? key.role.relativePath : installRoot + key.role.relativePath',
+            'let devRel = key.role.relativePath.replacingOccurrences(of: "/usr/libexec/luros/", with: "/usr/libexec/luros-dev/")\n        let path = installRoot == "/" ? devRel : installRoot + devRel',
         )
-        text = text.replace(
-            '"usr/libexec/luros"',
-            '"usr/libexec/luros-dev"',
-        )
-        text = text.replace(
-            'appendingPathComponent("luros"',
-            'appendingPathComponent("luros-dev"',
-        )
+    elif norm in (
+        "Lurosd/Session/Notice/PetHUDSupervisor.swift",
+        "Lurosd/Session/Plugin/PluginHostSupervisor.swift",
+        "Lurosd/Session/Files/FileScopes.swift",
+    ):
+        text = text.replace("/Applications/Luros.app/", "/Applications/LurosDev.app/")
     elif norm == "Lurosd/Proxy/Proxy.swift":
         text = text.replace(
             '"com.fluoxetine.lurosd"',
