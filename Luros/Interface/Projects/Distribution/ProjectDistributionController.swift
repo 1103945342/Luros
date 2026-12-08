@@ -1,3 +1,4 @@
+import Darwin
 import LurosCore
 import LurosProtocol
 import UIKit
@@ -26,7 +27,7 @@ final class ProjectDistributionController: TableController {
     }
 
     private enum Row: Hashable {
-        case project, obfuscation(BuildConfiguration), package(BuildBootstrap), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), issue(Int), prepare, unavailable
+        case project, obfuscation(BuildConfiguration), androidSigning, package(BuildBootstrap), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), configureSigning, issue(Int), prepare, unavailable
     }
 
     private struct RowContent: Equatable {
@@ -63,8 +64,19 @@ final class ProjectDistributionController: TableController {
     /// Nil until the manifest is read; one that cannot build takes the
     /// targets away.
     private var method: ProjectBuildMethod?
+    private var androidKeystoreID: String?
+    private var hasOwnAndroidReleaseSigning = false
+    private var androidKeystores: [AndroidKeystoreSummary] = []
     /// The check's errors: the build would stop at them.
     private var blockers: [ProjectDiagnostic] = []
+    /// Errors relevant to the currently selected configuration (Debug APK builds
+    /// use Gradle's built-in debug keystore and never block on Release signing).
+    private var activeBlockers: [ProjectDiagnostic] {
+        if method == .gradle, selectedConfiguration == .debug {
+            return blockers.filter { $0.code != "android.signing.missing" }
+        }
+        return blockers
+    }
     private var issues: [ProjectDiagnostic] = []
     @objc private dynamic var checking = true
     @objc private dynamic var showsChecking = false
@@ -126,7 +138,7 @@ final class ProjectDistributionController: TableController {
                     ? String(localized: "Choose Debug or Release, then tap “Build”.")
                     : String(localized: "Choose one target, then tap “Build”. To build the other target, come back and build again.")
             case .readiness:
-                self?.blockers.isEmpty == false
+                self?.activeBlockers.isEmpty == false
                     ? String(localized: "Fix these before building.")
                     : self?.issues.isEmpty == false
                     ? String(localized: "These are suggestions. You can still build the package.")
@@ -177,6 +189,8 @@ final class ProjectDistributionController: TableController {
                 ProjectObfuscationController(projectName: projectName, configuration: configuration),
                 animated: true,
             )
+        case .androidSigning, .configureSigning:
+            presentAndroidSigningPicker(at: indexPath)
         case .prepare:
             prepare()
         default:
@@ -231,6 +245,18 @@ final class ProjectDistributionController: TableController {
             content.imageProperties.tintColor = value.selected ? .tintColor : .tertiaryLabel
             cell.selectionStyle = value.enabled ? .default : .none
             cell.accessibilityTraits = value.enabled ? .button : [.button, .notEnabled]
+        case .androidSigning:
+            content.image = UIImage(systemName: value.selected ? "key.fill" : "key")
+            content.imageProperties.tintColor = value.selected ? .systemGreen : .systemOrange
+            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
+            cell.accessibilityTraits = .button
+        case .configureSigning:
+            content.textProperties.color = .tintColor
+            content.image = UIImage(systemName: "key")
+            content.imageProperties.tintColor = .tintColor
+            cell.selectionStyle = .default
+            cell.accessibilityTraits = .button
         case .checking:
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
@@ -276,6 +302,7 @@ final class ProjectDistributionController: TableController {
 
     @objc private dynamic func updateRows() {
         let canBuild = method?.canBuild ?? true
+        let effectiveBlockers = activeBlockers
         var readiness: [RowContent]
         if let blocker = method?.blocker {
             readiness = [RowContent(row: .unavailable, text: blocker)]
@@ -285,7 +312,7 @@ final class ProjectDistributionController: TableController {
             readiness = []
         } else if let checkFailure {
             readiness = [RowContent(row: .unavailable, text: checkFailure)]
-        } else if blockers.isEmpty, issues.isEmpty {
+        } else if effectiveBlockers.isEmpty, issues.isEmpty {
             readiness = [RowContent(
                 row: .ready,
                 text: String(localized: "Ready to distribute"),
@@ -294,8 +321,14 @@ final class ProjectDistributionController: TableController {
                     : nil,
             )]
         } else {
-            readiness = blockers.indices.map { index in
-                RowContent(row: .blocker(index), text: blockers[index].message)
+            readiness = effectiveBlockers.indices.map { index in
+                RowContent(row: .blocker(index), text: effectiveBlockers[index].message)
+            }
+            if method == .gradle, effectiveBlockers.contains(where: { $0.code == "android.signing.missing" }) {
+                readiness.append(RowContent(
+                    row: .configureSigning,
+                    text: String(localized: "Select or Create Release Keystore…"),
+                ))
             }
             readiness += issues.indices.map { index in
                 RowContent(
@@ -323,6 +356,28 @@ final class ProjectDistributionController: TableController {
                 secondaryText: obfuscationState,
                 spokenValue: obfuscationState,
                 selected: obfuscationOn,
+            ))
+        } else if method == .gradle, selectedConfiguration == .release {
+            let signingValue: String
+            let signingReady: Bool
+            if let keystoreID = androidKeystoreID, !keystoreID.isEmpty,
+               !effectiveBlockers.contains(where: { $0.code == "android.signing.missing" })
+            {
+                signingValue = keystoreID
+                signingReady = true
+            } else if hasOwnAndroidReleaseSigning {
+                signingValue = String(localized: "Project Gradle Config")
+                signingReady = true
+            } else {
+                signingValue = String(localized: "Not Configured")
+                signingReady = false
+            }
+            projectRows.append(RowContent(
+                row: .androidSigning,
+                text: String(localized: "Signing Keystore"),
+                secondaryText: signingValue,
+                spokenValue: signingValue,
+                selected: signingReady,
             ))
         }
         var sections: [(Section, [RowContent])] = [(.project, projectRows)]
@@ -360,7 +415,7 @@ final class ProjectDistributionController: TableController {
             sections.append((.readiness, readiness))
         }
         dataSource.update(sections, reconfigure: true)
-        navigationItem.rightBarButtonItem?.isEnabled = canBuild && blockers.isEmpty && !checking
+        navigationItem.rightBarButtonItem?.isEnabled = canBuild && effectiveBlockers.isEmpty && !checking
             && checkFailure == nil && selectedTarget != nil
     }
 
@@ -399,6 +454,11 @@ final class ProjectDistributionController: TableController {
                 method = project.method
                 isIPA = project.isIPA
                 obfuscationEnabled = project.obfuscation
+                androidKeystoreID = project.androidKeystoreID
+                hasOwnAndroidReleaseSigning = project.hasOwnAndroidReleaseSigning
+                if project.method == .gradle {
+                    androidKeystores = (try? await LurosService.app.androidKeystoreList())?.keystores ?? []
+                }
                 guard project.method.canBuild else {
                     blockers = []
                     issues = []
@@ -493,7 +553,7 @@ final class ProjectDistributionController: TableController {
     // MARK: - Actions
 
     @objc private dynamic func build() {
-        guard !checking, checkFailure == nil, let target = selectedTarget, let method, method.canBuild, blockers.isEmpty else { return }
+        guard !checking, checkFailure == nil, let target = selectedTarget, let method, method.canBuild, activeBlockers.isEmpty else { return }
         let open = { [weak self] in
             guard let self else { return }
             navigationController?.pushViewController(
@@ -534,6 +594,146 @@ final class ProjectDistributionController: TableController {
         }
         dismiss(animated: true) { onPrepare(prompt) }
     }
+
+    // MARK: - Android Release Signing
+
+    private func presentAndroidSigningPicker(at indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: String(localized: "Release Signing Keystore"),
+            message: androidKeystores.isEmpty
+                ? String(localized: "No Release Keystore exists yet. Create one now to sign Release APKs.")
+                : String(localized: "Choose a managed keystore for Release APK builds, or create a new one."),
+            preferredStyle: .actionSheet,
+        )
+        for ks in androidKeystores {
+            let selectedMark = ks.id == androidKeystoreID ? " ✓" : ""
+            sheet.addAction(UIAlertAction(title: "\(ks.id) (\(ks.alias))\(selectedMark)", style: .default) { [weak self] _ in
+                self?.selectAndroidKeystore(ks)
+            })
+        }
+        if hasOwnAndroidReleaseSigning, androidKeystoreID != nil {
+            sheet.addAction(UIAlertAction(title: String(localized: "Use Project Gradle Signing"), style: .default) { [weak self] _ in
+                self?.bindAndroidKeystoreID(nil)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Create Release Keystore…"), style: .default) { [weak self] _ in
+            self?.promptCreateAndroidKeystore()
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Android Environment Settings…"), style: .default) { [weak self] _ in
+            self?.navigationController?.pushViewController(AndroidEnvironmentController(), animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        if let pop = sheet.popoverPresentationController, let cell = tableView.cellForRow(at: indexPath) {
+            pop.sourceView = cell
+            pop.sourceRect = cell.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    private func selectAndroidKeystore(_ ks: AndroidKeystoreSummary) {
+        let secretURL = DataFolder.app.androidKeystores.appendingPathComponent("\(ks.id).signing.json")
+        if FileManager.default.fileExists(atPath: secretURL.path) {
+            bindAndroidKeystoreID(ks.id)
+            return
+        }
+        // Keystore was created before credential persistence was added; ask once
+        // for its password and store it in 0600 Android/keystores/<id>.signing.json.
+        let alert = UIAlertController(
+            title: ks.id,
+            message: String(localized: "Enter the password for keystore “\(ks.id)” (alias \(ks.alias)). It will be saved privately outside your project."),
+            preferredStyle: .alert,
+        )
+        alert.addTextField {
+            $0.placeholder = String(localized: "Keystore password")
+            $0.isSecureTextEntry = true
+        }
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Save & Select"), style: .default) { [weak self] _ in
+            guard let self else { return }
+            let pass = alert.textFields?[0].text ?? ""
+            guard !pass.isEmpty else { return }
+            do {
+                try Self.saveKeystoreSecret(id: ks.id, alias: ks.alias, password: pass)
+                self.bindAndroidKeystoreID(ks.id)
+            } catch {
+                self.presentNotice(title: "Unable to Save Credentials", message: error.readableMessage)
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptCreateAndroidKeystore() {
+        let alert = UIAlertController(
+            title: String(localized: "Create Release Keystore"),
+            message: String(localized: "Generates a local RSA-2048 keystore stored privately under Android/keystores/ and selects it for this project."),
+            preferredStyle: .alert,
+        )
+        alert.addTextField { $0.placeholder = "release" }
+        alert.addTextField {
+            $0.placeholder = String(localized: "Password (at least 6 characters)")
+            $0.isSecureTextEntry = true
+        }
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Create"), style: .default) { [weak self] _ in
+            guard let self else { return }
+            let rawID = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let id = rawID.isEmpty ? "release" : rawID
+            let pass = alert.textFields?[1].text ?? ""
+            guard pass.count >= 6 else {
+                self.presentNotice(
+                    title: "Invalid Password",
+                    message: "Keystore password must be at least 6 characters.",
+                )
+                return
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let created = try await LurosService.app.androidKeystoreCreate(
+                        id: id,
+                        storePassword: pass,
+                        keyPassword: pass,
+                    )
+                    self.bindAndroidKeystoreID(created.id)
+                } catch {
+                    self.presentNotice(title: "Keystore Error", message: error.readableMessage)
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func bindAndroidKeystoreID(_ keystoreID: String?) {
+        let name = projectName
+        Task { [weak self] in
+            do {
+                try await DistributionProject.setAndroidKeystoreID(keystoreID, forProjectNamed: name)
+                await MainActor.run {
+                    self?.androidKeystoreID = keystoreID
+                    self?.refreshCheck()
+                }
+            } catch {
+                await MainActor.run {
+                    self?.presentNotice(title: "Unable to Update Project", message: error.readableMessage)
+                }
+            }
+        }
+    }
+
+    private static func saveKeystoreSecret(id: String, alias: String, password: String) throws {
+        struct StoredSecret: Codable {
+            var id: String
+            var alias: String
+            var storePassword: String
+            var keyPassword: String
+        }
+        let dir = DataFolder.app.androidKeystores
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("\(id).signing.json")
+        let data = try JSONCoding.encode(StoredSecret(id: id, alias: alias, storePassword: password, keyPassword: password))
+        try data.write(to: url, options: .atomic)
+        chmod(url.path, 0o600)
+    }
 }
 
 /// The project folder's identity, read from its own manifest after the
@@ -567,6 +767,10 @@ enum DistributionProject {
         /// `obfuscation`: `swiftReflection` is on when it names anything but
         /// `full`, every other option is on when it is true.
         var obfuscationMembers: [String: [String: Bool]]
+        /// Bound managed Android Release keystore ID (`android.keystoreID`).
+        var androidKeystoreID: String?
+        /// Whether an Android project's own Gradle script declares release signing.
+        var hasOwnAndroidReleaseSigning: Bool
     }
 
     /// The options the obfuscation page lists, by their name in `obfuscation`.
@@ -619,6 +823,27 @@ enum DistributionProject {
                     || hasPlugin("clangPassPlugins")
                     || hasPlugin("swiftPassPlugins")
             }
+            let androidModule = value["android"]?["module"]?.stringValue ?? "app"
+            let hasOwnAndroidSigning: Bool = {
+                guard method == .gradle else { return false }
+                let modDir = URL(fileURLWithPath: canonical).appendingPathComponent(androidModule, isDirectory: true)
+                let candidates = [
+                    modDir.appendingPathComponent("build.gradle.kts"),
+                    modDir.appendingPathComponent("build.gradle"),
+                ]
+                guard let text = candidates.compactMap({ try? String(contentsOf: $0, encoding: .utf8) }).first else {
+                    return false
+                }
+                let cleaned = text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+                    if let range = line.range(of: "//") { return String(line[..<range.lowerBound]) }
+                    return String(line)
+                }.joined(separator: "\n")
+                let hasConfigs = cleaned.contains("signingConfigs")
+                let assigns = cleaned.contains("signingConfig =")
+                    || cleaned.contains("signingConfig=")
+                    || cleaned.range(of: #"signingConfig\s+signingConfigs\."#, options: .regularExpression) != nil
+                return hasConfigs && assigns
+            }()
             return Manifest(
                 id: id,
                 method: method,
@@ -627,7 +852,45 @@ enum DistributionProject {
                 isIPA: value["package"]?["format"]?.stringValue == BuildArtifact.ipaFormat,
                 obfuscation: obfuscation,
                 obfuscationMembers: obfuscationMembers,
+                androidKeystoreID: value["android"]?["keystoreID"]?.stringValue,
+                hasOwnAndroidReleaseSigning: hasOwnAndroidSigning,
             )
+        }.value
+    }
+
+    static func setAndroidKeystoreID(_ keystoreID: String?, forProjectNamed name: String) async throws {
+        try await Task.detached { () throws in
+            guard let root = DataFolder.app.project(named: name),
+                  let canonical = CanonicalPath.resolve(root.path),
+                  let projects = CanonicalPath.resolve(DataFolder.app.projects.path),
+                  canonical == projects + "/" + name,
+                  let manifestPath = CanonicalPath.resolve(root.appendingPathComponent("luros-project.json").path),
+                  manifestPath == canonical + "/luros-project.json"
+            else {
+                throw LurosError(.notFound, String(localized: "This project is no longer available."))
+            }
+            let url = URL(fileURLWithPath: manifestPath)
+            var doc = try JSONCoding.decode(JSONValue.self, from: Data(contentsOf: url))
+            guard case var .object(rootObj) = doc else {
+                throw LurosError(.badRequest, String(localized: "Invalid project manifest."))
+            }
+            var androidObj: [String: JSONValue]
+            if case let .object(existing)? = rootObj["android"] {
+                androidObj = existing
+            } else {
+                androidObj = [:]
+            }
+            if let keystoreID, !keystoreID.isEmpty {
+                androidObj["keystoreID"] = .string(keystoreID)
+            } else {
+                androidObj.removeValue(forKey: "keystoreID")
+            }
+            rootObj["android"] = .object(androidObj)
+            doc = .object(rootObj)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let data = try encoder.encode(doc)
+            try data.write(to: url, options: .atomic)
         }.value
     }
 }

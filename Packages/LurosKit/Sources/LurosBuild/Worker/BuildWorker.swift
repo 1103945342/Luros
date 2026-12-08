@@ -271,7 +271,7 @@ public final class BuildWorker: @unchecked Sendable {
         if let (name, root) = try? store.root(of: request.projectID),
            let android = AndroidProject.resolve(projectID: request.projectID, name: name, root: root)
         {
-            return androidCheck(android)
+            return androidCheck(android, purpose: request.purpose)
         }
         if let (_, root) = try? store.root(of: request.projectID), let manifest = Workspace.manifest(at: root) {
             return Self.workspaceCheck(manifest, root: root)
@@ -407,7 +407,7 @@ public final class BuildWorker: @unchecked Sendable {
         }
     }
 
-    private func androidCheck(_ project: ResolvedAndroidProject) -> ProjectCheckResponse {
+    private func androidCheck(_ project: ResolvedAndroidProject, purpose: ProjectCheckPurpose?) -> ProjectCheckResponse {
         var diagnostics: [ProjectDiagnostic] = []
         do {
             let runtime = try AndroidGradleBuild.resolveRuntime(dataFolder: dataFolder, installRoot: installRoot)
@@ -424,6 +424,17 @@ public final class BuildWorker: @unchecked Sendable {
                         field: "/android/ndkEnabled",
                     ))
                 }
+            }
+            if purpose == .distribution,
+               !AndroidGradleBuild.projectHasOwnReleaseSigning(project: project),
+               AndroidGradleBuild.resolveSigning(for: project, dataFolder: dataFolder) == nil
+            {
+                diagnostics.append(ProjectDiagnostic(
+                    code: "android.signing.missing",
+                    severity: .error,
+                    message: "Release APK signing is not configured. Select or create a Release Keystore above before building Release.",
+                    field: "/android/keystoreID",
+                ))
             }
         } catch {
             diagnostics.append(ProjectDiagnostic(
@@ -446,10 +457,14 @@ public final class BuildWorker: @unchecked Sendable {
         taskID: TaskID,
         emit: @escaping Emit,
     ) throws {
+        let config: ConfigurationName = request.configuration == .debug ? .debug : .release
+        let signing: AndroidGradleBuild.SigningCredentials? = config == .release
+            ? AndroidGradleBuild.resolveSigning(for: project, dataFolder: dataFolder)
+            : nil
         let inputs = AndroidGradleBuild.Inputs(
             buildID: taskID.rawValue,
             project: project,
-            configuration: request.configuration == .debug ? .debug : .release,
+            configuration: config,
             bootstrap: request.bootstrap.flatMap { Bootstrap(rawValue: $0.rawValue) }
                 ?? BootstrapResolution.bootstrap(installRoot: installRoot, home: home),
             workDirectory: store.buildsDirectory
@@ -457,6 +472,7 @@ public final class BuildWorker: @unchecked Sendable {
                 .appendingPathComponent(taskID.rawValue, isDirectory: true),
             installRoot: installRoot,
             home: home,
+            signing: signing,
         )
         let store = store
         run(taskID, emit: emit) { reporter, cancellation in

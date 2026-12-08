@@ -68,6 +68,12 @@ public enum AndroidGradleBuild {
         let runtime = try resolveRuntime(dataFolder: dataFolder, installRoot: inputs.installRoot)
 
         reporter.stage("check", product: nil)
+        if inputs.configuration == .release,
+           inputs.signing == nil,
+           !Self.projectHasOwnReleaseSigning(project: inputs.project)
+        {
+            throw BuildFailure("Release APK signing is not configured. Select or create a Release Keystore in Distribute… or Settings ▸ Environment ▸ Android.")
+        }
         if inputs.project.config.ndkEnabled {
             let cmakeBin = runtime.sdkRoot.appendingPathComponent("cmake/3.22.1/bin/cmake")
             let ndkDir = runtime.sdkRoot.appendingPathComponent("ndk/27.3.13750724")
@@ -470,30 +476,82 @@ public enum AndroidGradleBuild {
         return path
     }
 
+    // MARK: Signing helpers
+
+    private struct StoredSigningSecret: Codable {
+        var id: String
+        var alias: String
+        var storePassword: String
+        var keyPassword: String
+    }
+
+    /// Loads saved credentials for the project's bound managed keystore
+    /// (`android.keystoreID` in `luros-project.json`), if present and intact.
+    public static func resolveSigning(for project: ResolvedAndroidProject, dataFolder: DataFolder) -> SigningCredentials? {
+        guard let rawID = project.config.keystoreID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawID.isEmpty
+        else { return nil }
+        let cleanID = rawID.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        guard cleanID == rawID else { return nil }
+        let ksURL = dataFolder.androidKeystores.appendingPathComponent("\(cleanID).jks")
+        let secretURL = dataFolder.androidKeystores.appendingPathComponent("\(cleanID).signing.json")
+        guard FileManager.default.fileExists(atPath: ksURL.path),
+              let data = try? Data(contentsOf: secretURL),
+              let secret = try? JSONCoding.decode(StoredSigningSecret.self, from: data),
+              !secret.alias.isEmpty,
+              !secret.storePassword.isEmpty,
+              !secret.keyPassword.isEmpty
+        else { return nil }
+        return SigningCredentials(
+            keystorePath: ksURL.path,
+            alias: secret.alias,
+            storePassword: secret.storePassword,
+            keyPassword: secret.keyPassword
+        )
+    }
+
+    /// Detects whether the project's Gradle script already declares a Release
+    /// `signingConfig` (for imported repositories that manage their own signing).
+    public static func projectHasOwnReleaseSigning(project: ResolvedAndroidProject) -> Bool {
+        let moduleDir = project.root.appendingPathComponent(project.config.module, isDirectory: true)
+        let candidates = [
+            moduleDir.appendingPathComponent("build.gradle.kts"),
+            moduleDir.appendingPathComponent("build.gradle"),
+        ]
+        guard let text = candidates.compactMap({ try? String(contentsOf: $0, encoding: .utf8) }).first else {
+            return false
+        }
+        let cleaned = text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> String in
+                if let range = line.range(of: "//") {
+                    return String(line[..<range.lowerBound])
+                }
+                return String(line)
+            }
+            .joined(separator: "\n")
+        let hasSigningConfigs = cleaned.contains("signingConfigs")
+        let assignsSigning = cleaned.contains("signingConfig =")
+            || cleaned.contains("signingConfig=")
+            || cleaned.range(of: #"signingConfig\s+signingConfigs\."#, options: .regularExpression) != nil
+        return hasSigningConfigs && assignsSigning
+    }
+
     private static func releaseSigningInitScript() -> String {
         """
-        gradle.projectsEvaluated {
-            allprojects {
+        allprojects {
+            plugins.withId("com.android.application") {
                 def ks = System.getenv("LUROS_ANDROID_KEYSTORE")
                 def alias = System.getenv("LUROS_ANDROID_KEY_ALIAS")
                 def sp = System.getenv("LUROS_ANDROID_STORE_PASS")
                 def kp = System.getenv("LUROS_ANDROID_KEY_PASS")
-                if (ks && alias && sp && kp && plugins.hasPlugin("com.android.application")) {
-                    android {
-                        signingConfigs {
-                            lurosRelease {
-                                storeFile file(ks)
-                                storePassword sp
-                                keyAlias alias
-                                keyPassword kp
-                            }
-                        }
-                        buildTypes {
-                            release {
-                                signingConfig signingConfigs.lurosRelease
-                            }
-                        }
-                    }
+                if (ks && alias && sp && kp) {
+                    def sc = android.signingConfigs.maybeCreate("lurosRelease")
+                    sc.storeFile = file(ks)
+                    sc.storePassword = sp
+                    sc.keyAlias = alias
+                    sc.keyPassword = kp
+                    android.buildTypes.maybeCreate("release").signingConfig = sc
                 }
             }
         }

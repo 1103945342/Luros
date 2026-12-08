@@ -289,6 +289,27 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         guard result.status == 0 else {
             throw LurosError(.internal, "keytool failed: \(result.output)")
         }
+        chmod(ksURL.path, 0o600)
+
+        // Persist keystore credentials in a private 0600 file beside the .jks
+        // (outside every project directory and never committed to git) so
+        // luros-build can inject Release signing without prompting every time.
+        struct StoredSigningSecret: Codable {
+            var id: String
+            var alias: String
+            var storePassword: String
+            var keyPassword: String
+        }
+        let secret = StoredSigningSecret(
+            id: cleanID,
+            alias: request.alias,
+            storePassword: request.storePassword,
+            keyPassword: request.keyPassword
+        )
+        let secretURL = layout.data.androidKeystores.appendingPathComponent("\(cleanID).signing.json")
+        let secretData = try JSONCoding.encode(secret)
+        try secretData.write(to: secretURL, options: .atomic)
+        chmod(secretURL.path, 0o600)
 
         let summary = AndroidKeystoreSummary(
             id: cleanID,
