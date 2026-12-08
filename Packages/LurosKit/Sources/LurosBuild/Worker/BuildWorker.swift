@@ -235,6 +235,7 @@ public final class BuildWorker: @unchecked Sendable {
             return try store.createEmpty(name: request.name, automaticallyName: request.automaticallyName == true)
         }
         if let androidTemplate = AndroidTemplateID(rawValue: request.templateID) {
+            try validateAndroidEnvironment(for: androidTemplate)
             let appID = request.values["applicationId"]?.stringValue
                 ?? "com.luros.\(request.name.lowercased().filter { $0.isLetter || $0.isNumber })"
             return try store.createAndroid(
@@ -368,6 +369,44 @@ public final class BuildWorker: @unchecked Sendable {
 
     /// Checks that an Android Gradle project has the required on-device
     /// Android runtime (and CMake/NDK when `ndkEnabled` is true).
+    /// Verifies that the Android runtime components required by `template` are
+    /// installed before creating a project (matching iOS toolchain/SDK checks).
+    private func validateAndroidEnvironment(for template: AndroidTemplateID) throws {
+        let fm = FileManager.default
+        let baseReady: Bool = {
+            guard let runtime = try? AndroidGradleBuild.resolveRuntime(dataFolder: dataFolder, installRoot: installRoot) else {
+                return false
+            }
+            let platformJar = runtime.sdkRoot.appendingPathComponent("platforms/android-35/android.jar")
+            let adbBin = runtime.sdkRoot.appendingPathComponent("platform-tools/adb")
+            return fm.fileExists(atPath: platformJar.path) && fm.fileExists(atPath: adbBin.path)
+        }()
+        let ndkReady: Bool = {
+            let cmakeBin = dataFolder.androidSDK.appendingPathComponent("cmake/3.22.1/bin/cmake")
+            let ndkDir = dataFolder.androidSDK.appendingPathComponent("ndk/27.3.13750724")
+            return fm.fileExists(atPath: cmakeBin.path) && fm.fileExists(atPath: ndkDir.path)
+        }()
+
+        if !baseReady, template.requiresNDK, !ndkReady {
+            throw LurosError(
+                .conflict,
+                "Android environment is not installed. Install the Base Suite and NDK & CMake in Settings ▸ Environment ▸ Android before creating this project.",
+            )
+        }
+        if !baseReady {
+            throw LurosError(
+                .conflict,
+                "Android Base Suite is not installed. Install it in Settings ▸ Environment ▸ Android before creating an Android project.",
+            )
+        }
+        if template.requiresNDK, !ndkReady {
+            throw LurosError(
+                .conflict,
+                "Android NDK & CMake are not installed. Install them in Settings ▸ Environment ▸ Android before creating an NDK C++ project.",
+            )
+        }
+    }
+
     private func androidCheck(_ project: ResolvedAndroidProject) -> ProjectCheckResponse {
         var diagnostics: [ProjectDiagnostic] = []
         do {

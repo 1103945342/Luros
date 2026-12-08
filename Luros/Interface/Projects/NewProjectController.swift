@@ -27,9 +27,19 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         case repository
     }
 
+    private enum AndroidRequirementState: Equatable {
+        case checking
+        case ready
+        case missingBase
+        case missingNDK
+        case missingBaseAndNDK
+        case unavailable(String)
+    }
+
     private enum Row: Equatable {
         case name
         case outputFormat(ProjectOutputFormat)
+        case androidEnvironment(AndroidRequirementState)
         case template(Choice, selected: Bool)
         case repository
 
@@ -37,6 +47,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             switch self {
             case .name: "name"
             case .outputFormat: "outputFormat"
+            case .androidEnvironment: "androidEnvironment"
             case let .template(choice, _): "template:" + choice.template.id
             case .repository: "repository"
             }
@@ -63,6 +74,10 @@ final class NewProjectController: TableController, UITextFieldDelegate {
     private var outputFormat = ProjectOutputFormat.deb
     private var draft = ProjectCreationDraft()
     private var loading = false
+    private var androidStatus: AndroidStatusResponse?
+    private var androidStatusChecking = true
+    private var androidStatusError: String?
+    private var androidStatusTask: Task<Void, Never>?
     private let selectionFeedback = UISelectionFeedbackGenerator()
 
     private let nameField = UITextField()
@@ -92,6 +107,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
     }
 
     private static let templateCellID = "template"
+    private static let androidStatusCellID = "androidStatus"
 
     private lazy var dataSource = TableDataSource<Section, String, Row>(
         tableView: tableView,
@@ -106,6 +122,10 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         case let .outputFormat(format):
             outputFormatCell.setFormat(format)
             return outputFormatCell
+        case let .androidEnvironment(state):
+            let cell = table.dequeueReusableCell(withIdentifier: Self.androidStatusCellID, for: indexPath)
+            configureAndroidStatus(cell, state: state)
+            return cell
         case let .template(choice, selected):
             let cell = table.dequeueReusableCell(withIdentifier: Self.templateCellID, for: indexPath)
             configure(cell, choice: choice, selected: selected)
@@ -132,6 +152,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         super.viewDidLoad()
         title = String(localized: "New Project")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: Self.templateCellID)
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: Self.androidStatusCellID)
         tableView.keyboardDismissMode = .onDrag
         nameField.delegate = self
         // empty until typed in: the generated name is the placeholder, and
@@ -210,6 +231,35 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         }
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshAndroidStatus()
+    }
+
+    private func refreshAndroidStatus() {
+        androidStatusTask?.cancel()
+        if androidStatus == nil {
+            androidStatusChecking = true
+        }
+        androidStatusTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let fetched = try await LurosService.app.androidStatus()
+                guard !Task.isCancelled else { return }
+                androidStatus = fetched
+                androidStatusError = nil
+                androidStatusChecking = false
+                updateRows()
+            } catch {
+                guard !Task.isCancelled else { return }
+                androidStatus = nil
+                androidStatusError = error.readableMessage
+                androidStatusChecking = false
+                updateRows()
+            }
+        }
+    }
+
     /// The template asked for, else the one already ticked, else the
     /// workspace, else the first.
     private func initialSelection(in available: [Choice]) -> String {
@@ -242,6 +292,8 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             guard !rows.isEmpty else { continue }
             if kind == .app, isIOSAppTemplate {
                 rows.append(.outputFormat(outputFormat))
+            } else if kind == .app, isAndroidTemplate, androidRequirementState != .ready {
+                rows.append(.androidEnvironment(androidRequirementState))
             }
             sections.append((.kind(kind), rows))
             if kind == .workspace, importsRepository {
@@ -258,6 +310,29 @@ final class NewProjectController: TableController, UITextFieldDelegate {
     /// Android templates build an `.apk` with Gradle and never offer iOS `.deb`/`.ipa` output formats.
     private var isAndroidTemplate: Bool {
         selectedID.hasPrefix("com.fluoxetine.luros.android/")
+    }
+
+    private var isAndroidNDKTemplate: Bool {
+        selectedID == "com.fluoxetine.luros.android/kotlin-ndk-cmake"
+    }
+
+    private var androidRequirementState: AndroidRequirementState {
+        if androidStatusChecking, androidStatus == nil {
+            return .checking
+        }
+        guard let status = androidStatus else {
+            return .unavailable(androidStatusError ?? String(localized: "Unable to check Android environment status."))
+        }
+        if !status.baseReady, isAndroidNDKTemplate, !status.ndkReady {
+            return .missingBaseAndNDK
+        }
+        if !status.baseReady {
+            return .missingBase
+        }
+        if isAndroidNDKTemplate, !status.ndkReady {
+            return .missingNDK
+        }
+        return .ready
     }
 
     /// Only an iOS app template offers the `.deb` / `.ipa` output choice;
@@ -306,10 +381,114 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         String(localized: String.LocalizationValue(text))
     }
 
+    private func configureAndroidStatus(_ cell: UITableViewCell, state: AndroidRequirementState) {
+        var content = UIListContentConfiguration.stackedValueCell()
+        content.textProperties.numberOfLines = 0
+        content.secondaryTextProperties.numberOfLines = 0
+        content.secondaryTextProperties.color = .secondaryLabel
+        cell.accessoryView = nil
+        cell.accessoryType = .none
+        cell.selectionStyle = .default
+        cell.isAccessibilityElement = true
+
+        switch state {
+        case .checking:
+            content.text = String(localized: "Checking Android environment…")
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            cell.accessoryView = spinner
+            cell.selectionStyle = .none
+            cell.accessibilityTraits = .staticText
+        case .missingBase:
+            content.image = UIImage(systemName: "exclamationmark.triangle.fill")
+            content.imageProperties.tintColor = .systemOrange
+            content.text = String(localized: "Android Environment Not Installed")
+            content.secondaryText = String(localized: "Base Suite is required before creating an Android project. Tap to install.")
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityTraits = .button
+        case .missingNDK:
+            content.image = UIImage(systemName: "exclamationmark.triangle.fill")
+            content.imageProperties.tintColor = .systemOrange
+            content.text = String(localized: "Android NDK & CMake Not Installed")
+            content.secondaryText = String(localized: "This NDK C++ template requires NDK r27d & CMake. Tap to install.")
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityTraits = .button
+        case .missingBaseAndNDK:
+            content.image = UIImage(systemName: "exclamationmark.triangle.fill")
+            content.imageProperties.tintColor = .systemOrange
+            content.text = String(localized: "Android Environment Not Installed")
+            content.secondaryText = String(localized: "Base Suite and NDK & CMake are required for this template. Tap to install.")
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityTraits = .button
+        case let .unavailable(reason):
+            content.image = UIImage(systemName: "exclamationmark.triangle.fill")
+            content.imageProperties.tintColor = .systemRed
+            content.text = String(localized: "Android Environment Unavailable")
+            content.secondaryText = reason
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityTraits = .button
+        case .ready:
+            break
+        }
+
+        cell.contentConfiguration = content
+        cell.accessibilityLabel = [content.text, content.secondaryText].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private func openAndroidEnvironmentSettings() {
+        let controller = AndroidEnvironmentController()
+        if let nav = navigationController {
+            nav.pushViewController(controller, animated: true)
+        } else {
+            let nav = UINavigationController(rootViewController: controller)
+            controller.navigationItem.leftBarButtonItem = UIBarButtonItem(
+                barButtonSystemItem: .close,
+                target: self,
+                action: #selector(dismissPresentedEnvironment),
+            )
+            present(nav, animated: true)
+        }
+    }
+
+    @objc private func dismissPresentedEnvironment() {
+        dismiss(animated: true) { [weak self] in
+            self?.refreshAndroidStatus()
+        }
+    }
+
+    private func presentAndroidEnvironmentRequiredAlert(for state: AndroidRequirementState) {
+        let title: String
+        let message: String
+        switch state {
+        case .missingBase:
+            title = String(localized: "Android Environment Not Installed")
+            message = String(localized: "Install the Android Base Suite (OpenJDK 17, Android SDK, Build-Tools, Gradle, Wireless ADB) in Settings ▸ Environment ▸ Android before creating an Android project.")
+        case .missingNDK:
+            title = String(localized: "Android NDK & CMake Required")
+            message = String(localized: "This template requires Android NDK r27d and CMake 3.22.1. Install them in Settings ▸ Environment ▸ Android before creating this project.")
+        case .missingBaseAndNDK:
+            title = String(localized: "Android Environment Not Installed")
+            message = String(localized: "Install both the Android Base Suite and NDK & CMake in Settings ▸ Environment ▸ Android before creating this NDK C++ project.")
+        case let .unavailable(reason):
+            title = String(localized: "Android Environment Unavailable")
+            message = reason
+        case .checking, .ready:
+            return
+        }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Install Environment"), style: .default) { [weak self] _ in
+            self?.openAndroidEnvironmentSettings()
+        })
+        present(alert, animated: true)
+    }
+
     override func tableView(_: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
         switch dataSource.value(at: indexPath) {
         case .template:
             return indexPath
+        case let .androidEnvironment(state):
+            return state == .checking ? nil : indexPath
         case .outputFormat:
             return nil
         case .repository:
@@ -330,6 +509,8 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             selectedID = choice.template.id
             selectionFeedback.selectionChanged()
             updateRows()
+        case let .androidEnvironment(state) where state != .checking:
+            openAndroidEnvironmentSettings()
         default:
             break
         }
@@ -378,12 +559,41 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         let firstPrompt = address.map { address in
             String(localized: "Import the Git repository \(address) into this workspace with git_clone, then work out how to build it and tell me what you find.")
         }
+        if isAndroidTemplate {
+            let state = androidRequirementState
+            if state != .ready, state != .checking {
+                presentAndroidEnvironmentRequiredAlert(for: state)
+                return
+            }
+        }
         view.endEditing(true)
         let name = draft.trimmedName
         let automaticallyName = draft.automaticallyName
+        let checkAndroidFirst = isAndroidTemplate && androidRequirementState == .checking
+        let needsNDK = isAndroidNDKTemplate
         setCreating(true)
         Task {
             defer { setCreating(false) }
+            if checkAndroidFirst {
+                do {
+                    let fetched = try await LurosService.app.androidStatus()
+                    androidStatus = fetched
+                    androidStatusError = nil
+                    androidStatusChecking = false
+                    updateRows()
+                    if !fetched.baseReady || (needsNDK && !fetched.ndkReady) {
+                        presentAndroidEnvironmentRequiredAlert(for: androidRequirementState)
+                        return
+                    }
+                } catch {
+                    androidStatus = nil
+                    androidStatusError = error.readableMessage
+                    androidStatusChecking = false
+                    updateRows()
+                    presentAndroidEnvironmentRequiredAlert(for: .unavailable(error.readableMessage))
+                    return
+                }
+            }
             do {
                 let created = try await LurosService.app.projectCreate(ProjectCreateRequest(
                     templateID: entry.template.id,
@@ -404,7 +614,27 @@ final class NewProjectController: TableController, UITextFieldDelegate {
                 } else {
                     onCreate?(project, firstPrompt)
                 }
-            } catch { presentNotice(title: "Unable to Create Project", message: error.readableMessage) }
+            } catch {
+                if isAndroidTemplate,
+                   let lurosError = error as? LurosError,
+                   lurosError.code == .conflict,
+                   lurosError.message.contains("Android")
+                {
+                    refreshAndroidStatus()
+                    let alert = UIAlertController(
+                        title: String(localized: "Android Environment Required"),
+                        message: error.readableMessage,
+                        preferredStyle: .alert,
+                    )
+                    alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+                    alert.addAction(UIAlertAction(title: String(localized: "Install Environment"), style: .default) { [weak self] _ in
+                        self?.openAndroidEnvironmentSettings()
+                    })
+                    present(alert, animated: true)
+                } else {
+                    presentNotice(title: "Unable to Create Project", message: error.readableMessage)
+                }
+            }
         }
     }
 }
