@@ -3,24 +3,49 @@ import UIKit
 
 /// Settings ▸ Environment ▸ Android: manages the on-device Android development
 /// toolchain (OpenJDK 17, Android SDK, Build-Tools, Gradle, Platform-Tools ADB,
-/// optional CMake/NDK r27d), wireless ADB pairing & devices, custom mirror URL,
-/// and managed Release keystores.
+/// optional CMake/NDK r27d), active background environment tasks with native
+/// progress & cancellation, wireless ADB pairing & logcat, persistent mirror
+/// configuration, and managed Release keystores.
 final class AndroidEnvironmentController: UITableViewController {
     private enum Section: Int, CaseIterable {
+        case tasks
         case overview
         case components
         case devices
         case signing
     }
 
+    private struct RememberedTask: Codable, Equatable {
+        var taskID: String
+        var workKind: String // "setup" | "removal" | "selftest"
+        var title: String
+        var doneTitle: String
+
+        var handle: TaskHandle {
+            TaskHandle(taskID: TaskID(taskID), kind: .environment)
+        }
+
+        var work: EnvironmentTaskProgress.Work {
+            switch workKind {
+            case "removal": .androidRemoval
+            case "selftest": .androidSelfTest
+            default: .androidSetup
+            }
+        }
+    }
+
+    private static let activeTasksDefaultsKey = "androidEnvironmentActiveTasks"
+    private static let mirrorURLDefaultsKey = "androidEnvironmentMirrorBaseURL"
+
     private var status: AndroidStatusResponse?
     private var catalog: [AndroidCatalogItem] = []
     private var devices: [AndroidDevice] = []
     private var keystores: [AndroidKeystoreSummary] = []
+    private var activeTasks: [RememberedTask] = []
+    private var loadError: String?
     private var loading = true
-    private var activeStatusText: String?
+    private var busyAction = false
     private var loadTask: Task<Void, Never>?
-    private var operationTask: Task<Void, Never>?
 
     init() {
         super.init(style: .insetGrouped)
@@ -32,15 +57,25 @@ final class AndroidEnvironmentController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        navigationItem.backButtonDisplayMode = .minimal
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "row")
-        let refresh = UIBarButtonItem(
-            image: UIImage(systemName: "arrow.clockwise"),
-            style: .plain,
-            target: self,
-            action: #selector(refreshTapped)
+
+        let refreshControl = UIRefreshControl()
+        refreshControl.addAction(UIKit.UIAction { [weak self] _ in self?.reloadAll() }, for: .valueChanged)
+        self.refreshControl = refreshControl
+
+        let actionsMenu = UIBarButtonItem(
+            image: UIImage(systemName: "ellipsis.circle"),
+            menu: UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+                completion(self?.navigationMenuElements() ?? [])
+            }])
         )
-        refresh.accessibilityLabel = String(localized: "Refresh")
-        navigationItem.rightBarButtonItem = refresh
+        actionsMenu.accessibilityLabel = String(localized: "More")
+        navigationItem.rightBarButtonItem = actionsMenu
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
         reloadAll()
     }
 
@@ -49,32 +84,179 @@ final class AndroidEnvironmentController: UITableViewController {
         loadTask?.cancel()
     }
 
-    @objc private func refreshTapped() {
-        reloadAll()
+    // MARK: - Persistence helpers
+
+    private var effectiveMirrorURL: String? {
+        if let saved = UserDefaults.standard.string(forKey: Self.mirrorURLDefaultsKey) {
+            let trimmed = saved.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return status?.mirrorBaseURL
     }
+
+    private func saveMirrorURL(_ raw: String?) {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            UserDefaults.standard.set("", forKey: Self.mirrorURLDefaultsKey)
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: Self.mirrorURLDefaultsKey)
+        }
+    }
+
+    private static func loadRememberedTasks() -> [RememberedTask] {
+        guard let data = UserDefaults.standard.data(forKey: activeTasksDefaultsKey),
+              let decoded = try? JSONDecoder().decode([RememberedTask].self, from: data)
+        else { return [] }
+        return decoded
+    }
+
+    private static func saveRememberedTasks(_ tasks: [RememberedTask]) {
+        if let data = try? JSONEncoder().encode(tasks) {
+            UserDefaults.standard.set(data, forKey: activeTasksDefaultsKey)
+        }
+    }
+
+    private func rememberTask(_ task: RememberedTask) {
+        var list = Self.loadRememberedTasks()
+        list.removeAll { $0.taskID == task.taskID }
+        list.insert(task, at: 0)
+        Self.saveRememberedTasks(list)
+        activeTasks = list
+    }
+
+    private func forgetTask(id: String) {
+        var list = Self.loadRememberedTasks()
+        list.removeAll { $0.taskID == id }
+        Self.saveRememberedTasks(list)
+        activeTasks = list
+    }
+
+    // MARK: - Loading
 
     private func reloadAll() {
         loadTask?.cancel()
-        loading = true
-        tableView.reloadData()
+        if status == nil {
+            loading = true
+            tableView.reloadData()
+        }
         loadTask = Task { [weak self] in
-            async let statusResult = try? LurosService.app.androidStatus()
-            async let catalogResult = try? LurosService.app.androidCatalog()
-            async let devicesResult = try? LurosService.app.androidDevices()
-            async let keystoresResult = try? LurosService.app.androidKeystoreList()
+            var capturedError: String?
+            var fetchedStatus: AndroidStatusResponse?
+            var fetchedCatalog: [AndroidCatalogItem] = []
+            var fetchedDevices: [AndroidDevice] = []
+            var fetchedKeystores: [AndroidKeystoreSummary] = []
 
-            let (s, c, d, k) = await (statusResult, catalogResult, devicesResult, keystoresResult)
+            do {
+                fetchedStatus = try await LurosService.app.androidStatus()
+            } catch {
+                capturedError = error.localizedDescription
+            }
+
+            if let cat = try? await LurosService.app.androidCatalog() {
+                fetchedCatalog = cat.items
+            }
+            if let devs = try? await LurosService.app.androidDevices() {
+                fetchedDevices = devs.devices
+            }
+            if let ks = try? await LurosService.app.androidKeystoreList() {
+                fetchedKeystores = ks.keystores
+            }
+
+            // Probe remembered tasks so only still-running ones appear in "In Progress"
+            let remembered = Self.loadRememberedTasks()
+            var running: [RememberedTask] = []
+            for item in remembered {
+                if let batch = try? await LurosService.app.attach(item.handle, afterSeq: .start, waitMilliseconds: 0),
+                   !batch.state.isTerminal
+                {
+                    running.append(item)
+                }
+            }
+            if running != remembered {
+                Self.saveRememberedTasks(running)
+            }
+
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self else { return }
-                self.status = s
-                self.catalog = c?.items ?? []
-                self.devices = d?.devices ?? []
-                self.keystores = k?.keystores ?? []
+                self.status = fetchedStatus
+                self.catalog = fetchedCatalog
+                self.devices = fetchedDevices
+                self.keystores = fetchedKeystores
+                self.activeTasks = running
+                self.loadError = capturedError
                 self.loading = false
+                self.refreshControl?.endRefreshing()
                 self.tableView.reloadData()
             }
         }
+    }
+
+    private func navigationMenuElements() -> [UIMenuElement] {
+        let installedCount = status?.components.count ?? 0
+        let hasBase = status?.components.contains(where: { item in
+            catalog.first(where: { $0.id == item.id })?.requiredForBase == true
+        }) ?? false
+        let hasNDK = status?.components.contains(where: { $0.kind == .ndk || $0.kind == .cmake }) ?? false
+
+        var items: [UIMenuElement] = [
+            UIKit.UIAction(
+                title: String(localized: "Refresh"),
+                image: UIImage(systemName: "arrow.clockwise")
+            ) { [weak self] _ in
+                self?.reloadAll()
+            },
+            UIKit.UIAction(
+                title: String(localized: "Run Self-Test"),
+                image: UIImage(systemName: "checkmark.shield"),
+                attributes: installedCount > 0 ? [] : [.disabled]
+            ) { [weak self] _ in
+                self?.runSelfTest()
+            },
+        ]
+
+        if installedCount > 0 {
+            var removeActions: [UIKit.UIAction] = []
+            if hasBase {
+                removeActions.append(UIKit.UIAction(
+                    title: String(localized: "Remove Base Suite"),
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { [weak self] _ in
+                    self?.confirmBatchRemove(
+                        title: String(localized: "Remove Base Suite?"),
+                        message: String(localized: "Removes OpenJDK 17, Android Platform, Build-Tools, Gradle, and Wireless ADB."),
+                        componentIDs: ["base"]
+                    )
+                })
+            }
+            if hasNDK {
+                removeActions.append(UIKit.UIAction(
+                    title: String(localized: "Remove NDK & CMake"),
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { [weak self] _ in
+                    self?.confirmBatchRemove(
+                        title: String(localized: "Remove NDK & CMake?"),
+                        message: String(localized: "Removes CMake, Ninja, and NDK r27d."),
+                        componentIDs: ["ndk"]
+                    )
+                })
+            }
+            removeActions.append(UIKit.UIAction(
+                title: String(localized: "Remove All Components"),
+                image: UIImage(systemName: "trash"),
+                attributes: .destructive
+            ) { [weak self] _ in
+                self?.confirmBatchRemove(
+                    title: String(localized: "Remove All Android Components?"),
+                    message: String(localized: "Deletes all installed Android SDK, JDK, Gradle, and NDK components. Your projects and keystores are kept."),
+                    componentIDs: ["base", "ndk"]
+                )
+            })
+            items.append(UIMenu(options: .displayInline, children: removeActions))
+        }
+        return items
     }
 
     // MARK: - Table
@@ -85,6 +267,7 @@ final class AndroidEnvironmentController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch Section(rawValue: section) {
+        case .tasks: activeTasks.isEmpty ? nil : String(localized: "In Progress")
         case .overview: String(localized: "Android Runtime")
         case .components: String(localized: "Components")
         case .devices: String(localized: "Wireless ADB")
@@ -95,13 +278,17 @@ final class AndroidEnvironmentController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section) {
+        case .tasks:
+            return activeTasks.isEmpty ? nil : String(localized: "Tap an active task to view live download speed, step progress, logs, or stop it.")
         case .overview:
-            if let activeStatusText {
-                return activeStatusText
+            if let loadError {
+                return loadError
             }
-            return String(localized: "Base Suite installs OpenJDK 17, Android API 35, Build-Tools, Gradle 8.7, and Wireless ADB. NDK adds CMake 3.22.1, Ninja, and selective arm64-v8a NDK r27d (~266 MB).")
+            return String(localized: "Base Suite installs OpenJDK 17, Android API 35, Build-Tools, Gradle 8.7, and Wireless ADB. NDK adds CMake 3.22.1, Ninja, and selective arm64-v8a NDK r27d.")
+        case .components:
+            return catalog.isEmpty ? nil : String(localized: "Tap any component to install, reinstall, inspect, or remove. Swipe left on an installed component to delete it.")
         case .devices:
-            return String(localized: "Enable Wireless debugging in Developer options on your Android device, pair once, then connect over Wi-Fi.")
+            return String(localized: "Enable Wireless debugging in Developer options on your Android device, pair once, then connect over Wi-Fi. Tap a connected device to view Logcat.")
         default:
             return nil
         }
@@ -109,8 +296,9 @@ final class AndroidEnvironmentController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section) {
+        case .tasks: activeTasks.count
         case .overview: 4
-        case .components: catalog.count
+        case .components: max(1, catalog.count)
         case .devices: devices.count + 2
         case .signing: keystores.count + 2
         case nil: 0
@@ -121,9 +309,20 @@ final class AndroidEnvironmentController: UITableViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
         var content = cell.defaultContentConfiguration()
         cell.accessoryType = .none
+        cell.accessoryView = nil
         cell.selectionStyle = .default
 
         switch Section(rawValue: indexPath.section) {
+        case .tasks:
+            let task = activeTasks[indexPath.row]
+            content.text = task.title
+            content.secondaryText = String(localized: "Tap to view progress or stop")
+            content.secondaryTextProperties.color = .secondaryLabel
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            cell.accessoryView = spinner
+            cell.accessoryType = .disclosureIndicator
+
         case .overview:
             switch indexPath.row {
             case 0:
@@ -133,41 +332,83 @@ final class AndroidEnvironmentController: UITableViewController {
                 } else if let status {
                     let base = status.baseReady ? String(localized: "Base Ready") : String(localized: "Base Not Installed")
                     let ndk = status.ndkReady ? String(localized: "NDK Ready") : String(localized: "NDK Optional")
-                    content.secondaryText = "\(base) · \(ndk)"
+                    let total = max(catalog.count, status.components.count)
+                    let countText = total > 0 ? " (\(status.components.count)/\(total))" : ""
+                    content.secondaryText = "\(base) · \(ndk)\(countText)"
                 } else {
                     content.secondaryText = String(localized: "Unavailable")
+                    content.secondaryTextProperties.color = .systemRed
                 }
                 cell.selectionStyle = .none
             case 1:
+                let baseBytes = catalog.filter(\.requiredForBase).reduce(Int64(0)) { $0 + $1.downloadBytes }
                 content.text = status?.baseReady == true
                     ? String(localized: "Reinstall Base Suite")
                     : String(localized: "Install Base Suite")
-                content.textProperties.color = view.tintColor
-                cell.selectionStyle = operationTask == nil ? .default : .none
+                if baseBytes > 0 {
+                    content.secondaryText = ByteCountFormatter.string(fromByteCount: baseBytes, countStyle: .file)
+                    content.secondaryTextProperties.color = .secondaryLabel
+                }
+                content.textProperties.color = busyAction ? .secondaryLabel : view.tintColor
+                content.image = UIImage(systemName: "arrow.down.circle")
+                content.imageProperties.tintColor = busyAction ? .secondaryLabel : view.tintColor
+                cell.selectionStyle = busyAction ? .none : .default
             case 2:
+                let ndkBytes = catalog.filter { !$0.requiredForBase }.reduce(Int64(0)) { $0 + $1.downloadBytes }
                 content.text = status?.ndkReady == true
                     ? String(localized: "Reinstall NDK & CMake")
                     : String(localized: "Install NDK & CMake")
-                content.textProperties.color = view.tintColor
-                cell.selectionStyle = operationTask == nil ? .default : .none
+                if ndkBytes > 0 {
+                    content.secondaryText = ByteCountFormatter.string(fromByteCount: ndkBytes, countStyle: .file)
+                    content.secondaryTextProperties.color = .secondaryLabel
+                }
+                content.textProperties.color = busyAction ? .secondaryLabel : view.tintColor
+                content.image = UIImage(systemName: "arrow.down.circle")
+                content.imageProperties.tintColor = busyAction ? .secondaryLabel : view.tintColor
+                cell.selectionStyle = busyAction ? .none : .default
             default:
+                let installedCount = status?.components.count ?? 0
                 content.text = String(localized: "Run Self-Test")
-                content.textProperties.color = view.tintColor
-                cell.selectionStyle = operationTask == nil ? .default : .none
+                content.secondaryText = installedCount > 0
+                    ? String(localized: "Verify \(installedCount) installed component(s)")
+                    : String(localized: "Install components first")
+                content.secondaryTextProperties.color = .secondaryLabel
+                let enabled = !busyAction && installedCount > 0
+                content.textProperties.color = enabled ? view.tintColor : .secondaryLabel
+                content.image = UIImage(systemName: "checkmark.shield")
+                content.imageProperties.tintColor = enabled ? view.tintColor : .secondaryLabel
+                cell.selectionStyle = enabled ? .default : .none
             }
 
         case .components:
-            let item = catalog[indexPath.row]
-            let installed = status?.components.first { $0.id == item.id }
-            content.text = item.displayName
-            let sizeText = ByteCountFormatter.string(fromByteCount: item.downloadBytes, countStyle: .file)
-            if let installed {
-                let testMark = installed.selfTestPassed ? String(localized: "Verified") : String(localized: "Check Failed")
-                content.secondaryText = "\(String(localized: "Installed")) · \(installed.version) · \(testMark)"
-                cell.accessoryType = .checkmark
+            if catalog.isEmpty {
+                content.text = loading ? String(localized: "Loading catalog…") : String(localized: "No components available")
+                content.textProperties.color = .secondaryLabel
+                cell.selectionStyle = .none
             } else {
-                content.secondaryText = "\(item.version) · \(sizeText)"
-                cell.accessoryType = .disclosureIndicator
+                let item = catalog[indexPath.row]
+                let installed = status?.components.first { $0.id == item.id }
+                content.text = item.displayName
+                let sizeText = ByteCountFormatter.string(fromByteCount: item.downloadBytes, countStyle: .file)
+                if let installed {
+                    let testMark = installed.selfTestPassed
+                        ? String(localized: "Verified")
+                        : String(localized: "Check Failed")
+                    content.secondaryText = "\(String(localized: "Installed")) · \(installed.version) · \(testMark)"
+                    content.secondaryTextProperties.color = installed.selfTestPassed ? .secondaryLabel : .systemOrange
+                    content.image = UIImage(
+                        systemName: installed.selfTestPassed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                    )
+                    content.imageProperties.tintColor = installed.selfTestPassed ? .systemGreen : .systemOrange
+                    cell.accessoryType = .disclosureIndicator
+                } else {
+                    let group = item.requiredForBase ? String(localized: "Base") : String(localized: "Optional")
+                    content.secondaryText = "\(item.version) · \(sizeText) · \(group)"
+                    content.secondaryTextProperties.color = .secondaryLabel
+                    content.image = UIImage(systemName: "arrow.down.circle")
+                    content.imageProperties.tintColor = .secondaryLabel
+                    cell.accessoryType = .disclosureIndicator
+                }
             }
 
         case .devices:
@@ -175,7 +416,10 @@ final class AndroidEnvironmentController: UITableViewController {
                 let device = devices[indexPath.row]
                 content.text = device.model ?? device.serial
                 content.secondaryText = "\(device.serial) · \(device.state)"
-                cell.selectionStyle = .none
+                content.secondaryTextProperties.color = .secondaryLabel
+                content.image = UIImage(systemName: "antenna.radiowaves.left.and.right")
+                content.imageProperties.tintColor = device.state == "device" ? .systemGreen : .systemOrange
+                cell.accessoryType = .disclosureIndicator
             } else if indexPath.row == devices.count {
                 content.text = String(localized: "Pair Wireless Device…")
                 content.textProperties.color = view.tintColor
@@ -189,13 +433,17 @@ final class AndroidEnvironmentController: UITableViewController {
                 let ks = keystores[indexPath.row]
                 content.text = ks.id
                 content.secondaryText = "\(ks.alias) · \(ks.relativePath)"
-                cell.selectionStyle = .none
+                content.secondaryTextProperties.color = .secondaryLabel
+                content.image = UIImage(systemName: "key")
+                cell.accessoryType = .disclosureIndicator
             } else if indexPath.row == keystores.count {
                 content.text = String(localized: "Create Release Keystore…")
                 content.textProperties.color = view.tintColor
             } else {
                 content.text = String(localized: "Download Mirror")
-                content.secondaryText = status?.mirrorBaseURL ?? String(localized: "Official (dl.google.com)")
+                content.secondaryText = effectiveMirrorURL ?? String(localized: "Official (dl.google.com)")
+                content.secondaryTextProperties.color = .secondaryLabel
+                content.image = UIImage(systemName: "globe")
                 cell.accessoryType = .disclosureIndicator
             }
 
@@ -207,39 +455,75 @@ final class AndroidEnvironmentController: UITableViewController {
         return cell
     }
 
+    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard Section(rawValue: indexPath.section) == .components,
+              indexPath.row < catalog.count
+        else { return nil }
+        let item = catalog[indexPath.row]
+        guard status?.components.contains(where: { $0.id == item.id }) == true else { return nil }
+        let remove = UIContextualAction(style: .destructive, title: String(localized: "Remove")) { [weak self] _, _, done in
+            self?.confirmRemove(item)
+            done(true)
+        }
+        return UISwipeActionsConfiguration(actions: [remove])
+    }
+
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         switch Section(rawValue: indexPath.section) {
+        case .tasks:
+            let task = activeTasks[indexPath.row]
+            openTaskPage(task)
+
         case .overview:
-            guard operationTask == nil else { return }
+            guard !busyAction else { return }
             switch indexPath.row {
-            case 1: runInstall(componentIDs: ["base"])
-            case 2: runInstall(componentIDs: ["ndk"])
-            case 3: runSelfTest()
-            default: break
+            case 1:
+                confirmInstall(
+                    title: status?.baseReady == true
+                        ? String(localized: "Reinstall Base Suite?")
+                        : String(localized: "Install Base Suite?"),
+                    componentIDs: ["base"],
+                    taskTitle: String(localized: "Android Base Suite"),
+                    doneTitle: String(localized: "Android Base Ready")
+                )
+            case 2:
+                confirmInstall(
+                    title: status?.ndkReady == true
+                        ? String(localized: "Reinstall NDK & CMake?")
+                        : String(localized: "Install NDK & CMake?"),
+                    componentIDs: ["ndk"],
+                    taskTitle: String(localized: "Android NDK & CMake"),
+                    doneTitle: String(localized: "Android NDK Ready")
+                )
+            case 3:
+                if (status?.components.count ?? 0) > 0 {
+                    runSelfTest()
+                }
+            default:
+                break
             }
 
         case .components:
-            guard operationTask == nil else { return }
-            let item = catalog[indexPath.row]
-            if status?.components.contains(where: { $0.id == item.id }) == true {
-                confirmRemove(item)
-            } else {
-                runInstall(componentIDs: [item.id])
-            }
+            guard !catalog.isEmpty, indexPath.row < catalog.count else { return }
+            presentComponentActions(catalog[indexPath.row], at: indexPath)
 
         case .devices:
-            if indexPath.row == devices.count {
+            if indexPath.row < devices.count {
+                presentDeviceActions(devices[indexPath.row], at: indexPath)
+            } else if indexPath.row == devices.count {
                 promptPairDevice()
-            } else if indexPath.row == devices.count + 1 {
+            } else {
                 promptConnectDevice()
             }
 
         case .signing:
-            if indexPath.row == keystores.count {
+            if indexPath.row < keystores.count {
+                presentKeystoreActions(keystores[indexPath.row], at: indexPath)
+            } else if indexPath.row == keystores.count {
                 promptCreateKeystore()
-            } else if indexPath.row == keystores.count + 1 {
-                promptMirrorURL()
+            } else {
+                promptMirrorOptions(at: indexPath)
             }
 
         case nil:
@@ -247,64 +531,187 @@ final class AndroidEnvironmentController: UITableViewController {
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Task Launcher (Native EnvironmentTaskController)
 
-    private func runInstall(componentIDs: [String]) {
-        activeStatusText = String(localized: "Installing Android components…")
-        tableView.reloadData()
-        operationTask = Task { [weak self] in
+    private func openTaskPage(_ remembered: RememberedTask) {
+        let page = EnvironmentTaskController(
+            handle: remembered.handle,
+            work: remembered.work,
+            title: remembered.title,
+            doneTitle: remembered.doneTitle
+        )
+        page.onFinish = { [weak self] in
+            self?.forgetTask(id: remembered.taskID)
+            self?.reloadAll()
+        }
+        navigationController?.pushViewController(page, animated: true)
+    }
+
+    private func confirmInstall(title: String, componentIDs: [String], taskTitle: String, doneTitle: String) {
+        let matching: [AndroidCatalogItem]
+        if componentIDs == ["base"] {
+            matching = catalog.filter(\.requiredForBase)
+        } else if componentIDs == ["ndk"] {
+            matching = catalog.filter { !$0.requiredForBase }
+        } else {
+            let wanted = Set(componentIDs)
+            matching = catalog.filter { wanted.contains($0.id) }
+        }
+        let totalBytes = matching.reduce(Int64(0)) { $0 + $1.downloadBytes }
+        let sizeText = totalBytes > 0
+            ? ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+            : ""
+        let names = matching.map(\.displayName).joined(separator: ", ")
+        let mirrorNote = effectiveMirrorURL.map { "\n" + String(localized: "Mirror: \($0)") } ?? ""
+        let message = sizeText.isEmpty
+            ? "\(names)\(mirrorNote)"
+            : "\(names)\n\(String(localized: "Download size: \(sizeText)"))\(mirrorNote)"
+
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Install"), style: .default) { [weak self] _ in
+            self?.startInstall(componentIDs: componentIDs, taskTitle: taskTitle, doneTitle: doneTitle)
+        })
+        present(alert, animated: true)
+    }
+
+    private func startInstall(componentIDs: [String], taskTitle: String, doneTitle: String) {
+        busyAction = true
+        tableView.reloadSections(IndexSet(integer: Section.overview.rawValue), with: .none)
+        let mirror = effectiveMirrorURL
+        Task { [weak self] in
             guard let self else { return }
             do {
                 let handle = try await LurosService.app.androidInstall(
                     componentIDs: componentIDs,
-                    mirrorBaseURL: self.status?.mirrorBaseURL
+                    mirrorBaseURL: mirror
                 )
-                for try await event in LurosService.app.events(of: handle) {
-                    if let stage = event.payload?["stage"]?.stringValue {
-                        await MainActor.run {
-                            self.activeStatusText = stage
-                            self.tableView.reloadSections(IndexSet(integer: Section.overview.rawValue), with: .none)
-                        }
-                    }
-                }
+                let remembered = RememberedTask(
+                    taskID: handle.taskID.rawValue,
+                    workKind: "setup",
+                    title: taskTitle,
+                    doneTitle: doneTitle
+                )
                 await MainActor.run {
-                    self.activeStatusText = nil
-                    self.operationTask = nil
-                    self.reloadAll()
+                    self.busyAction = false
+                    self.rememberTask(remembered)
+                    self.tableView.reloadData()
+                    self.openTaskPage(remembered)
                 }
             } catch {
                 await MainActor.run {
-                    self.activeStatusText = nil
-                    self.operationTask = nil
-                    self.presentMessage(title: String(localized: "Android Setup Failed"), message: error.localizedDescription)
+                    self.busyAction = false
                     self.tableView.reloadData()
+                    self.presentMessage(title: String(localized: "Android Setup Failed"), message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func startRemove(componentIDs: [String], taskTitle: String) {
+        busyAction = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let handle = try await LurosService.app.androidRemove(componentIDs: componentIDs)
+                let remembered = RememberedTask(
+                    taskID: handle.taskID.rawValue,
+                    workKind: "removal",
+                    title: taskTitle,
+                    doneTitle: String(localized: "Removed")
+                )
+                await MainActor.run {
+                    self.busyAction = false
+                    self.rememberTask(remembered)
+                    self.tableView.reloadData()
+                    self.openTaskPage(remembered)
+                }
+            } catch {
+                await MainActor.run {
+                    self.busyAction = false
+                    self.presentMessage(title: String(localized: "Remove Failed"), message: error.localizedDescription)
                 }
             }
         }
     }
 
     private func runSelfTest() {
-        activeStatusText = String(localized: "Running self-test…")
-        tableView.reloadData()
-        operationTask = Task { [weak self] in
+        busyAction = true
+        tableView.reloadSections(IndexSet(integer: Section.overview.rawValue), with: .none)
+        let includeNDK = status?.components.contains(where: { $0.kind == .ndk || $0.kind == .cmake }) ?? false
+        Task { [weak self] in
             guard let self else { return }
             do {
-                let handle = try await LurosService.app.androidSelfTest(includeNDK: self.status?.ndkReady == true)
-                for try await _ in LurosService.app.events(of: handle) {}
+                let handle = try await LurosService.app.androidSelfTest(includeNDK: includeNDK)
+                let remembered = RememberedTask(
+                    taskID: handle.taskID.rawValue,
+                    workKind: "selftest",
+                    title: String(localized: "Android Self-Test"),
+                    doneTitle: String(localized: "Self-Test Complete")
+                )
                 await MainActor.run {
-                    self.activeStatusText = nil
-                    self.operationTask = nil
-                    self.reloadAll()
+                    self.busyAction = false
+                    self.rememberTask(remembered)
+                    self.tableView.reloadData()
+                    self.openTaskPage(remembered)
                 }
             } catch {
                 await MainActor.run {
-                    self.activeStatusText = nil
-                    self.operationTask = nil
-                    self.presentMessage(title: String(localized: "Self-Test Failed"), message: error.localizedDescription)
+                    self.busyAction = false
                     self.tableView.reloadData()
+                    self.presentMessage(title: String(localized: "Self-Test Failed"), message: error.localizedDescription)
                 }
             }
         }
+    }
+
+    // MARK: - Component Management
+
+    private func presentComponentActions(_ item: AndroidCatalogItem, at indexPath: IndexPath) {
+        let installed = status?.components.first { $0.id == item.id }
+        let sizeText = ByteCountFormatter.string(fromByteCount: item.downloadBytes, countStyle: .file)
+        var lines: [String] = []
+        if let installed {
+            let stateText = installed.selfTestPassed ? String(localized: "Verified") : String(localized: "Check Failed")
+            lines.append("\(String(localized: "Version")): \(installed.version) (\(stateText))")
+            lines.append("\(String(localized: "Path")): Android/\(installed.relativePath)")
+        } else {
+            lines.append("\(String(localized: "Version")): \(item.version) · \(sizeText)")
+        }
+        if let notes = item.notes, !notes.isEmpty {
+            lines.append(notes)
+        }
+
+        let sheet = UIAlertController(title: item.displayName, message: lines.joined(separator: "\n"), preferredStyle: .actionSheet)
+        if let installed {
+            sheet.addAction(UIAlertAction(title: String(localized: "Reinstall / Repair"), style: .default) { [weak self] _ in
+                self?.startInstall(
+                    componentIDs: [item.id],
+                    taskTitle: item.displayName,
+                    doneTitle: String(localized: "Installed")
+                )
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Run Self-Test"), style: .default) { [weak self] _ in
+                self?.runSelfTest()
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Copy Path"), style: .default) { _ in
+                UIPasteboard.general.string = "Android/\(installed.relativePath)"
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Remove"), style: .destructive) { [weak self] _ in
+                self?.confirmRemove(item)
+            })
+        } else {
+            sheet.addAction(UIAlertAction(title: String(localized: "Install (\(sizeText))"), style: .default) { [weak self] _ in
+                self?.startInstall(
+                    componentIDs: [item.id],
+                    taskTitle: item.displayName,
+                    doneTitle: String(localized: "Installed")
+                )
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        configurePopover(sheet, for: indexPath)
+        present(sheet, animated: true)
     }
 
     private func confirmRemove(_ item: AndroidCatalogItem) {
@@ -315,24 +722,55 @@ final class AndroidEnvironmentController: UITableViewController {
         )
         alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: String(localized: "Remove"), style: .destructive) { [weak self] _ in
-            guard let self else { return }
-            self.operationTask = Task {
-                do {
-                    let handle = try await LurosService.app.androidRemove(componentIDs: [item.id])
-                    for try await _ in LurosService.app.events(of: handle) {}
-                    await MainActor.run {
-                        self.operationTask = nil
-                        self.reloadAll()
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.operationTask = nil
-                        self.presentMessage(title: String(localized: "Remove Failed"), message: error.localizedDescription)
-                    }
-                }
-            }
+            self?.startRemove(componentIDs: [item.id], taskTitle: String(localized: "Removing \(item.displayName)"))
         })
         present(alert, animated: true)
+    }
+
+    private func confirmBatchRemove(title: String, message: String, componentIDs: [String]) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Remove"), style: .destructive) { [weak self] _ in
+            self?.startRemove(componentIDs: componentIDs, taskTitle: String(localized: "Removing Android Components"))
+        })
+        present(alert, animated: true)
+    }
+
+    // MARK: - Wireless ADB & Devices
+
+    private func presentDeviceActions(_ device: AndroidDevice, at indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: device.model ?? device.serial,
+            message: "\(device.serial) · \(device.state)",
+            preferredStyle: .actionSheet
+        )
+        sheet.addAction(UIAlertAction(title: String(localized: "View Recent Logcat"), style: .default) { [weak self] _ in
+            self?.openLogcat(serial: device.serial)
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Copy Serial"), style: .default) { _ in
+            UIPasteboard.general.string = device.serial
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        configurePopover(sheet, for: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func openLogcat(serial: String) {
+        Task { [weak self] in
+            do {
+                let response = try await LurosService.app.androidLogcat(serial: serial, lines: 200)
+                let lines = response.text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                await MainActor.run {
+                    let page = TaskLogController(lines: lines.isEmpty ? [String(localized: "(No log output)")] : lines)
+                    page.title = "Logcat · \(serial)"
+                    self?.navigationController?.pushViewController(page, animated: true)
+                }
+            } catch {
+                await MainActor.run {
+                    self?.presentMessage(title: String(localized: "Logcat Failed"), message: error.localizedDescription)
+                }
+            }
+        }
     }
 
     private func promptPairDevice() {
@@ -348,8 +786,9 @@ final class AndroidEnvironmentController: UITableViewController {
         }
         alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: String(localized: "Pair"), style: .default) { [weak self] _ in
-            let address = alert.textFields?[0].text ?? ""
-            let code = alert.textFields?[1].text ?? ""
+            let address = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let code = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !address.isEmpty, !code.isEmpty else { return }
             Task { [weak self] in
                 do {
                     let reply = try await LurosService.app.androidPair(address: address, pairingCode: code)
@@ -379,7 +818,8 @@ final class AndroidEnvironmentController: UITableViewController {
         alert.addTextField { $0.placeholder = "192.168.1.20:5555" }
         alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: String(localized: "Connect"), style: .default) { [weak self] _ in
-            let address = alert.textFields?[0].text ?? ""
+            let address = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !address.isEmpty else { return }
             Task { [weak self] in
                 do {
                     let reply = try await LurosService.app.androidConnect(address: address)
@@ -398,6 +838,25 @@ final class AndroidEnvironmentController: UITableViewController {
             }
         })
         present(alert, animated: true)
+    }
+
+    // MARK: - Keystores & Mirror
+
+    private func presentKeystoreActions(_ ks: AndroidKeystoreSummary, at indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: ks.id,
+            message: "\(String(localized: "Alias")): \(ks.alias)\n\(String(localized: "Path")): Android/\(ks.relativePath)",
+            preferredStyle: .actionSheet
+        )
+        sheet.addAction(UIAlertAction(title: String(localized: "Copy Path"), style: .default) { _ in
+            UIPasteboard.general.string = "Android/\(ks.relativePath)"
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Copy Keystore ID"), style: .default) { _ in
+            UIPasteboard.general.string = ks.id
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        configurePopover(sheet, for: indexPath)
+        present(sheet, animated: true)
     }
 
     private func promptCreateKeystore() {
@@ -440,27 +899,55 @@ final class AndroidEnvironmentController: UITableViewController {
         present(alert, animated: true)
     }
 
-    private func promptMirrorURL() {
-        let alert = UIAlertController(
+    private func promptMirrorOptions(at indexPath: IndexPath) {
+        let sheet = UIAlertController(
             title: String(localized: "Download Mirror"),
-            message: String(localized: "Optional mirror URL replacing https://dl.google.com/android/repository. Leave empty for official."),
+            message: effectiveMirrorURL ?? String(localized: "Currently using Official (dl.google.com)"),
+            preferredStyle: .actionSheet
+        )
+        sheet.addAction(UIAlertAction(title: String(localized: "Official (dl.google.com)"), style: .default) { [weak self] _ in
+            self?.saveMirrorURL(nil)
+            self?.tableView.reloadSections(IndexSet(integer: Section.signing.rawValue), with: .none)
+        })
+        sheet.addAction(UIAlertAction(title: "Tencent Cloud (mirrors.cloud.tencent.com)", style: .default) { [weak self] _ in
+            self?.saveMirrorURL("https://mirrors.cloud.tencent.com/AndroidSDK")
+            self?.tableView.reloadSections(IndexSet(integer: Section.signing.rawValue), with: .none)
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Custom URL…"), style: .default) { [weak self] _ in
+            self?.promptCustomMirrorURL()
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        configurePopover(sheet, for: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func promptCustomMirrorURL() {
+        let alert = UIAlertController(
+            title: String(localized: "Custom Download Mirror"),
+            message: String(localized: "Mirror base URL replacing https://dl.google.com/android/repository. Leave empty for official."),
             preferredStyle: .alert
         )
         alert.addTextField {
             $0.placeholder = "https://mirrors.cloud.tencent.com/AndroidSDK"
-            $0.text = self.status?.mirrorBaseURL
+            $0.text = self.effectiveMirrorURL
             $0.keyboardType = .URL
         }
         alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: String(localized: "Save"), style: .default) { [weak self] _ in
             guard let self else { return }
             let raw = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            var updated = self.status ?? AndroidStatusResponse(baseReady: false, ndkReady: false, components: [])
-            updated.mirrorBaseURL = raw.isEmpty ? nil : raw
-            self.status = updated
+            self.saveMirrorURL(raw.isEmpty ? nil : raw)
             self.tableView.reloadSections(IndexSet(integer: Section.signing.rawValue), with: .none)
         })
         present(alert, animated: true)
+    }
+
+    private func configurePopover(_ controller: UIAlertController, for indexPath: IndexPath) {
+        guard let pop = controller.popoverPresentationController,
+              let cell = tableView.cellForRow(at: indexPath)
+        else { return }
+        pop.sourceView = cell
+        pop.sourceRect = cell.bounds
     }
 
     private func presentMessage(title: String, message: String) {

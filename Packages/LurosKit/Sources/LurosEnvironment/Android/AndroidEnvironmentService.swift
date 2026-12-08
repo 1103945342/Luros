@@ -95,13 +95,9 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
 
         for (index, release) in releases.enumerated() {
             try reporter.checkCancelled()
-            reporter.stage("install:\(release.id)")
-            reporter.progress(
-                "install",
-                completed: Int64(index),
-                total: Int64(releases.count),
-                detail: release.displayName
-            )
+            let label = releases.count > 1
+                ? "\(release.displayName) (\(index + 1)/\(releases.count))"
+                : release.displayName
 
             let dest = layout.data.android.appendingPathComponent(release.relativeDestination, isDirectory: true)
             let work = staging.appendingPathComponent(release.id, isDirectory: true)
@@ -112,21 +108,36 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
                 guard let url = release.resolvedURLs(mirrorBaseURL: mirror).first else {
                     throw LurosError(.badRequest, "invalid URL for \(release.id)")
                 }
+                reporter.stage("downloading")
                 let archive = work.appendingPathComponent("\(release.id).zip")
-                try await downloadFile(from: url, to: archive, reporter: reporter)
+                try await downloadFile(from: url, to: archive, label: label, reporter: reporter)
+                try reporter.checkCancelled()
+                reporter.stage("extracting")
+                reporter.progress("extracting", completed: Int64(index), total: Int64(releases.count), detail: label)
                 try extractZip(archive, to: dest)
             case .debPair:
                 let urls = release.resolvedURLs(mirrorBaseURL: mirror)
+                var debs: [URL] = []
                 for (i, url) in urls.enumerated() {
+                    reporter.stage("downloading")
                     let deb = work.appendingPathComponent("\(release.id)-\(i).deb")
-                    try await downloadFile(from: url, to: deb, reporter: reporter)
+                    let partLabel = urls.count > 1 ? "\(label) [\(i + 1)/\(urls.count)]" : label
+                    try await downloadFile(from: url, to: deb, label: partLabel, reporter: reporter)
+                    debs.append(deb)
+                }
+                try reporter.checkCancelled()
+                reporter.stage("extracting")
+                reporter.progress("extracting", completed: Int64(index), total: Int64(releases.count), detail: label)
+                for deb in debs {
+                    try reporter.checkCancelled()
                     try extractDeb(deb, into: dest)
                 }
             case .selectiveNDKZip:
                 guard let url = release.resolvedURLs(mirrorBaseURL: mirror).first else {
                     throw LurosError(.badRequest, "invalid URL for \(release.id)")
                 }
-                try await installSelectiveNDK(from: url, into: dest, reporter: reporter)
+                reporter.stage("downloading")
+                try await installSelectiveNDK(from: url, into: dest, label: label, reporter: reporter)
             }
 
             if release.kind == "gradle" {
@@ -140,13 +151,21 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             }
 
             if release.needsMachORetarget {
-                reporter.stage("retarget:\(release.id)")
+                try reporter.checkCancelled()
+                reporter.stage("adapting")
+                reporter.progress("adapting", completed: Int64(index), total: Int64(releases.count), detail: label)
                 _ = try AndroidMachORetargeter.retargetTree(under: dest, dynamicCodesigning: true)
             }
 
             try AndroidCatalog.writeStandardLicenses(in: layout.data.androidSDK)
 
+            try reporter.checkCancelled()
+            reporter.stage("validating")
+            reporter.progress("validating", completed: Int64(index), total: Int64(releases.count), detail: label)
             let passed = runComponentSelfTest(release: release, destination: dest)
+            if !passed {
+                reporter.warning("\(release.displayName) self-test did not pass.")
+            }
             guard let kind = AndroidComponentKind(rawValue: release.kind) else { continue }
             let record = AndroidInstalledComponent(
                 id: release.id,
@@ -162,7 +181,7 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             try saveRegistry(reg)
         }
 
-        reporter.progress("install", completed: Int64(releases.count), total: Int64(releases.count), detail: "done")
+        reporter.progress("validating", completed: Int64(releases.count), total: Int64(releases.count), detail: nil)
         return status()
     }
 
@@ -173,30 +192,46 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             throw LurosError(.badRequest, "no Android components matched \(request.componentIDs)")
         }
 
-        for item in reg.components.items where targets.contains(item.id) {
-            reporter.stage("remove:\(item.id)")
+        let matching = reg.components.items.filter { targets.contains($0.id) }
+        reporter.stage("removing")
+        for (idx, item) in matching.enumerated() {
+            try reporter.checkCancelled()
+            let displayName = AndroidCatalog.release(id: item.id)?.displayName ?? item.id
+            reporter.progress("removing", completed: Int64(idx), total: Int64(max(1, matching.count)), detail: displayName)
             let url = layout.data.android.appendingPathComponent(item.relativePath)
             guard CanonicalPath.isCanonical(url.path, inside: layout.data.android.path) else { continue }
             try? FileManager.default.removeItem(at: url)
         }
         reg.components.items.removeAll { targets.contains($0.id) }
         try saveRegistry(reg)
+        reporter.progress("removing", completed: Int64(max(1, matching.count)), total: Int64(max(1, matching.count)), detail: nil)
         return status()
     }
 
     public func selfTest(includeNDK: Bool, reporter: TaskReporter) throws -> AndroidStatusResponse {
         var reg = loadRegistry()
-        for idx in reg.components.items.indices {
+        let indices = reg.components.items.indices.filter { idx in
             let item = reg.components.items[idx]
             if !includeNDK, item.kind == .ndk || item.kind == .cmake {
-                continue
+                return false
             }
+            return AndroidCatalog.release(id: item.id) != nil
+        }
+        reporter.stage("validating")
+        for (pos, idx) in indices.enumerated() {
+            try reporter.checkCancelled()
+            let item = reg.components.items[idx]
             guard let release = AndroidCatalog.release(id: item.id) else { continue }
-            reporter.stage("selftest:\(item.id)")
+            reporter.progress("validating", completed: Int64(pos), total: Int64(max(1, indices.count)), detail: release.displayName)
             let dest = layout.data.android.appendingPathComponent(item.relativePath)
-            reg.components.items[idx].selfTestPassed = runComponentSelfTest(release: release, destination: dest)
+            let passed = runComponentSelfTest(release: release, destination: dest)
+            reg.components.items[idx].selfTestPassed = passed
+            if !passed {
+                reporter.warning("\(release.displayName) self-test failed.")
+            }
         }
         try saveRegistry(reg)
+        reporter.progress("validating", completed: Int64(max(1, indices.count)), total: Int64(max(1, indices.count)), detail: nil)
         return status()
     }
 
@@ -267,22 +302,143 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
 
     // MARK: Download & extraction helpers
 
-    private func downloadFile(from url: URL, to destination: URL, reporter: TaskReporter) async throws {
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 300
-        let (tempURL, response) = try await URLSession.shared.download(for: req)
-        try reporter.checkCancelled()
-        guard let http = response as? HTTPURLResponse, (200 ... 299).contains(http.statusCode) else {
-            throw LurosError(.unavailable, "download failed for \(url.lastPathComponent)")
+    private final class StreamingDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        private let destination: URL
+        private let label: String
+        private let reporter: TaskReporter
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var lastReport = Date.distantPast
+        private var movedError: Error?
+
+        init(destination: URL, label: String, reporter: TaskReporter, continuation: CheckedContinuation<Void, Error>) {
+            self.destination = destination
+            self.label = label
+            self.reporter = reporter
+            self.continuation = continuation
         }
-        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
+
+        private func finish(_ result: Result<Void, Error>) {
+            let cont: CheckedContinuation<Void, Error>? = lock.withLock {
+                defer { continuation = nil }
+                return continuation
+            }
+            cont?.resume(with: result)
         }
-        try FileManager.default.moveItem(at: tempURL, to: destination)
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData _: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            if reporter.isCancelled {
+                downloadTask.cancel()
+                return
+            }
+            let now = Date()
+            let shouldReport: Bool = lock.withLock {
+                if now.timeIntervalSince(lastReport) >= 0.25 {
+                    lastReport = now
+                    return true
+                }
+                return false
+            }
+            if shouldReport {
+                let expected: Int64? = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : nil
+                reporter.progress("downloading", completed: totalBytesWritten, total: expected, detail: label)
+            }
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            if reporter.isCancelled {
+                movedError = LurosError(.cancelled, "cancelled")
+                return
+            }
+            guard let http = downloadTask.response as? HTTPURLResponse, (200 ... 299).contains(http.statusCode) else {
+                let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+                let host = downloadTask.originalRequest?.url?.host ?? ""
+                let name = downloadTask.originalRequest?.url?.lastPathComponent ?? label
+                movedError = LurosError(.unavailable, "HTTP \(code) downloading \(name) from \(host)")
+                return
+            }
+            do {
+                let fm = FileManager.default
+                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: destination.path) {
+                    try fm.removeItem(at: destination)
+                }
+                try fm.moveItem(at: location, to: destination)
+                let size = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value
+                    ?? downloadTask.countOfBytesReceived
+                reporter.progress("downloading", completed: size, total: size, detail: label)
+            } catch {
+                movedError = error
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            session.finishTasksAndInvalidate()
+            if reporter.isCancelled {
+                finish(.failure(LurosError(.cancelled, "cancelled")))
+            } else if let movedError {
+                finish(.failure(movedError))
+            } else if let error {
+                let ns = error as NSError
+                if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled {
+                    finish(.failure(LurosError(.cancelled, "cancelled")))
+                } else {
+                    finish(.failure(LurosError(.unavailable, error.localizedDescription)))
+                }
+            } else {
+                finish(.success(()))
+            }
+        }
     }
 
-    private func installSelectiveNDK(from url: URL, into destination: URL, reporter: TaskReporter) async throws {
+    private func downloadFile(from url: URL, to destination: URL, label: String, reporter: TaskReporter) async throws {
+        try reporter.checkCancelled()
+        reporter.progress("downloading", completed: 0, total: nil, detail: label)
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 300
+
+        let taskBox = LockBox<URLSessionDownloadTask>()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let delegate = StreamingDownloadDelegate(
+                    destination: destination,
+                    label: label,
+                    reporter: reporter,
+                    continuation: continuation
+                )
+                let config = URLSessionConfiguration.default
+                config.timeoutIntervalForRequest = 60
+                config.timeoutIntervalForResource = 1800
+                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+                let task = session.downloadTask(with: req)
+                taskBox.set(task)
+                if reporter.isCancelled {
+                    task.cancel()
+                    session.invalidateAndCancel()
+                    return
+                }
+                task.resume()
+            }
+        } onCancel: {
+            taskBox.get()?.cancel()
+        }
+    }
+
+    private final class LockBox<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: T?
+        func set(_ v: T) { lock.withLock { value = v } }
+        func get() -> T? { lock.withLock { value } }
+    }
+
+    private func installSelectiveNDK(from url: URL, into destination: URL, label: String, reporter: TaskReporter) async throws {
+        reporter.progress("downloading", completed: 0, total: nil, detail: label)
         var headReq = URLRequest(url: url)
         headReq.httpMethod = "HEAD"
         let (_, headResp) = try await URLSession.shared.data(for: headReq)
@@ -302,12 +458,13 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
 
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         var fetched: Int64 = 0
+        reporter.progress("downloading", completed: 0, total: totalTransfer, detail: label)
         for batch in batches {
             try reporter.checkCancelled()
             let slice = try await fetchRange(url: url, start: batch.start, end: batch.end)
             try AndroidRemoteZip.extractBatch(batch, data: slice, into: destination)
             fetched += Int64(slice.count)
-            reporter.progress("ndk", completed: fetched, total: totalTransfer, detail: "NDK r27d arm64-v8a")
+            reporter.progress("downloading", completed: fetched, total: totalTransfer, detail: label)
         }
     }
 
