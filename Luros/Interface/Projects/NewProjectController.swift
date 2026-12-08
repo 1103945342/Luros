@@ -170,7 +170,9 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             switch section {
             case .name:
                 return String(localized: "Leave it empty to use the name shown for now. Your agent will name the project once it knows what you’re making.")
-            case .kind(.app) where isAppTemplate:
+            case .kind(.app) where isAndroidTemplate:
+                return String(localized: "The build compiles an Android .apk with Gradle. Install it on an Android device over Wireless ADB, or share it in Distribute…")
+            case .kind(.app) where isIOSAppTemplate:
                 return outputFormat == .ipa
                     ? String(localized: "The build makes one minimal app as an .ipa. Install it on this device, or export it in Distribute… to sign it for another.")
                     : String(localized: "The build makes a .deb your package manager installs on a jailbroken device.")
@@ -238,7 +240,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             var rows = choices.filter { $0.kind == kind }
                 .map { Row.template($0, selected: $0.template.id == selectedID) }
             guard !rows.isEmpty else { continue }
-            if kind == .app, isAppTemplate {
+            if kind == .app, isIOSAppTemplate {
                 rows.append(.outputFormat(outputFormat))
             }
             sections.append((.kind(kind), rows))
@@ -253,10 +255,16 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         selectedID == Self.emptyWorkspace.template.id
     }
 
-    /// Only an app template offers the choice; every other template builds
-    /// what it says in its own description.
-    private var isAppTemplate: Bool {
-        choices.first { $0.template.id == selectedID }?.kind == .app
+    /// Android templates build an `.apk` with Gradle and never offer iOS `.deb`/`.ipa` output formats.
+    private var isAndroidTemplate: Bool {
+        selectedID.hasPrefix("com.fluoxetine.luros.android/")
+    }
+
+    /// Only an iOS app template offers the `.deb` / `.ipa` output choice;
+    /// Android templates build `.apk` and every other template builds what
+    /// its own description declares.
+    private var isIOSAppTemplate: Bool {
+        choices.first { $0.template.id == selectedID }?.kind == .app && !isAndroidTemplate
     }
 
     /// The address typed, when the empty workspace takes one; nil when
@@ -381,7 +389,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
                     templateID: entry.template.id,
                     name: name,
                     automaticallyName: automaticallyName,
-                    outputFormat: isAppTemplate ? outputFormat : nil,
+                    outputFormat: isIOSAppTemplate ? outputFormat : nil,
                 ))
                 NotificationCenter.default.post(name: .lurosProjectsChanged, object: nil)
                 let project = ProjectSummary(
