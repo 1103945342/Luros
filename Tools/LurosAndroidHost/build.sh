@@ -72,7 +72,9 @@ if [ "$(uname -s)" = "Darwin" ] && command -v clang >/dev/null 2>&1; then
     fi
     if [ -n "$IOS_SDK" ] && [ -d "$IOS_SDK" ] && [ -f "$JDK_HOME/include/jni.h" ]; then
         DYLIB_OUT="$OUT_DIR/libluros_coretext.dylib"
+        rm -f "$DYLIB_OUT"
         clang -arch arm64 -shared -isysroot "$IOS_SDK" -miphoneos-version-min=16.0 -O2 -Wall -Wextra \
+            -install_name @rpath/libluros_coretext.dylib \
             -I"$JDK_HOME/include" -I"$JDK_HOME/include/darwin" \
             -framework CoreFoundation -framework CoreGraphics -framework CoreText \
             "$SCRIPT_DIR/native/luros_coretext.c" -o "$DYLIB_OUT"
