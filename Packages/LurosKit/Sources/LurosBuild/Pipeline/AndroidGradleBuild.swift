@@ -4,6 +4,13 @@ import LurosProtocol
 import Darwin
 import Foundation
 
+@_silgen_name("proc_pidpath")
+private func androidProcPidPath(
+    _ pid: Int32,
+    _ buffer: UnsafeMutableRawPointer,
+    _ bufferSize: UInt32,
+) -> Int32
+
 /// Builds a standard Android Gradle project (`kind: "android"` or an imported
 /// repository containing `settings.gradle(.kts)`) on-device via OpenJDK 17 +
 /// `libwx_jit.dylib` + Gradle 8.7 + retargeted `aapt2` / CMake / NDK, verifies
@@ -178,6 +185,16 @@ public enum AndroidGradleBuild {
         }
 
         reporter.stage("gradle", product: inputs.project.config.module)
+        // Gradle's single-use daemon detaches into its own session (`setsid`),
+        // so cancelling or retrying a build can leave an older daemon alive in
+        // memory. Stop any orphaned daemon for this Gradle home before starting
+        // a new one so two multi-GB JVMs never overlap on mobile RAM.
+        stopOrphanedGradleDaemons(runtime: runtime, tmpDir: tmpDir, log: log)
+        defer {
+            if cancellation.isCancelled {
+                stopOrphanedGradleDaemons(runtime: runtime, tmpDir: tmpDir, log: { _ in })
+            }
+        }
         let r8Tag = budget.isReleaseR8 ? " + R8 guard" : ""
         log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk), profile \(budget.profile.rawValue)\(r8Tag), \(budget.processors) CPUs (nice +\(budget.niceValue)), heap \(budget.softHeapMB)m soft / \(budget.hardHeapMB)m max")
         let invocation: ToolInvocation
@@ -330,23 +347,23 @@ public enum AndroidGradleBuild {
             case .conservative:
                 baseProcs = max(2, min(3, ncpu - 3))
                 nice = 15
-                softRatio = 0.38
-                hardRatio = 0.50
-                reserveSystemMB = 2300
+                softRatio = 0.34
+                hardRatio = 0.44
+                reserveSystemMB = 2800
                 defaultWorkers = 1
             case .balanced:
                 baseProcs = max(2, ncpu - 2)
                 nice = 10
-                softRatio = 0.45
-                hardRatio = 0.60
-                reserveSystemMB = 2048
+                softRatio = 0.40
+                hardRatio = 0.48
+                reserveSystemMB = 2600
                 defaultWorkers = totalMB >= 5000 ? 2 : 1
             case .fast:
                 baseProcs = max(2, ncpu - 1)
                 nice = 5
-                softRatio = 0.55
-                hardRatio = 0.68
-                reserveSystemMB = 1600
+                softRatio = 0.50
+                hardRatio = 0.60
+                reserveSystemMB = 2048
                 defaultWorkers = totalMB >= 5000 ? 2 : 1
             }
 
@@ -679,6 +696,52 @@ public enum AndroidGradleBuild {
     }
 
     // MARK: Helpers
+
+    /// Stops any detached Gradle daemon left behind by a previously cancelled
+    /// or aborted build under this `GRADLE_USER_HOME`, preventing two multi-GB
+    /// JVMs from coexisting and triggering system-wide iOS Jetsam kills.
+    private static func stopOrphanedGradleDaemons(
+        runtime: ResolvedRuntime,
+        tmpDir: URL,
+        log: (String) -> Void
+    ) {
+        let daemonDir = runtime.gradleHome.appendingPathComponent("daemon", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: daemonDir.path),
+              let versionDirs = try? FileManager.default.contentsOfDirectory(atPath: daemonDir.path)
+        else { return }
+        var livePIDs: [pid_t] = []
+        for ver in versionDirs {
+            let verDir = daemonDir.appendingPathComponent(ver, isDirectory: true)
+            guard let files = try? FileManager.default.contentsOfDirectory(atPath: verDir.path) else { continue }
+            for name in files where name.hasPrefix("daemon-") && name.hasSuffix(".out.log") {
+                let raw = name.dropFirst("daemon-".count).dropLast(".out.log".count)
+                guard let pid = pid_t(raw), pid > 1, kill(pid, 0) == 0 else { continue }
+                var pathBuf = [CChar](repeating: 0, count: 4096)
+                let len = androidProcPidPath(pid, &pathBuf, UInt32(pathBuf.count))
+                guard len > 0 else { continue }
+                let exe = String(cString: pathBuf)
+                guard exe.hasSuffix("/java") || exe.contains("/Android/jdk/") else { continue }
+                livePIDs.append(pid)
+            }
+        }
+        guard !livePIDs.isEmpty else { return }
+        log("Stopping \(livePIDs.count) lingering Gradle daemon(s) before starting build…")
+        for pid in livePIDs {
+            _ = kill(pid, SIGTERM)
+        }
+        // Give SIGTERM up to 2s to release locks cleanly, then SIGKILL stragglers.
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if livePIDs.allSatisfy({ kill($0, 0) != 0 }) {
+                return
+            }
+            usleep(100_000)
+        }
+        for pid in livePIDs where kill(pid, 0) == 0 {
+            _ = kill(pid, SIGKILL)
+        }
+        _ = tmpDir
+    }
 
     private static func findAPK(in directory: URL) throws -> URL {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
