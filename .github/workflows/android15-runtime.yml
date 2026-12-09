@@ -1,6 +1,16 @@
 name: Android 15 Runtime Artifacts
 
 on:
+  push:
+    branches:
+      - feat/android-local-runtime
+      - main
+    tags:
+      - "android15-runtime*"
+    paths:
+      - ".github/workflows/android15-runtime.yml"
+      - "Tools/LurosLinuxExec/**"
+      - "Tools/LurosAndroidHost/**"
   workflow_dispatch:
     inputs:
       image_flavor:
@@ -22,13 +32,17 @@ on:
         description: "Build and ldid-sign luros-linux-exec + luros-binderd for iOS arm64"
         type: boolean
         default: true
+      publish_release:
+        description: "Publish artifacts to GitHub Release tag android15-runtime"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
   group: luros-android15-runtime-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   package-android15-rootfs:
@@ -61,7 +75,7 @@ jobs:
           set -euo pipefail
           mkdir -p build/android15-dist
           python3 Tools/LurosLinuxExec/ci/package-android15-rootfs.py \
-            --flavor "${{ inputs.image_flavor }}" \
+            --flavor "${{ inputs.image_flavor || 'aosp-35' }}" \
             --out-dir build/android15-dist
           ls -lh build/android15-dist
           cat build/android15-dist/SHA256SUMS
@@ -79,7 +93,8 @@ jobs:
 
   build-highva-art:
     name: Build High-VA (>4 GiB) Android 15 libart.so
-    if: ${{ inputs.build_highva_art }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_highva_art }}
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 180
 
@@ -121,7 +136,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/aosp-art"
           cd "$RUNNER_TEMP/aosp-art"
-          repo init -u https://android.googlesource.com/platform/manifest -b "${{ inputs.art_branch }}" --depth=1
+          repo init -u https://android.googlesource.com/platform/manifest -b "${{ inputs.art_branch || 'master-art' }}" --depth=1
           repo sync -c --no-tags --no-clone-bundle -j"$(nproc)"
 
       - name: Apply Luros >4 GiB heap-base patch
@@ -176,9 +191,9 @@ jobs:
           if-no-files-found: error
 
   build-ios-engine:
-    name: Build iOS ARM64 luros-linux-exec & luros-binderd
-    if: ${{ inputs.build_ios_engine }}
-    runs-on: xcode-27
+    name: Build iOS ARM64 Engine & Android Host JAR
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_ios_engine }}
+    runs-on: macos-15
     timeout-minutes: 30
 
     steps:
@@ -187,19 +202,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select Xcode 27.1 & install packaging tools
+      - name: Verify Xcode & install packaging tools
         shell: bash
         run: |
           set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
           formulae=()
           command -v ldid >/dev/null 2>&1 || formulae+=(ldid)
           command -v zstd >/dev/null 2>&1 || formulae+=(zstd)
+          command -v javac >/dev/null 2>&1 || formulae+=(openjdk@17)
           if (( ${#formulae[@]} > 0 )); then
             brew install "${formulae[@]}"
           fi
 
-      - name: Build & sign luros-linux-exec and luros-binderd (iPhoneOS arm64)
+      - name: Build & sign luros-linux-exec, luros-binderd, and luros-android-host.jar
         shell: bash
         run: |
           set -euo pipefail
@@ -207,16 +223,19 @@ jobs:
           HOST_CLANG="$(xcrun --sdk iphoneos --find clang)"
           STAGE="$GITHUB_WORKSPACE/build/ios-engine-stage"
           DIST="$GITHUB_WORKSPACE/build/ios-engine-dist"
-          mkdir -p "$STAGE/bin" "$DIST"
-          cd Tools/LurosLinuxExec
-          "$HOST_CLANG" -arch arm64 -isysroot "$IOS_SDK" -miphoneos-version-min=16.0 -O2 -Wall -Wextra \
-            -Isrc src/main.c src/elf_loader.c src/fast_trampoline.c src/trap.c src/syscalls.c \
-            src/vfs.c src/net_epoll.c src/binder_client.c src/display_bridge.c src/x18_emu.c src/entry.S \
-            -o "$STAGE/bin/luros-linux-exec"
-          ldid -Sentitlements.plist "$STAGE/bin/luros-linux-exec"
-          "$HOST_CLANG" -arch arm64 -isysroot "$IOS_SDK" -miphoneos-version-min=16.0 -O2 -Wall -Wextra \
-            -Isrc src/binderd.c -o "$STAGE/bin/luros-binderd"
-          ldid -Sentitlements.plist "$STAGE/bin/luros-binderd"
+          mkdir -p "$STAGE/bin" "$STAGE/lib" "$DIST"
+          (
+            cd Tools/LurosLinuxExec
+            "$HOST_CLANG" -arch arm64 -isysroot "$IOS_SDK" -miphoneos-version-min=16.0 -O2 -Wall -Wextra \
+              -Isrc src/main.c src/elf_loader.c src/fast_trampoline.c src/trap.c src/syscalls.c \
+              src/vfs.c src/net_epoll.c src/binder_client.c src/display_bridge.c src/x18_emu.c src/entry.S \
+              -o "$STAGE/bin/luros-linux-exec"
+            ldid -Sentitlements.plist "$STAGE/bin/luros-linux-exec"
+            "$HOST_CLANG" -arch arm64 -isysroot "$IOS_SDK" -miphoneos-version-min=16.0 -O2 -Wall -Wextra \
+              -Isrc src/binderd.c -o "$STAGE/bin/luros-binderd"
+            ldid -Sentitlements.plist "$STAGE/bin/luros-binderd"
+          )
+          sh Tools/LurosAndroidHost/build.sh "$STAGE/lib/luros-android-host.jar"
           tar -C "$STAGE" -cf - . | zstd -19 -T0 -f -o "$DIST/luros-linux-exec-ios-arm64.tar.zst"
           (cd "$DIST" && shasum -a 256 luros-linux-exec-ios-arm64.tar.zst > SHA256SUMS && cat SHA256SUMS)
 
@@ -228,3 +247,31 @@ jobs:
             build/ios-engine-dist/luros-linux-exec-ios-arm64.tar.zst
             build/ios-engine-dist/SHA256SUMS
           if-no-files-found: error
+
+  publish-release:
+    name: Publish Android 15 Runtime Release
+    needs: [package-android15-rootfs, build-highva-art, build-ios-engine]
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.publish_release) && (needs.package-android15-rootfs.result == 'success' || needs.build-ios-engine.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Upload artifacts to android15-runtime GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          gh release view android15-runtime >/dev/null 2>&1 || \
+            gh release create android15-runtime --prerelease \
+              --title "Android 15 Local Runtime Artifacts" \
+              --notes "Optional downloadable runtime packages for Luros."
+          gh release upload android15-runtime dist/*.tar.* dist/manifest.json --clobber

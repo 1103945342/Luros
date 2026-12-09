@@ -450,6 +450,7 @@ public enum AndroidLocalRuntimeAction: String, Codable, Sendable {
     case resumeAfterBuild
     case exec
     case configure
+    case launchAPK
 }
 
 public struct AndroidLocalRuntimeStatusRequest: OperationRequest {
@@ -464,15 +465,24 @@ public struct AndroidLocalRuntimeControlRequest: OperationRequest {
     public var action: AndroidLocalRuntimeAction
     public var command: String?
     public var autoPauseDuringBuild: Bool?
+    public var artifactID: String?
+    public var apkPath: String?
+    public var projectName: String?
 
     public init(
         action: AndroidLocalRuntimeAction,
         command: String? = nil,
-        autoPauseDuringBuild: Bool? = nil
+        autoPauseDuringBuild: Bool? = nil,
+        artifactID: String? = nil,
+        apkPath: String? = nil,
+        projectName: String? = nil
     ) {
         self.action = action
         self.command = command
         self.autoPauseDuringBuild = autoPauseDuringBuild
+        self.artifactID = artifactID
+        self.apkPath = apkPath
+        self.projectName = projectName
     }
 }
 
@@ -598,12 +608,18 @@ public extension LurosService {
     func androidLocalRuntimeControl(
         action: AndroidLocalRuntimeAction,
         command: String? = nil,
-        autoPauseDuringBuild: Bool? = nil
+        autoPauseDuringBuild: Bool? = nil,
+        artifactID: String? = nil,
+        apkPath: String? = nil,
+        projectName: String? = nil
     ) async throws -> AndroidLocalRuntimeControlResponse {
         try await send(AndroidLocalRuntimeControlRequest(
             action: action,
             command: command,
-            autoPauseDuringBuild: autoPauseDuringBuild
+            autoPauseDuringBuild: autoPauseDuringBuild,
+            artifactID: artifactID,
+            apkPath: apkPath,
+            projectName: projectName
         ))
     }
 

@@ -1,4 +1,5 @@
 import LurosCore
+import LurosProject
 import LurosProtocol
 import Darwin
 import Foundation
@@ -194,6 +195,69 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
             let res = runCapturedCommand(executable: engineExec.path, arguments: args, timeoutSeconds: 30)
             let snap = status()
             return AndroidLocalRuntimeControlResponse(status: snap, output: res.output, exitCode: res.status)
+
+        case .launchAPK:
+            return try lock.withLock {
+                try layout.make(layout.data.androidRuntime)
+                let paths = resolvePaths()
+                guard let hostJar = paths.androidHostJar else {
+                    throw LurosError(.unavailable, "luros-android-host.jar is not installed under Android/runtime/engine/lib/.")
+                }
+                guard let javaBin = resolveJavaBinary() else {
+                    throw LurosError(.unavailable, "OpenJDK 17 is not installed. Install it in Settings ▸ Environment ▸ Android.")
+                }
+                let apkURL = try resolveAPKURL(
+                    artifactID: request.artifactID,
+                    apkPath: request.apkPath,
+                    projectName: request.projectName
+                )
+
+                var st = loadStateLocked()
+                _ = terminatePIDIfAlive(st.displayPID)
+                st.displayPID = nil
+
+                var args: [String] = [
+                    "-Xmx256m",
+                ]
+                if let coretextLib = paths.coretextDylib {
+                    args.append("-Dluros.coretext.lib=\(coretextLib.path)")
+                }
+                args += [
+                    "-cp", hostJar.path,
+                    "com.luros.runtime.LurosApkLauncher",
+                    "--apk", apkURL.path,
+                    "--display-shm", paths.displayShm.path,
+                    "--input-port", "15556",
+                ]
+                if let aapt2 = resolveLatestAapt2() {
+                    args += ["--aapt2", aapt2.path]
+                }
+                let classpathEntries = collectProjectClasspath(apkURL: apkURL, projectName: request.projectName)
+                if !classpathEntries.isEmpty {
+                    args += ["--classes", classpathEntries.joined(separator: ":")]
+                }
+
+                var extraEnv: [String: String] = [
+                    "JAVA_TOOL_OPTIONS": "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops",
+                    "ANDROID_HOME": layout.data.androidSDK.path,
+                    "ANDROID_SDK_ROOT": layout.data.androidSDK.path,
+                ]
+                if let wx = resolveWXJITDylib() {
+                    extraEnv["DYLD_INSERT_LIBRARIES"] = wx.path
+                }
+
+                let apkPID = try spawnDaemon(executable: javaBin.path, arguments: args, extraEnvironment: extraEnv)
+                usleep(150_000)
+                guard isProcessAlive(apkPID) else {
+                    throw LurosError(.internal, "APK launcher exited unexpectedly while loading \(apkURL.lastPathComponent); check runtime.log.")
+                }
+                st.displayPID = apkPID
+                st.pausedForBuild = false
+                try saveStateLocked(st)
+                let snap = snapshotStatusLocked()
+                let msg = "Launched \(apkURL.lastPathComponent) on 60 FPS surface (pid \(apkPID), classes=\(classpathEntries.count))"
+                return AndroidLocalRuntimeControlResponse(status: snap, output: msg, exitCode: 0)
+            }
         }
     }
 
@@ -211,7 +275,7 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         }
 
         var stoppedAny = false
-        for candidate in [doc.pid, doc.binderPID].compactMap({ $0 }) {
+        for candidate in [doc.displayPID, doc.pid, doc.binderPID].compactMap({ $0 }) {
             if Darwin.kill(candidate, 0) == 0 {
                 _ = Darwin.kill(candidate, SIGTERM)
                 stoppedAny = true
@@ -219,6 +283,7 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         }
         guard stoppedAny else { return false }
 
+        doc.displayPID = nil
         doc.pid = nil
         doc.binderPID = nil
         doc.pausedForBuild = true
@@ -235,6 +300,8 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         var binderdExec: URL?
         var miniAdbd: URL?
         var displayDemo: URL?
+        var androidHostJar: URL?
+        var coretextDylib: URL?
         var rootfs: URL?
         var highVaArtInstalled: Bool
         var binderSocket: URL
@@ -244,10 +311,13 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
     private func resolvePaths() -> ResolvedPaths {
         let fm = FileManager.default
         let engineBin = layout.data.androidRuntime.appendingPathComponent("engine/bin", isDirectory: true)
+        let engineLib = layout.data.androidRuntime.appendingPathComponent("engine/lib", isDirectory: true)
         let exec = engineBin.appendingPathComponent("luros-linux-exec")
         let binderd = engineBin.appendingPathComponent("luros-binderd")
         let adbd = engineBin.appendingPathComponent("mini-adbd")
         let dispDemo = engineBin.appendingPathComponent("android15-surface-demo")
+        let hostJar = engineLib.appendingPathComponent("luros-android-host.jar")
+        let coretextLib = engineLib.appendingPathComponent("libluros_coretext.dylib")
 
         let rootfs35 = layout.data.androidRuntime.appendingPathComponent("rootfs-android35", isDirectory: true)
         let rootfs28 = layout.data.androidRuntime.appendingPathComponent("rootfs-android28", isDirectory: true)
@@ -267,6 +337,8 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
             binderdExec: fm.isExecutableFile(atPath: binderd.path) ? binderd : nil,
             miniAdbd: fm.fileExists(atPath: adbd.path) ? adbd : nil,
             displayDemo: fm.isExecutableFile(atPath: dispDemo.path) ? dispDemo : nil,
+            androidHostJar: fm.fileExists(atPath: hostJar.path) ? hostJar : nil,
+            coretextDylib: fm.fileExists(atPath: coretextLib.path) ? coretextLib : nil,
             rootfs: rootfs,
             highVaArtInstalled: highVaArt,
             binderSocket: layout.data.androidRuntime.appendingPathComponent("binder.sock"),
@@ -385,7 +457,151 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         return Int64(rss)
     }
 
-    private func spawnDaemon(executable: String, arguments: [String]) throws -> Int32 {
+    private func resolveAPKURL(artifactID: String?, apkPath: String?, projectName: String?) throws -> URL {
+        let fm = FileManager.default
+        if let artifactID, !artifactID.isEmpty {
+            let store = ProjectStore(dataFolder: layout.data)
+            let recordURL = store.buildsDirectory
+                .appendingPathComponent("artifacts", isDirectory: true)
+                .appendingPathComponent("\(artifactID).json")
+            // persisted-read: single artifact record lookup for launchAPK; not written back
+            if let data = try? Data(contentsOf: recordURL),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let rawPath = json["path"] as? String
+            {
+                let rebased = BootstrapRootPath.rebased(rawPath, onto: layout.installRoot)
+                if let resolved = CanonicalPath.resolve(rebased),
+                   resolved.hasSuffix(".apk"),
+                   fm.fileExists(atPath: resolved)
+                {
+                    return URL(fileURLWithPath: resolved)
+                }
+            }
+            throw LurosError(.notFound, "APK file for artifact \(artifactID) is missing")
+        }
+        if let apkPath, !apkPath.isEmpty {
+            guard !CanonicalPath.containsNUL(apkPath),
+                  let resolved = CanonicalPath.resolve(apkPath),
+                  resolved.hasSuffix(".apk"),
+                  fm.fileExists(atPath: resolved)
+            else {
+                throw LurosError(.notFound, "APK path not found: \(apkPath)")
+            }
+            return URL(fileURLWithPath: resolved)
+        }
+        if let projectName, !projectName.isEmpty {
+            let projectDir = layout.data.projects.appendingPathComponent(projectName, isDirectory: true)
+            for variant in ["debug", "release"] {
+                let apkDir = projectDir.appendingPathComponent("app/build/outputs/apk/\(variant)", isDirectory: true)
+                let files = (try? fm.contentsOfDirectory(atPath: apkDir.path)) ?? []
+                if let apk = files.sorted().first(where: { $0.hasSuffix(".apk") }) {
+                    return apkDir.appendingPathComponent(apk)
+                }
+            }
+        }
+        throw LurosError(.badRequest, "provide artifactID, apkPath, or projectName with a built APK")
+    }
+
+    private func resolveJavaBinary() -> URL? {
+        let fm = FileManager.default
+        let root = layout.data.androidJDK
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        for case let item as URL in enumerator {
+            if item.lastPathComponent == "java",
+               item.deletingLastPathComponent().lastPathComponent == "bin",
+               fm.isExecutableFile(atPath: item.path)
+            {
+                return item
+            }
+        }
+        return nil
+    }
+
+    private func resolveLatestAapt2() -> URL? {
+        let fm = FileManager.default
+        let dir = layout.data.androidSDK.appendingPathComponent("build-tools", isDirectory: true)
+        let versions = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted(by: >)
+        for v in versions {
+            let candidate = dir.appendingPathComponent("\(v)/aapt2")
+            if fm.isExecutableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private func resolveWXJITDylib() -> URL? {
+        let fm = FileManager.default
+        let prefix = layout.installRoot == "/" ? "" : layout.installRoot
+        let candidates = [
+            URL(fileURLWithPath: "\(prefix)/Applications/LurosDev.app/Frameworks/libwx_jit.dylib"),
+            URL(fileURLWithPath: "\(prefix)/Applications/Luros.app/Frameworks/libwx_jit.dylib"),
+            URL(fileURLWithPath: "\(prefix)/Applications/Luros.app/libwx_jit.dylib"),
+            layout.data.android.appendingPathComponent("libwx_jit.dylib"),
+        ]
+        return candidates.first { fm.fileExists(atPath: $0.path) }
+    }
+
+    private func collectProjectClasspath(apkURL: URL, projectName: String?) -> [String] {
+        let fm = FileManager.default
+        var entries: [String] = []
+        let apkPath = apkURL.path
+        let variant = apkPath.contains("/apk/release/") ? "release" : "debug"
+        let capVariant = variant == "release" ? "Release" : "Debug"
+
+        var moduleBuildDir: URL?
+        if let r = apkPath.range(of: "/build/outputs/apk/") {
+            let prefixPath = String(apkPath[..<r.lowerBound])
+            moduleBuildDir = URL(fileURLWithPath: prefixPath, isDirectory: true).appendingPathComponent("build", isDirectory: true)
+        } else if let projectName, !projectName.isEmpty {
+            moduleBuildDir = layout.data.projects
+                .appendingPathComponent(projectName, isDirectory: true)
+                .appendingPathComponent("app/build", isDirectory: true)
+        }
+
+        if let buildDir = moduleBuildDir {
+            let kotlinClasses = buildDir.appendingPathComponent("tmp/kotlin-classes/\(variant)", isDirectory: true)
+            if fm.fileExists(atPath: kotlinClasses.path) { entries.append(kotlinClasses.path) }
+
+            let javaClasses = buildDir.appendingPathComponent("intermediates/javac/\(variant)/classes", isDirectory: true)
+            if fm.fileExists(atPath: javaClasses.path) { entries.append(javaClasses.path) }
+
+            let rJar = buildDir.appendingPathComponent(
+                "intermediates/compile_and_runtime_not_namespaced_r_class_jar/\(variant)/process\(capVariant)Resources/R.jar"
+            )
+            if fm.fileExists(atPath: rJar.path) { entries.append(rJar.path) }
+        }
+
+        let kstdlibRoot = layout.data.androidGradleHome.appendingPathComponent(
+            "caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib",
+            isDirectory: true
+        )
+        if let enumK = fm.enumerator(at: kstdlibRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            var jars: [String] = []
+            for case let u as URL in enumK {
+                let name = u.lastPathComponent
+                if name.hasPrefix("kotlin-stdlib-"), name.hasSuffix(".jar"), !name.contains("-sources"), !name.contains("-javadoc") {
+                    jars.append(u.path)
+                }
+            }
+            if let newest = jars.sorted(by: >).first {
+                entries.append(newest)
+            }
+        }
+        return entries
+    }
+
+    private func spawnDaemon(
+        executable: String,
+        arguments: [String],
+        extraEnvironment: [String: String] = [:]
+    ) throws -> Int32 {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
@@ -395,10 +611,13 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         posix_spawn_file_actions_adddup2(&actions, 1, 2)
 
         let prefix = layout.installRoot == "/" ? "" : layout.installRoot
-        let env: [String: String] = [
+        var env: [String: String] = [
             "HOME": layout.home,
             "PATH": "\(prefix)/usr/bin:\(prefix)/bin:/usr/bin:/bin",
         ]
+        for (k, v) in extraEnvironment {
+            env[k] = v
+        }
         let argv = [executable] + arguments
         let envStrings = env.map { "\($0.key)=\($0.value)" }
         let cArgv = argv.map { strdup($0) } + [nil]

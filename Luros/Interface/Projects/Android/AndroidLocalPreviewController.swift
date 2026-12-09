@@ -681,14 +681,19 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
         Task { [weak self] in
             guard let self else { return }
             do {
-                let res = try await LurosService.app.androidLocalRuntimeControl(action: .start)
-                self.apply(res.status)
-                if !res.output.isEmpty { self.appendLog(res.output) }
-                if let serial = res.status.adbSerial {
-                    self.appendLog("[adb] Installing APK onto \(serial)…")
-                    let installed = try await LurosService.app.androidInstallAPK(serial: serial, artifactID: artifactID)
-                    self.appendLog("[adb] \(installed.output)")
-                }
+                let started = try await LurosService.app.androidLocalRuntimeControl(action: .start)
+                self.apply(started.status)
+                if !started.output.isEmpty { self.appendLog(started.output) }
+
+                self.appendLog("[apk] Launching APK onto 60 FPS Android 15 display…")
+                let launched = try await LurosService.app.androidLocalRuntimeControl(
+                    action: .launchAPK,
+                    artifactID: artifactID,
+                    projectName: self.projectName
+                )
+                self.apply(launched.status)
+                if !launched.output.isEmpty { self.appendLog(launched.output) }
+                self.fetchLogcatLines()
             } catch {
                 self.appendLog("[run] \(error.readableMessage)")
             }
@@ -696,16 +701,22 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
     }
 
     private func fetchLogcatLines() {
+        let logFileURL = DataFolder.app.androidRuntime.appendingPathComponent("runtime.log")
+        if let raw = try? String(contentsOf: logFileURL, encoding: .utf8), !raw.isEmpty {
+            let tail = raw.split(separator: "\n", omittingEmptySubsequences: false).suffix(120).joined(separator: "\n")
+            if !tail.isEmpty {
+                logLines = tail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                renderLogs()
+            }
+        }
         Task { [weak self] in
             guard let self else { return }
-            do {
-                let serial = self.runtimeStatus?.adbSerial
-                let res = try await LurosService.app.androidLogcat(serial: serial, lines: 150)
-                if !res.text.isEmpty {
+            if let serial = self.runtimeStatus?.adbSerial {
+                if let res = try? await LurosService.app.androidLogcat(serial: serial, lines: 80),
+                   !res.text.isEmpty
+                {
                     self.appendLog(res.text)
                 }
-            } catch {
-                self.appendLog("[logcat] \(error.readableMessage)")
             }
         }
     }
