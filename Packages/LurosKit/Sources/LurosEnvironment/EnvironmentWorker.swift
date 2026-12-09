@@ -41,6 +41,7 @@ public final class EnvironmentWorker: @unchecked Sendable {
     let transfers: TransferService
     let android: AndroidEnvironmentService
     let adb: AndroidADBService
+    let localRuntime: AndroidLocalRuntimeService
     let installer: any PackageInstaller
     private let emit: Emit
 
@@ -69,6 +70,7 @@ public final class EnvironmentWorker: @unchecked Sendable {
         transfers = TransferService(layout: layout, toolchains: toolchains, sdk: sdk)
         android = AndroidEnvironmentService(layout: layout)
         adb = AndroidADBService(layout: layout)
+        localRuntime = AndroidLocalRuntimeService(layout: layout)
         // Nothing runs yet: a tree with no record is an interrupted import,
         // staging and local packages belong to tasks that no longer exist
         // (a setup packages its tree again when it resumes), and a marked
@@ -442,6 +444,21 @@ public final class EnvironmentWorker: @unchecked Sendable {
         case .androidSetDefaults:
             await WorkerMain.serve(AndroidSetDefaultsRequest.self, request) { [self] in
                 try android.setDefaults($0)
+            }
+        case .androidLocalRuntimeStatus:
+            await WorkerMain.serve(AndroidLocalRuntimeStatusRequest.self, request) { [self] _ in
+                localRuntime.status()
+            }
+        case .androidLocalRuntimeControl:
+            await WorkerMain.serve(AndroidLocalRuntimeControlRequest.self, request) { [self] in
+                try localRuntime.control($0)
+            }
+        case .androidLocalRuntimeImport:
+            await startTask(AndroidLocalRuntimeImportRequest.self, request, resultInState: true) { [self] typed, _ in
+                return { reporter, staging in
+                    let status = try self.android.importLocalRuntime(typed, staging: staging, reporter: reporter)
+                    try reporter.emit("result", JSONValue(encoding: status))
+                }
             }
         default:
             WorkerMain.unimplemented(request)

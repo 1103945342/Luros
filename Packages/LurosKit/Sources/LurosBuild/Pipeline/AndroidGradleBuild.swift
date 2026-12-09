@@ -90,6 +90,9 @@ public enum AndroidGradleBuild {
                 throw BuildFailure(ndkProblem)
             }
         }
+        if Self.pauseLocalAndroidRuntimeIfNeeded(dataFolder: dataFolder) {
+            reporter.log("Paused local Android runtime to free RAM for Gradle build (data preserved).")
+        }
 
         BuildCleanup.prune(
             projectID: inputs.project.projectID,
@@ -909,5 +912,44 @@ public enum AndroidGradleBuild {
             }
         }
         """
+    }
+
+    private struct LocalRuntimeArbitrationState: Codable {
+        var autoPauseDuringBuild: Bool
+        var pausedForBuild: Bool
+        var pid: Int32?
+        var binderPID: Int32?
+        var displayPID: Int32?
+        var adbPort: Int
+    }
+
+    private static func pauseLocalAndroidRuntimeIfNeeded(dataFolder: DataFolder) -> Bool {
+        let stateURL = dataFolder.androidRuntime.appendingPathComponent("state.json")
+        guard FileManager.default.fileExists(atPath: stateURL.path) else { return false }
+        // persisted-read: runtime state is ephemeral and recreated on start
+        guard let data = try? Data(contentsOf: stateURL),
+              var doc = try? JSONCoding.decode(LocalRuntimeArbitrationState.self, from: data),
+              doc.autoPauseDuringBuild
+        else {
+            return false
+        }
+
+        var stoppedAny = false
+        for candidate in [doc.displayPID, doc.pid, doc.binderPID].compactMap({ $0 }) {
+            if candidate > 0, Darwin.kill(candidate, 0) == 0 {
+                _ = Darwin.kill(candidate, SIGTERM)
+                stoppedAny = true
+            }
+        }
+        guard stoppedAny else { return false }
+
+        doc.pid = nil
+        doc.binderPID = nil
+        doc.displayPID = nil
+        doc.pausedForBuild = true
+        if let encoded = try? JSONCoding.encode(doc) {
+            try? encoded.write(to: stateURL, options: .atomic)
+        }
+        return true
     }
 }

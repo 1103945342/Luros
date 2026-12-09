@@ -68,6 +68,11 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         let baseRequired: Set<AndroidComponentKind> = [.jdk, .platform, .buildTools, .platformTools, .gradle]
         let baseReady = baseRequired.isSubset(of: installedKinds)
         let ndkReady = installedKinds.contains(.cmake) && installedKinds.contains(.ndk)
+        let engineExec = layout.data.androidRuntime.appendingPathComponent("engine/bin/luros-linux-exec").path
+        let rootfs35 = layout.data.androidRuntime.appendingPathComponent("rootfs-android35/system/bin/linker64").path
+        let rootfs28 = layout.data.androidRuntime.appendingPathComponent("rootfs-android28/system/bin/linker64").path
+        let localRuntimeReady = FileManager.default.isExecutableFile(atPath: engineExec)
+            && (FileManager.default.fileExists(atPath: rootfs35) || FileManager.default.fileExists(atPath: rootfs28))
         let defaults = resolvedDefaultVersions(present: present, saved: reg.defaultVersions)
         return AndroidStatusResponse(
             baseReady: baseReady,
@@ -75,7 +80,8 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             components: present,
             mirrorBaseURL: reg.mirrorBaseURL,
             defaultVersions: defaults,
-            buildPerformanceProfile: reg.buildPerformanceProfile ?? .balanced
+            buildPerformanceProfile: reg.buildPerformanceProfile ?? .balanced,
+            localRuntimeReady: localRuntimeReady
         )
     }
 
@@ -207,6 +213,28 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
                 }
                 reporter.stage("downloading")
                 try await installSelectiveNDK(from: url, into: dest, label: label, reporter: reporter)
+            case .tarArchive:
+                let overrideURL: URL? = if releases.count == 1,
+                                           let raw = request.customURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           !raw.isEmpty
+                {
+                    URL(string: raw)
+                } else {
+                    nil
+                }
+                guard let url = overrideURL ?? release.resolvedURLs(mirrorBaseURL: mirror).first else {
+                    throw LurosError(.badRequest, "invalid URL for \(release.id)")
+                }
+                reporter.stage("downloading")
+                let archive = work.appendingPathComponent(url.lastPathComponent.isEmpty ? "\(release.id).tar.zst" : url.lastPathComponent)
+                try await downloadFile(from: url, to: archive, label: label, reporter: reporter)
+                try reporter.checkCancelled()
+                reporter.stage("extracting")
+                reporter.progress("extracting", completed: Int64(index), total: Int64(releases.count), detail: label)
+                try extractArchiveUnwrappingTopFolder(archive, to: dest)
+                if release.id == "android-runtime-art-35-highva" {
+                    try? overlayHighVAARTIfRootfsPresent(from: dest)
+                }
             }
 
             if release.kind == "gradle" {
@@ -254,6 +282,62 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         return status()
     }
 
+    public func importLocalRuntime(
+        _ request: AndroidLocalRuntimeImportRequest,
+        staging: URL,
+        reporter: TaskReporter
+    ) throws -> AndroidStatusResponse {
+        guard !CanonicalPath.containsNUL(request.archivePath),
+              let resolvedArchive = CanonicalPath.resolve(request.archivePath)
+        else {
+            throw LurosError(.badRequest, "archive path is invalid")
+        }
+        guard FileManager.default.fileExists(atPath: resolvedArchive) else {
+            throw LurosError(.notFound, "archive does not exist at \(resolvedArchive)")
+        }
+        guard let release = AndroidCatalog.release(id: request.componentID), release.kind == "localRuntime" else {
+            throw LurosError(.badRequest, "unknown localRuntime component: \(request.componentID)")
+        }
+
+        try layout.make(layout.data.android)
+        try layout.make(layout.data.androidRuntime)
+        let dest = layout.data.android.appendingPathComponent(release.relativeDestination, isDirectory: true)
+        guard CanonicalPath.isCanonical(dest.path, inside: layout.data.android.path) else {
+            throw LurosError(.badRequest, "invalid destination path")
+        }
+
+        reporter.stage("extracting")
+        reporter.progress("extracting", completed: 0, total: 1, detail: release.displayName)
+        let stagingWork = staging.appendingPathComponent("import-\(release.id)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingWork, withIntermediateDirectories: true)
+        try extractArchiveUnwrappingTopFolder(URL(fileURLWithPath: resolvedArchive), to: dest)
+        if release.id == "android-runtime-art-35-highva" {
+            try? overlayHighVAARTIfRootfsPresent(from: dest)
+        }
+
+        reporter.stage("validating")
+        let passed = runComponentSelfTest(release: release, destination: dest)
+        if !passed {
+            reporter.warning("\(release.displayName) self-test did not pass.")
+        }
+
+        var reg = loadRegistry()
+        let record = AndroidInstalledComponent(
+            id: release.id,
+            kind: .localRuntime,
+            version: release.version,
+            relativePath: release.relativeDestination,
+            digest: "imported:\(URL(fileURLWithPath: resolvedArchive).lastPathComponent)",
+            installedAt: Date(),
+            selfTestPassed: passed
+        )
+        reg.components.items.removeAll { $0.id == release.id }
+        reg.components.items.append(record)
+        try saveRegistry(reg)
+        reporter.progress("validating", completed: 1, total: 1, detail: release.displayName)
+        return status()
+    }
+
     public func remove(_ request: AndroidRemoveRequest, reporter: TaskReporter) throws -> AndroidStatusResponse {
         var reg = loadRegistry()
         let requested = Set(request.componentIDs)
@@ -263,8 +347,13 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         } else {
             let baseKinds: Set<AndroidComponentKind> = [.jdk, .platform, .buildTools, .platformTools, .gradle]
             let ndkKinds: Set<AndroidComponentKind> = [.cmake, .ndk]
-            var explicitIDs = Set(AndroidCatalog.expand(componentIDs: request.componentIDs.filter { $0 != "base" && $0 != "ndk" }).map(\.id))
-            for id in request.componentIDs where id != "base" && id != "ndk" {
+            var explicitIDs = Set(AndroidCatalog.expand(componentIDs: request.componentIDs.filter {
+                $0 != "base" && $0 != "ndk" && $0 != "local-runtime"
+            }).map(\.id))
+            if requested.contains("local-runtime") {
+                explicitIDs.formUnion(AndroidCatalog.localRuntimePresetIDs)
+            }
+            for id in request.componentIDs where id != "base" && id != "ndk" && id != "local-runtime" {
                 explicitIDs.insert(id)
             }
             matching = reg.components.items.filter { item in
@@ -654,6 +743,22 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         try fm.moveItem(at: sourceDir, to: destination)
     }
 
+    private func extractArchiveUnwrappingTopFolder(_ archive: URL, to destination: URL) throws {
+        try extractZip(archive, to: destination)
+    }
+
+    private func overlayHighVAARTIfRootfsPresent(from source: URL) throws {
+        let artRoot = layout.data.androidRuntime.appendingPathComponent("rootfs-android35/apex/com.android.art", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: artRoot.path) else { return }
+        for sub in ["bin", "lib64"] {
+            let src = source.appendingPathComponent(sub, isDirectory: true)
+            let dst = artRoot.appendingPathComponent(sub, isDirectory: true)
+            if FileManager.default.fileExists(atPath: src.path) {
+                try mergeDirectory(from: src, into: dst)
+            }
+        }
+    }
+
     private func extractDeb(_ deb: URL, into destination: URL, work: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -776,6 +881,21 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             let bin = destination.appendingPathComponent("gradle-\(release.version)/bin/gradle")
             let alt = destination.appendingPathComponent("bin/gradle")
             return FileManager.default.fileExists(atPath: bin.path) || FileManager.default.fileExists(atPath: alt.path)
+        case "localRuntime":
+            switch release.id {
+            case "android-runtime-engine-ios":
+                let exec = destination.appendingPathComponent("bin/luros-linux-exec")
+                let binderd = destination.appendingPathComponent("bin/luros-binderd")
+                return FileManager.default.isExecutableFile(atPath: exec.path)
+                    && FileManager.default.isExecutableFile(atPath: binderd.path)
+            case "android-runtime-rootfs-35":
+                return FileManager.default.fileExists(atPath: destination.appendingPathComponent("system/bin/linker64").path)
+                    && FileManager.default.fileExists(atPath: destination.appendingPathComponent("system/lib64/libc.so").path)
+            case "android-runtime-art-35-highva":
+                return FileManager.default.fileExists(atPath: destination.appendingPathComponent("lib64/libart.so").path)
+            default:
+                return FileManager.default.fileExists(atPath: destination.path)
+            }
         default:
             return true
         }

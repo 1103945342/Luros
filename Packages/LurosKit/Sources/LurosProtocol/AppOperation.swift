@@ -42,6 +42,9 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case androidKeystoreList
     case androidKeystoreCreate
     case androidSetDefaults
+    case androidLocalRuntimeStatus
+    case androidLocalRuntimeControl
+    case androidLocalRuntimeImport
 
     case extensionList
     case projectCreate
@@ -233,7 +236,8 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .environmentAttach, .environmentCancel, .developmentTools,
              .androidStatus, .androidCatalog, .androidInstall, .androidRemove, .androidSelfTest,
              .androidDevices, .androidPair, .androidConnect, .androidInstallAPK, .androidLogcat,
-             .androidKeystoreList, .androidKeystoreCreate, .androidSetDefaults:
+             .androidKeystoreList, .androidKeystoreCreate, .androidSetDefaults,
+             .androidLocalRuntimeStatus, .androidLocalRuntimeControl, .androidLocalRuntimeImport:
             .environment
         case .extensionList, .projectCreate, .projectCheck, .projectRename, .projectConfigureObfuscation, .projectDelete: .project
         case .buildStart, .buildAttach, .buildCancel: .build
@@ -304,6 +308,9 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .androidKeystoreList: AndroidKeystoreListRequest.self
         case .androidKeystoreCreate: AndroidKeystoreCreateRequest.self
         case .androidSetDefaults: AndroidSetDefaultsRequest.self
+        case .androidLocalRuntimeStatus: AndroidLocalRuntimeStatusRequest.self
+        case .androidLocalRuntimeControl: AndroidLocalRuntimeControlRequest.self
+        case .androidLocalRuntimeImport: AndroidLocalRuntimeImportRequest.self
         case .extensionList: ExtensionListRequest.self
         case .projectCreate: ProjectCreateRequest.self
         case .projectCheck: ProjectCheckRequest.self

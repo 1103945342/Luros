@@ -1,12 +1,14 @@
+import LurosCore
 import LurosProtocol
 import UIKit
+import UniformTypeIdentifiers
 
 /// Settings ▸ Environment ▸ Android: manages the on-device Android development
 /// toolchain (OpenJDK 17, Android SDK, Build-Tools, Gradle, Platform-Tools ADB,
 /// optional CMake/NDK r27d), active background environment tasks with native
 /// progress & cancellation, wireless ADB pairing & logcat, persistent mirror
 /// configuration, and managed Release keystores.
-final class AndroidEnvironmentController: UITableViewController {
+final class AndroidEnvironmentController: UITableViewController, UIDocumentPickerDelegate {
     private enum Section: Int, CaseIterable {
         case tasks
         case overview
@@ -51,6 +53,7 @@ final class AndroidEnvironmentController: UITableViewController {
             .category(.gradle),
             .category(.ndk),
             .category(.cmake),
+            .category(.localRuntime),
         ]
         if let jdk = catalog.first(where: { $0.kind == .jdk }) {
             entries.append(.single(jdk))
@@ -70,6 +73,7 @@ final class AndroidEnvironmentController: UITableViewController {
         case .cmake: String(localized: "CMake")
         case .jdk: String(localized: "OpenJDK")
         case .platformTools: String(localized: "Platform-Tools")
+        case .localRuntime: String(localized: "Local Runtime (Android 15)")
         }
     }
 
@@ -82,10 +86,12 @@ final class AndroidEnvironmentController: UITableViewController {
         case .cmake: "wrench.and.screwdriver"
         case .jdk: "cup.and.saucer"
         case .platformTools: "antenna.radiowaves.left.and.right"
+        case .localRuntime: "play.rectangle"
         }
     }
 
     private var status: AndroidStatusResponse?
+    private var localRuntimeStatus: AndroidLocalRuntimeStatus?
     private var catalog: [AndroidCatalogItem] = []
     private var devices: [AndroidDevice] = []
     private var keystores: [AndroidKeystoreSummary] = []
@@ -94,6 +100,7 @@ final class AndroidEnvironmentController: UITableViewController {
     private var loading = true
     private var busyAction = false
     private var loadTask: Task<Void, Never>?
+    private var pendingImportComponentID = "android-runtime-rootfs-35"
 
     init() {
         super.init(style: .insetGrouped)
@@ -190,6 +197,7 @@ final class AndroidEnvironmentController: UITableViewController {
         loadTask = Task { [weak self] in
             var capturedError: String?
             var fetchedStatus: AndroidStatusResponse?
+            var fetchedLocalRuntime: AndroidLocalRuntimeStatus?
             var fetchedCatalog: [AndroidCatalogItem] = []
             var fetchedDevices: [AndroidDevice] = []
             var fetchedKeystores: [AndroidKeystoreSummary] = []
@@ -200,6 +208,9 @@ final class AndroidEnvironmentController: UITableViewController {
                 capturedError = error.localizedDescription
             }
 
+            if let local = try? await LurosService.app.androidLocalRuntimeStatus() {
+                fetchedLocalRuntime = local
+            }
             if let cat = try? await LurosService.app.androidCatalog() {
                 fetchedCatalog = cat.items
             }
@@ -228,6 +239,7 @@ final class AndroidEnvironmentController: UITableViewController {
             await MainActor.run {
                 guard let self else { return }
                 self.status = fetchedStatus
+                self.localRuntimeStatus = fetchedLocalRuntime
                 self.catalog = fetchedCatalog
                 self.devices = fetchedDevices
                 self.keystores = fetchedKeystores
@@ -318,7 +330,7 @@ final class AndroidEnvironmentController: UITableViewController {
         case .tasks: activeTasks.isEmpty ? nil : String(localized: "In Progress")
         case .overview: String(localized: "Android Runtime")
         case .components: String(localized: "Components")
-        case .devices: String(localized: "Wireless ADB")
+        case .devices: String(localized: "Devices & Local Runtime")
         case .signing: String(localized: "Release Signing & Mirror")
         case nil: nil
         }
@@ -347,7 +359,7 @@ final class AndroidEnvironmentController: UITableViewController {
         case .tasks: activeTasks.count
         case .overview: 5
         case .components: max(1, componentEntries.count)
-        case .devices: devices.count + 2
+        case .devices: devices.count + 3
         case .signing: keystores.count + 2
         case nil: 0
         }
@@ -500,20 +512,53 @@ final class AndroidEnvironmentController: UITableViewController {
             }
 
         case .devices:
-            if indexPath.row < devices.count {
-                let device = devices[indexPath.row]
-                content.text = device.model ?? device.serial
-                content.secondaryText = "\(device.serial) · \(device.state)"
+            if indexPath.row == 0 {
+                content.text = String(localized: "This iPhone (Android 15)")
+                content.image = UIImage(systemName: "iphone")
+                if let local = localRuntimeStatus {
+                    let rss = local.memoryRSSBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .memory) }
+                    let summary = switch local.state {
+                    case .running:
+                        "\(String(localized: "Running")) · \(local.adbSerial ?? "127.0.0.1:\(local.adbPort)")" + (rss.map { " · \($0)" } ?? "")
+                    case .pausedForBuild:
+                        String(localized: "Paused for Gradle Build")
+                    case .starting:
+                        String(localized: "Starting…")
+                    case .stopped:
+                        "\(String(localized: "Stopped")) · \(local.statusDetail ?? "Ready")"
+                    case .notInstalled:
+                        String(localized: "Optional · Tap to Download or Import")
+                    }
+                    content.secondaryText = summary
+                    content.imageProperties.tintColor = switch local.state {
+                    case .running: .systemGreen
+                    case .pausedForBuild: .systemOrange
+                    case .stopped, .starting: view.tintColor
+                    case .notInstalled: .secondaryLabel
+                    }
+                } else {
+                    content.secondaryText = String(localized: "Optional · Tap to Download or Import")
+                    content.imageProperties.tintColor = .secondaryLabel
+                }
                 content.secondaryTextProperties.color = .secondaryLabel
-                content.image = UIImage(systemName: "antenna.radiowaves.left.and.right")
-                content.imageProperties.tintColor = device.state == "device" ? .systemGreen : .systemOrange
                 cell.accessoryType = .disclosureIndicator
-            } else if indexPath.row == devices.count {
-                content.text = String(localized: "Pair Wireless Device…")
-                content.textProperties.color = view.tintColor
             } else {
-                content.text = String(localized: "Connect Device…")
-                content.textProperties.color = view.tintColor
+                let deviceRow = indexPath.row - 1
+                if deviceRow < devices.count {
+                    let device = devices[deviceRow]
+                    content.text = device.model ?? device.serial
+                    content.secondaryText = "\(device.serial) · \(device.state)"
+                    content.secondaryTextProperties.color = .secondaryLabel
+                    content.image = UIImage(systemName: "antenna.radiowaves.left.and.right")
+                    content.imageProperties.tintColor = device.state == "device" ? .systemGreen : .systemOrange
+                    cell.accessoryType = .disclosureIndicator
+                } else if deviceRow == devices.count {
+                    content.text = String(localized: "Pair Wireless Device…")
+                    content.textProperties.color = view.tintColor
+                } else {
+                    content.text = String(localized: "Connect Device…")
+                    content.textProperties.color = view.tintColor
+                }
             }
 
         case .signing:
@@ -613,12 +658,17 @@ final class AndroidEnvironmentController: UITableViewController {
             }
 
         case .devices:
-            if indexPath.row < devices.count {
-                presentDeviceActions(devices[indexPath.row], at: indexPath)
-            } else if indexPath.row == devices.count {
-                promptPairDevice()
+            if indexPath.row == 0 {
+                presentLocalRuntimeActions(at: indexPath)
             } else {
-                promptConnectDevice()
+                let deviceRow = indexPath.row - 1
+                if deviceRow < devices.count {
+                    presentDeviceActions(devices[deviceRow], at: indexPath)
+                } else if deviceRow == devices.count {
+                    promptPairDevice()
+                } else {
+                    promptConnectDevice()
+                }
             }
 
         case .signing:
@@ -841,6 +891,176 @@ final class AndroidEnvironmentController: UITableViewController {
     }
 
     // MARK: - Wireless ADB & Devices
+
+    private func presentLocalRuntimeActions(at indexPath: IndexPath) {
+        let current = localRuntimeStatus
+        let stateDesc = current?.statusDetail ?? String(localized: "Optional Android 15 Native Runtime")
+        let sheet = UIAlertController(
+            title: String(localized: "This iPhone (Android 15)"),
+            message: stateDesc,
+            preferredStyle: .actionSheet
+        )
+        sheet.addAction(UIAlertAction(title: String(localized: "Open Full-Screen Preview"), style: .default) { [weak self] _ in
+            self?.present(AndroidLocalPreviewController(), animated: true)
+        })
+        if current?.state == .running {
+            sheet.addAction(UIAlertAction(title: String(localized: "Stop Runtime"), style: .destructive) { [weak self] _ in
+                self?.runLocalRuntimeControl(.stop)
+            })
+        } else if current?.state == .pausedForBuild {
+            sheet.addAction(UIAlertAction(title: String(localized: "Resume Runtime"), style: .default) { [weak self] _ in
+                self?.runLocalRuntimeControl(.resumeAfterBuild)
+            })
+        } else if current?.engineInstalled == true && current?.rootfsInstalled == true {
+            sheet.addAction(UIAlertAction(title: String(localized: "Start Runtime"), style: .default) { [weak self] _ in
+                self?.runLocalRuntimeControl(.start)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Install Local Runtime (GitHub Releases)"), style: .default) { [weak self] _ in
+            self?.confirmInstall(
+                title: String(localized: "Install Android 15 Local Runtime?"),
+                componentIDs: ["local-runtime"],
+                taskTitle: String(localized: "Android 15 Local Runtime"),
+                doneTitle: String(localized: "Local Runtime Ready")
+            )
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Install from Custom URL…"), style: .default) { [weak self] _ in
+            self?.promptCustomRuntimeComponentURL()
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Import Local Archive (.tar.zst / .zip)…"), style: .default) { [weak self] _ in
+            self?.promptImportArchiveComponent()
+        })
+        let autoPause = current?.autoPauseDuringBuild ?? true
+        let pauseTitle = autoPause
+            ? String(localized: "Auto-Pause During Gradle Build: On")
+            : String(localized: "Auto-Pause During Gradle Build: Off")
+        sheet.addAction(UIAlertAction(title: pauseTitle, style: .default) { [weak self] _ in
+            self?.runLocalRuntimeControl(.configure, autoPauseDuringBuild: !autoPause)
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        configurePopover(sheet, for: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func runLocalRuntimeControl(_ action: AndroidLocalRuntimeAction, autoPauseDuringBuild: Bool? = nil) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let res = try await LurosService.app.androidLocalRuntimeControl(
+                    action: action,
+                    autoPauseDuringBuild: autoPauseDuringBuild
+                )
+                await MainActor.run {
+                    self.localRuntimeStatus = res.status
+                    self.tableView.reloadData()
+                }
+            } catch {
+                await MainActor.run {
+                    self.presentMessage(title: String(localized: "Local Runtime Failed"), message: error.readableMessage)
+                }
+            }
+        }
+    }
+
+    private func promptCustomRuntimeComponentURL() {
+        let localItems = catalog.filter { $0.kind == .localRuntime }
+        guard !localItems.isEmpty else { return }
+        let picker = UIAlertController(
+            title: String(localized: "Choose Component"),
+            message: nil,
+            preferredStyle: .actionSheet
+        )
+        for item in localItems {
+            picker.addAction(UIAlertAction(title: item.displayName, style: .default) { [weak self] _ in
+                self?.promptURLInput(for: item)
+            })
+        }
+        picker.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        present(picker, animated: true)
+    }
+
+    private func promptURLInput(for item: AndroidCatalogItem) {
+        let alert = UIAlertController(
+            title: item.displayName,
+            message: String(localized: "Enter direct URL to .tar.zst, .tar.gz, or .zip archive."),
+            preferredStyle: .alert
+        )
+        alert.addTextField { $0.placeholder = "https://.../luros-android15-rootfs-arm64.tar.zst"; $0.keyboardType = .URL }
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Download"), style: .default) { [weak self] _ in
+            let url = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !url.isEmpty else { return }
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let handle = try await LurosService.app.androidInstall(componentIDs: [item.id], customURL: url)
+                    let remembered = RememberedTask(
+                        taskID: handle.taskID.rawValue,
+                        workKind: "setup",
+                        title: item.displayName,
+                        doneTitle: String(localized: "Installed")
+                    )
+                    await MainActor.run {
+                        self.rememberTask(remembered)
+                        self.openTaskPage(remembered)
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.presentMessage(title: String(localized: "Download Failed"), message: error.localizedDescription)
+                    }
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptImportArchiveComponent() {
+        let localItems = catalog.filter { $0.kind == .localRuntime }
+        let picker = UIAlertController(
+            title: String(localized: "Import Local Archive For"),
+            message: nil,
+            preferredStyle: .actionSheet
+        )
+        for item in localItems {
+            picker.addAction(UIAlertAction(title: item.displayName, style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.pendingImportComponentID = item.id
+                let docPicker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .archive, .gzip, .zip])
+                docPicker.delegate = self
+                self.present(docPicker, animated: true)
+            })
+        }
+        picker.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        present(picker, animated: true)
+    }
+
+    nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do {
+                try FileManager.default.createDirectory(at: DataFolder.app.androidRuntime, withIntermediateDirectories: true)
+                let staged = DataFolder.app.androidRuntime.appendingPathComponent(".import-\(UUID().uuidString)-\(url.lastPathComponent)")
+                try FileManager.default.copyItem(at: url, to: staged)
+                let handle = try await LurosService.app.androidLocalRuntimeImport(
+                    componentID: self.pendingImportComponentID,
+                    archivePath: staged.path
+                )
+                let remembered = RememberedTask(
+                    taskID: handle.taskID.rawValue,
+                    workKind: "setup",
+                    title: url.lastPathComponent,
+                    doneTitle: String(localized: "Imported")
+                )
+                self.rememberTask(remembered)
+                self.openTaskPage(remembered)
+            } catch {
+                self.presentMessage(title: String(localized: "Import Failed"), message: error.readableMessage)
+            }
+        }
+    }
 
     private func presentDeviceActions(_ device: AndroidDevice, at indexPath: IndexPath) {
         let sheet = UIAlertController(
@@ -1117,12 +1337,13 @@ final class AndroidEnvironmentController: UITableViewController {
 /// Lists all curated versions for one multi-version Android component category
 /// (SDK Platforms, Build-Tools, Gradle, NDK, or CMake), allowing side-by-side
 /// installation, switching the active default version, and individual removal.
-final class AndroidVersionListController: UITableViewController {
+final class AndroidVersionListController: UITableViewController, UIDocumentPickerDelegate {
     private let kind: AndroidComponentKind
     private var items: [AndroidCatalogItem]
     private var status: AndroidStatusResponse?
     private let mirrorBaseURL: String?
     private var busy = false
+    private var pendingImportComponentID = "android-runtime-rootfs-35"
 
     init(
         kind: AndroidComponentKind,
@@ -1267,7 +1488,7 @@ final class AndroidVersionListController: UITableViewController {
 
         let sheet = UIAlertController(title: item.displayName, message: lines.joined(separator: "\n"), preferredStyle: .actionSheet)
         if let installed {
-            if !isDefault {
+            if kind != .localRuntime, !isDefault {
                 sheet.addAction(UIAlertAction(title: String(localized: "Set as Default"), style: .default) { [weak self] _ in
                     self?.setAsDefault(version: installed.version)
                 })
@@ -1284,6 +1505,17 @@ final class AndroidVersionListController: UITableViewController {
         } else {
             sheet.addAction(UIAlertAction(title: String(localized: "Install (\(sizeText))"), style: .default) { [weak self] _ in
                 self?.startInstall(item)
+            })
+        }
+        if kind == .localRuntime {
+            sheet.addAction(UIAlertAction(title: String(localized: "Install from Custom URL…"), style: .default) { [weak self] _ in
+                self?.promptCustomURLInstall(for: item)
+            })
+            sheet.addAction(UIAlertAction(title: String(localized: "Import Local Archive…"), style: .default) { [weak self] _ in
+                self?.pendingImportComponentID = item.id
+                let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .archive, .gzip, .zip])
+                picker.delegate = self
+                self?.present(picker, animated: true)
             })
         }
         sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
@@ -1314,14 +1546,62 @@ final class AndroidVersionListController: UITableViewController {
         }
     }
 
-    private func startInstall(_ item: AndroidCatalogItem) {
+    private func promptCustomURLInstall(for item: AndroidCatalogItem) {
+        let alert = UIAlertController(
+            title: item.displayName,
+            message: String(localized: "Enter direct URL to .tar.zst, .tar.gz, or .zip archive."),
+            preferredStyle: .alert
+        )
+        alert.addTextField { $0.placeholder = "https://.../archive.tar.zst"; $0.keyboardType = .URL }
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Download"), style: .default) { [weak self] _ in
+            let url = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !url.isEmpty else { return }
+            self?.startInstall(item, customURL: url)
+        })
+        present(alert, animated: true)
+    }
+
+    nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do {
+                try FileManager.default.createDirectory(at: DataFolder.app.androidRuntime, withIntermediateDirectories: true)
+                let staged = DataFolder.app.androidRuntime.appendingPathComponent(".import-\(UUID().uuidString)-\(url.lastPathComponent)")
+                try FileManager.default.copyItem(at: url, to: staged)
+                let handle = try await LurosService.app.androidLocalRuntimeImport(
+                    componentID: self.pendingImportComponentID,
+                    archivePath: staged.path
+                )
+                let page = EnvironmentTaskController(
+                    handle: handle,
+                    work: .androidSetup,
+                    title: url.lastPathComponent,
+                    doneTitle: String(localized: "Imported")
+                )
+                page.onFinish = { [weak self] in
+                    try? FileManager.default.removeItem(at: staged)
+                    self?.reload()
+                }
+                self.navigationController?.pushViewController(page, animated: true)
+            } catch {
+                self.presentMessage(title: String(localized: "Import Failed"), message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func startInstall(_ item: AndroidCatalogItem, customURL: String? = nil) {
         busy = true
         Task { [weak self] in
             guard let self else { return }
             do {
                 let handle = try await LurosService.app.androidInstall(
                     componentIDs: [item.id],
-                    mirrorBaseURL: mirrorBaseURL
+                    mirrorBaseURL: mirrorBaseURL,
+                    customURL: customURL
                 )
                 await MainActor.run {
                     self.busy = false

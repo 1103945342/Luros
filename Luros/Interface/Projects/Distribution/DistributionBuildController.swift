@@ -150,6 +150,14 @@ final class DistributionBuildController: TableController {
             self?.sharePackage(from: anchor)
         }
         if artifact?.isAPK == true {
+            let runLocal = UIAction(
+                title: String(localized: "Run on This iPhone"),
+                image: UIImage(systemName: "play.fill"),
+                attributes: attributes,
+            ) { [weak self] _ in
+                guard let self, let artifact = self.artifact else { return }
+                self.present(AndroidLocalPreviewController(projectName: self.projectName, artifactID: artifact.artifactID), animated: true)
+            }
             let wirelessInstall = UIAction(
                 title: String(localized: "Install via Wireless ADB"),
                 image: UIImage(systemName: "wifi"),
@@ -157,7 +165,7 @@ final class DistributionBuildController: TableController {
             ) { [weak self] _ in
                 self?.installAPKViaADB()
             }
-            return [share, wirelessInstall]
+            return [runLocal, share, wirelessInstall]
         }
         guard artifact?.isIPA != true else { return [share] }
         return [

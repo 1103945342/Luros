@@ -167,6 +167,11 @@ public struct DataFolder: Sendable, Equatable {
         android.appendingPathComponent("keystores", isDirectory: true)
     }
 
+    /// `Android/runtime/`, optional local Android 15 engine, rootfs, and runtime state.
+    public var androidRuntime: URL {
+        android.appendingPathComponent("runtime", isDirectory: true)
+    }
+
     /// The directory of the project named `name`, or nil when the name breaks
     /// `ProjectName`'s rules.
     public func project(named name: String) -> URL? {

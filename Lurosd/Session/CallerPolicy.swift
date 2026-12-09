@@ -43,6 +43,7 @@ enum CallerPolicy {
         .sdkList, .sdkImport, .environmentAttach,
         .androidStatus, .androidCatalog, .androidInstall, .androidSelfTest,
         .androidDevices, .androidPair, .androidConnect, .androidInstallAPK, .androidLogcat,
+        .androidLocalRuntimeStatus, .androidLocalRuntimeControl,
         .extensionList,
         // A rename is its own project's, or another's only as the user
         // approved it (AgentProjectRenameRules). A deletion is never its

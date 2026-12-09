@@ -96,6 +96,35 @@ final class ServiceTableTests: XCTestCase {
             return Row(reply: AndroidStatusResponse(baseReady: true, ndkReady: false, components: [])) {
                 _ = try await $0.androidSetDefaults(["gradle": "8.7"])
             }
+        case .androidLocalRuntimeStatus:
+            return Row(reply: AndroidLocalRuntimeStatus(
+                state: .stopped,
+                engineInstalled: false,
+                rootfsInstalled: false,
+                highVaArtInstalled: false
+            )) {
+                _ = try await $0.androidLocalRuntimeStatus()
+            }
+        case .androidLocalRuntimeControl:
+            return Row(reply: AndroidLocalRuntimeControlResponse(
+                status: AndroidLocalRuntimeStatus(
+                    state: .running,
+                    engineInstalled: true,
+                    rootfsInstalled: true,
+                    highVaArtInstalled: true
+                ),
+                output: "ok",
+                exitCode: 0
+            )) {
+                _ = try await $0.androidLocalRuntimeControl(action: .start)
+            }
+        case .androidLocalRuntimeImport:
+            return Row(reply: handle) {
+                _ = try await $0.androidLocalRuntimeImport(
+                    componentID: "android-runtime-rootfs-35",
+                    archivePath: "/tmp/rootfs.tar.zst"
+                )
+            }
         case .extensionList:
             return Row(reply: ExtensionListResponse()) { _ = try await $0.extensionList() }
         case .projectCreate:

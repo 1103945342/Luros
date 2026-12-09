@@ -13,6 +13,7 @@ public enum AndroidComponentKind: String, Codable, Sendable, CaseIterable {
     case gradle
     case cmake
     case ndk
+    case localRuntime
 }
 
 /// One installable Android component offered in the catalog.
@@ -101,6 +102,8 @@ public struct AndroidStatusResponse: Codable, Sendable, Equatable {
     public var defaultVersions: [String: String]?
     /// Build performance profile (`conservative`, `balanced`, `fast`); defaults to `balanced`.
     public var buildPerformanceProfile: AndroidBuildPerformanceProfile?
+    /// Whether an optional local Android 15 runtime engine & rootfs are installed on device.
+    public var localRuntimeReady: Bool?
 
     public init(
         baseReady: Bool,
@@ -108,7 +111,8 @@ public struct AndroidStatusResponse: Codable, Sendable, Equatable {
         components: [AndroidInstalledComponent],
         mirrorBaseURL: String? = nil,
         defaultVersions: [String: String]? = nil,
-        buildPerformanceProfile: AndroidBuildPerformanceProfile? = nil
+        buildPerformanceProfile: AndroidBuildPerformanceProfile? = nil,
+        localRuntimeReady: Bool? = nil
     ) {
         self.baseReady = baseReady
         self.ndkReady = ndkReady
@@ -116,6 +120,7 @@ public struct AndroidStatusResponse: Codable, Sendable, Equatable {
         self.mirrorBaseURL = mirrorBaseURL
         self.defaultVersions = defaultVersions
         self.buildPerformanceProfile = buildPerformanceProfile
+        self.localRuntimeReady = localRuntimeReady
     }
 }
 
@@ -156,10 +161,13 @@ public struct AndroidInstallRequest: OperationRequest {
     public static let operation = AppOperation.androidInstall
     public var componentIDs: [String]
     public var mirrorBaseURL: String?
+    /// Optional explicit archive URL when installing a single localRuntime component.
+    public var customURL: String?
 
-    public init(componentIDs: [String], mirrorBaseURL: String? = nil) {
+    public init(componentIDs: [String], mirrorBaseURL: String? = nil, customURL: String? = nil) {
         self.componentIDs = componentIDs
         self.mirrorBaseURL = mirrorBaseURL
+        self.customURL = customURL
     }
 }
 
@@ -381,6 +389,117 @@ public struct AndroidKeystoreCreateRequest: OperationRequest {
     }
 }
 
+public enum AndroidLocalRuntimeState: String, Codable, Sendable {
+    case notInstalled
+    case stopped
+    case pausedForBuild
+    case starting
+    case running
+}
+
+public struct AndroidLocalRuntimeStatus: Codable, Sendable, Equatable {
+    public var state: AndroidLocalRuntimeState
+    public var engineInstalled: Bool
+    public var rootfsInstalled: Bool
+    public var highVaArtInstalled: Bool
+    public var adbSerial: String?
+    public var adbPort: Int
+    public var binderSocketPath: String?
+    public var pid: Int32?
+    public var binderPID: Int32?
+    public var pausedForBuild: Bool
+    public var autoPauseDuringBuild: Bool
+    public var memoryRSSBytes: Int64?
+    public var statusDetail: String?
+
+    public init(
+        state: AndroidLocalRuntimeState,
+        engineInstalled: Bool,
+        rootfsInstalled: Bool,
+        highVaArtInstalled: Bool,
+        adbSerial: String? = nil,
+        adbPort: Int = 15555,
+        binderSocketPath: String? = nil,
+        pid: Int32? = nil,
+        binderPID: Int32? = nil,
+        pausedForBuild: Bool = false,
+        autoPauseDuringBuild: Bool = true,
+        memoryRSSBytes: Int64? = nil,
+        statusDetail: String? = nil
+    ) {
+        self.state = state
+        self.engineInstalled = engineInstalled
+        self.rootfsInstalled = rootfsInstalled
+        self.highVaArtInstalled = highVaArtInstalled
+        self.adbSerial = adbSerial
+        self.adbPort = adbPort
+        self.binderSocketPath = binderSocketPath
+        self.pid = pid
+        self.binderPID = binderPID
+        self.pausedForBuild = pausedForBuild
+        self.autoPauseDuringBuild = autoPauseDuringBuild
+        self.memoryRSSBytes = memoryRSSBytes
+        self.statusDetail = statusDetail
+    }
+}
+
+public enum AndroidLocalRuntimeAction: String, Codable, Sendable {
+    case start
+    case stop
+    case pauseForBuild
+    case resumeAfterBuild
+    case exec
+    case configure
+}
+
+public struct AndroidLocalRuntimeStatusRequest: OperationRequest {
+    public typealias Response = AndroidLocalRuntimeStatus
+    public static let operation = AppOperation.androidLocalRuntimeStatus
+    public init() {}
+}
+
+public struct AndroidLocalRuntimeControlRequest: OperationRequest {
+    public typealias Response = AndroidLocalRuntimeControlResponse
+    public static let operation = AppOperation.androidLocalRuntimeControl
+    public var action: AndroidLocalRuntimeAction
+    public var command: String?
+    public var autoPauseDuringBuild: Bool?
+
+    public init(
+        action: AndroidLocalRuntimeAction,
+        command: String? = nil,
+        autoPauseDuringBuild: Bool? = nil
+    ) {
+        self.action = action
+        self.command = command
+        self.autoPauseDuringBuild = autoPauseDuringBuild
+    }
+}
+
+public struct AndroidLocalRuntimeControlResponse: Codable, Sendable, Equatable {
+    public var status: AndroidLocalRuntimeStatus
+    public var output: String
+    public var exitCode: Int32
+
+    public init(status: AndroidLocalRuntimeStatus, output: String = "", exitCode: Int32 = 0) {
+        self.status = status
+        self.output = output
+        self.exitCode = exitCode
+    }
+}
+
+public struct AndroidLocalRuntimeImportRequest: OperationRequest {
+    public typealias Response = TaskHandle
+    public static let operation = AppOperation.androidLocalRuntimeImport
+    public var componentID: String
+    public var archivePath: String
+
+    public init(componentID: String, archivePath: String) {
+        self.componentID = componentID
+        self.archivePath = archivePath
+    }
+}
+
 public extension LurosService {
     func androidStatus() async throws -> AndroidStatusResponse {
         try await send(AndroidStatusRequest())
@@ -390,8 +509,8 @@ public extension LurosService {
         try await send(AndroidCatalogRequest())
     }
 
-    func androidInstall(componentIDs: [String], mirrorBaseURL: String? = nil) async throws -> TaskHandle {
-        try await send(AndroidInstallRequest(componentIDs: componentIDs, mirrorBaseURL: mirrorBaseURL))
+    func androidInstall(componentIDs: [String], mirrorBaseURL: String? = nil, customURL: String? = nil) async throws -> TaskHandle {
+        try await send(AndroidInstallRequest(componentIDs: componentIDs, mirrorBaseURL: mirrorBaseURL, customURL: customURL))
     }
 
     func androidRemove(componentIDs: [String]) async throws -> TaskHandle {
@@ -470,5 +589,25 @@ public extension LurosService {
             storePassword: storePassword,
             keyPassword: keyPassword
         ))
+    }
+
+    func androidLocalRuntimeStatus() async throws -> AndroidLocalRuntimeStatus {
+        try await send(AndroidLocalRuntimeStatusRequest())
+    }
+
+    func androidLocalRuntimeControl(
+        action: AndroidLocalRuntimeAction,
+        command: String? = nil,
+        autoPauseDuringBuild: Bool? = nil
+    ) async throws -> AndroidLocalRuntimeControlResponse {
+        try await send(AndroidLocalRuntimeControlRequest(
+            action: action,
+            command: command,
+            autoPauseDuringBuild: autoPauseDuringBuild
+        ))
+    }
+
+    func androidLocalRuntimeImport(componentID: String, archivePath: String) async throws -> TaskHandle {
+        try await send(AndroidLocalRuntimeImportRequest(componentID: componentID, archivePath: archivePath))
     }
 }

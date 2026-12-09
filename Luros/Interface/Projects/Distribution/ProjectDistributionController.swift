@@ -649,6 +649,10 @@ final class ProjectDistributionController: TableController {
             message: "\(apk.file.lastPathComponent)\n\(apk.packageID) · \(apk.version) · \(sizeText)",
             preferredStyle: .actionSheet,
         )
+        sheet.addAction(UIAlertAction(title: String(localized: "Run on This iPhone (Android 15)"), style: .default) { [weak self] _ in
+            guard let self else { return }
+            self.present(AndroidLocalPreviewController(projectName: self.projectName, artifactID: apk.artifactID), animated: true)
+        })
         sheet.addAction(UIAlertAction(title: String(localized: "Share .apk"), style: .default) { [weak self] _ in
             guard let self, let cell = tableView.cellForRow(at: indexPath) else { return }
             shareAPK(apk.configuration, from: cell)
@@ -672,26 +676,35 @@ final class ProjectDistributionController: TableController {
             do {
                 let response = try await LurosService.app.androidDevices()
                 let online = response.devices.filter { $0.state == "device" }
+                let localStatus = try? await LurosService.app.androidLocalRuntimeStatus()
                 isPreparingPackage = false
                 if online.isEmpty {
                     let alert = UIAlertController(
                         title: String(localized: "No Android Device Connected"),
-                        message: String(localized: "Connect a device over Wireless ADB in Settings ▸ Environment ▸ Android first."),
+                        message: localStatus?.rootfsInstalled == true
+                            ? String(localized: "Run directly on This iPhone (Android 15), or connect a wireless Android device.")
+                            : String(localized: "Connect a device over Wireless ADB in Settings ▸ Environment ▸ Android first."),
                         preferredStyle: .alert,
                     )
                     alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+                    alert.addAction(UIAlertAction(title: String(localized: "Run on This iPhone"), style: .default) { [weak self] _ in
+                        guard let self else { return }
+                        self.present(AndroidLocalPreviewController(projectName: self.projectName, artifactID: apk.artifactID), animated: true)
+                    })
                     alert.addAction(UIAlertAction(title: String(localized: "Open Android Settings"), style: .default) { [weak self] _ in
                         self?.navigationController?.pushViewController(AndroidEnvironmentController(), animated: true)
                     })
                     present(alert, animated: true)
-                } else if online.count == 1, let only = online.first {
-                    runADBInstall(apk: apk, serial: only.serial)
                 } else {
                     let picker = UIAlertController(
                         title: String(localized: "Choose an Android Device"),
                         message: nil,
                         preferredStyle: .actionSheet,
                     )
+                    picker.addAction(UIAlertAction(title: String(localized: "This iPhone (Android 15)"), style: .default) { [weak self] _ in
+                        guard let self else { return }
+                        self.present(AndroidLocalPreviewController(projectName: self.projectName, artifactID: apk.artifactID), animated: true)
+                    })
                     for device in online {
                         let label = device.model.map { "\($0) (\(device.serial))" } ?? device.serial
                         picker.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in

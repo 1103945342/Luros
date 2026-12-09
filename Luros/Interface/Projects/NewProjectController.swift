@@ -492,6 +492,7 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         case .cmake: String(localized: "CMake")
         case .jdk: String(localized: "OpenJDK")
         case .platformTools: String(localized: "Platform-Tools")
+        case .localRuntime: String(localized: "Local Runtime")
         }
     }
 

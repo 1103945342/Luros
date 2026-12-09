@@ -8,6 +8,7 @@ public enum AndroidCatalog {
         case zip
         case selectiveNDKZip
         case debPair
+        case tarArchive
     }
 
     public struct Release: Sendable, Equatable {
@@ -81,6 +82,12 @@ public enum AndroidCatalog {
     public static let ndkPresetIDs: [String] = [
         "cmake-3.22.1",
         "ndk-27.3.13750724",
+    ]
+
+    public static let localRuntimePresetIDs: [String] = [
+        "android-runtime-engine-ios",
+        "android-runtime-rootfs-35",
+        "android-runtime-art-35-highva",
     ]
 
     /// Recommended default version for each multi-version component kind when the
@@ -393,6 +400,53 @@ public enum AndroidCatalog {
             needsMachORetarget: true,
             notes: "Selectively fetches arm64-v8a sysroot + Clang 17 + LLD 17 via HTTP Range (LTS)"
         ),
+
+        // MARK: Local Android 15 Native Runtime (Optional Developer Tools)
+        Release(
+            id: "android-runtime-engine-ios",
+            kind: "localRuntime",
+            displayName: "Local Runtime Engine (iOS arm64)",
+            version: "1.0.0",
+            requiredForBase: false,
+            archiveKind: .tarArchive,
+            urls: [
+                "https://github.com/1103945342/Apelin/releases/download/android15-runtime/luros-linux-exec-ios-arm64.tar.zst",
+            ],
+            relativeDestination: "runtime/engine",
+            downloadBytes: 250_000,
+            needsMachORetarget: false,
+            notes: "Zero-trap tpidrro_el0 + luros-binderd native ARM64 Linux ELF executor"
+        ),
+        Release(
+            id: "android-runtime-rootfs-35",
+            kind: "localRuntime",
+            displayName: "Android 15 Userspace Rootfs (arm64)",
+            version: "35",
+            requiredForBase: false,
+            archiveKind: .tarArchive,
+            urls: [
+                "https://github.com/1103945342/Apelin/releases/download/android15-runtime/luros-android15-rootfs-arm64.tar.zst",
+            ],
+            relativeDestination: "runtime/rootfs-android35",
+            downloadBytes: 135_000_000,
+            needsMachORetarget: false,
+            notes: "Compact official AOSP API 35 Bionic, APEX, and framework rootfs"
+        ),
+        Release(
+            id: "android-runtime-art-35-highva",
+            kind: "localRuntime",
+            displayName: "High-VA ART VM (Android 15)",
+            version: "35-highva",
+            requiredForBase: false,
+            archiveKind: .tarArchive,
+            urls: [
+                "https://github.com/1103945342/Apelin/releases/download/android15-runtime/luros-android15-highva-art-arm64.tar.zst",
+            ],
+            relativeDestination: "runtime/art-highva-35",
+            downloadBytes: 35_000_000,
+            needsMachORetarget: false,
+            notes: "Custom >4 GiB heap-base libart.so & dalvikvm64 compatible with iOS __PAGEZERO"
+        ),
     ]
 
     public static func release(id: String) -> Release? {
@@ -406,6 +460,7 @@ public enum AndroidCatalog {
             switch id {
             case "base": expanded.append(contentsOf: basePresetIDs)
             case "ndk": expanded.append(contentsOf: ndkPresetIDs)
+            case "local-runtime": expanded.append(contentsOf: localRuntimePresetIDs)
             default: expanded.append(id)
             }
         }

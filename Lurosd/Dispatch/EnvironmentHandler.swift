@@ -21,9 +21,9 @@ enum EnvironmentHandler: DomainHandler {
             return await developmentTools(request, host: host)
         case .androidStatus, .androidCatalog, .androidDevices, .androidPair, .androidConnect,
              .androidInstallAPK, .androidLogcat, .androidKeystoreList, .androidKeystoreCreate,
-             .androidSetDefaults:
+             .androidSetDefaults, .androidLocalRuntimeStatus, .androidLocalRuntimeControl:
             return await host.forward(request, to: .environment)
-        case .androidInstall, .androidRemove:
+        case .androidInstall, .androidRemove, .androidLocalRuntimeImport:
             return await host.startTask(request, kind: .environment, role: .environment, resumable: true)
         case .androidSelfTest:
             return await host.startTask(request, kind: .environment, role: .environment, resumable: false)

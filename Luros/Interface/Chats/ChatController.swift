@@ -198,6 +198,14 @@ final class ChatController: UIViewController {
     private var skillsLoading = false
     /// The rewrite in flight, so a second tap stops it rather than racing it.
     private var rewriteTask: Task<Void, Never>?
+    private var androidProjectCheckTask: Task<Void, Never>?
+    private let moreBarButton = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: nil)
+    private lazy var runAndroidButton = UIBarButtonItem(
+        image: UIImage(systemName: "play.fill"),
+        style: .plain,
+        target: self,
+        action: #selector(runAndroidLocally)
+    )
 
     private var attachmentHeightLimit: CGFloat {
         (view.window?.bounds.height ?? view.bounds.height) * 0.3
@@ -212,7 +220,8 @@ final class ChatController: UIViewController {
         super.init(nibName: nil, bundle: nil)
         navigationItem.titleView = titleView
         navigationItem.largeTitleDisplayMode = .never
-        let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: nil)
+        runAndroidButton.accessibilityLabel = String(localized: "Run on This iPhone")
+        let more = moreBarButton
         more.accessibilityLabel = String(localized: "More")
         more.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self, weak more] completion in
             guard let self, let more, let chat else { completion([]); return }
@@ -255,7 +264,24 @@ final class ChatController: UIViewController {
             )
         }])
         more.accessibilityLabel = String(localized: "More")
-        navigationItem.rightBarButtonItem = more
+        navigationItem.rightBarButtonItems = [more]
+    }
+
+    private func updateAndroidRunButton(for projectName: String?) {
+        androidProjectCheckTask?.cancel()
+        guard let projectName else {
+            navigationItem.rightBarButtonItems = [moreBarButton]
+            return
+        }
+        androidProjectCheckTask = Task { [weak self] in
+            let isAndroid = (try? await ProjectSummary.load().first { $0.name == projectName }?.isAndroid) == true
+            guard !Task.isCancelled, let self, self.chat?.projectName == projectName else { return }
+            self.navigationItem.rightBarButtonItems = isAndroid ? [self.moreBarButton, self.runAndroidButton] : [self.moreBarButton]
+        }
+    }
+
+    @objc private func runAndroidLocally() {
+        present(AndroidLocalPreviewController(projectName: chat?.projectName, autoBuildAndRun: true), animated: true)
     }
 
     @available(*, unavailable)
@@ -906,6 +932,7 @@ final class ChatController: UIViewController {
             modelSheet = nil
         }
         self.chat = chat
+        updateAndroidRunButton(for: chat.projectName)
         ConversationNotices.shared.withdraw(session: runtime.records[chat.id]?.sessionID)
         Task { [weak self] in
             guard let self else { return }
