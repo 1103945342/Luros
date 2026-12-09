@@ -27,7 +27,7 @@ final class ProjectDistributionController: TableController {
     }
 
     private enum Row: Hashable {
-        case project, platform, obfuscation(BuildConfiguration), androidSigning, package(BuildBootstrap), apk(BuildConfiguration), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), configureSigning, issue(Int), prepare, unavailable
+        case project, platform, obfuscation(BuildConfiguration), androidPerformance, androidSigning, package(BuildBootstrap), apk(BuildConfiguration), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), configureSigning, issue(Int), prepare, unavailable
     }
 
     private struct RowContent: Equatable {
@@ -67,6 +67,8 @@ final class ProjectDistributionController: TableController {
     private var androidKeystoreID: String?
     private var hasOwnAndroidReleaseSigning = false
     private var androidKeystores: [AndroidKeystoreSummary] = []
+    private var androidPerformanceProfile: AndroidBuildPerformanceProfile = .balanced
+    private var isUpdatingPerformanceProfile = false
     /// The check's errors: the build would stop at them.
     private var blockers: [ProjectDiagnostic] = []
     /// Errors relevant to the currently selected configuration (Debug APK builds
@@ -202,6 +204,9 @@ final class ProjectDistributionController: TableController {
                 ProjectObfuscationController(projectName: projectName, configuration: configuration),
                 animated: true,
             )
+        case .androidPerformance:
+            guard !isUpdatingPerformanceProfile else { return }
+            presentAndroidPerformancePicker(at: indexPath)
         case .androidSigning, .configureSigning:
             presentAndroidSigningPicker(at: indexPath)
         case .prepare:
@@ -269,6 +274,12 @@ final class ProjectDistributionController: TableController {
         case .obfuscation:
             content.image = UIImage(systemName: value.selected ? "lock.shield.fill" : "lock.shield")
             content.imageProperties.tintColor = value.selected ? .tintColor : .tertiaryLabel
+            cell.selectionStyle = value.enabled ? .default : .none
+            cell.accessibilityTraits = value.enabled ? .button : [.button, .notEnabled]
+        case .androidPerformance:
+            content.image = UIImage(systemName: "speedometer")
+            content.imageProperties.tintColor = value.enabled ? .tintColor : .tertiaryLabel
+            cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = value.enabled ? .default : .none
             cell.accessibilityTraits = value.enabled ? .button : [.button, .notEnabled]
         case .androidSigning:
@@ -388,6 +399,15 @@ final class ProjectDistributionController: TableController {
                 row: .platform,
                 text: String(localized: "Platform"),
                 secondaryText: "Android (.apk)",
+            ))
+            let performanceText = Self.performanceTitle(for: androidPerformanceProfile)
+            projectRows.append(RowContent(
+                row: .androidPerformance,
+                text: String(localized: "Build Performance"),
+                secondaryText: performanceText,
+                spokenText: String(localized: "Build Performance"),
+                spokenValue: performanceText,
+                enabled: !isUpdatingPerformanceProfile,
             ))
         }
         if method == .description {
@@ -524,7 +544,12 @@ final class ProjectDistributionController: TableController {
                 androidKeystoreID = project.androidKeystoreID
                 hasOwnAndroidReleaseSigning = project.hasOwnAndroidReleaseSigning
                 if project.method == .gradle {
-                    androidKeystores = (try? await LurosService.app.androidKeystoreList())?.keystores ?? []
+                    async let keystores = try? LurosService.app.androidKeystoreList().keystores
+                    async let androidStatus = try? LurosService.app.androidStatus()
+                    androidKeystores = await keystores ?? []
+                    if let profile = await androidStatus?.buildPerformanceProfile {
+                        androidPerformanceProfile = profile
+                    }
                 }
                 guard project.method.canBuild else {
                     blockers = []
@@ -780,6 +805,61 @@ final class ProjectDistributionController: TableController {
             String(localized: "Prepare this project for distribution: run luros_project_check_distribution, fix everything it lists (the package’s name, description, author and version, its identifiers, and the app’s icon if it has one), then tell me what you changed. Do not build yet.")
         }
         dismiss(animated: true) { onPrepare(prompt) }
+    }
+
+    // MARK: - Android Build Performance
+
+    private static func performanceTitle(for profile: AndroidBuildPerformanceProfile) -> String {
+        switch profile {
+        case .conservative: String(localized: "Conservative")
+        case .balanced: String(localized: "Balanced")
+        case .fast: String(localized: "Fast")
+        }
+    }
+
+    private func presentAndroidPerformancePicker(at indexPath: IndexPath) {
+        let current = androidPerformanceProfile
+        let sheet = UIAlertController(
+            title: String(localized: "Build Performance"),
+            message: String(localized: "Balances Gradle/R8 speed against iOS stability. Release builds with R8 automatically reserve an extra CPU core and limit parallel workers."),
+            preferredStyle: .actionSheet,
+        )
+        let choices: [(AndroidBuildPerformanceProfile, String)] = [
+            (.balanced, String(localized: "Balanced (Recommended)")),
+            (.conservative, String(localized: "Conservative (Lowest Heat & RAM)")),
+            (.fast, String(localized: "Fast (Higher CPU & RAM)")),
+        ]
+        for (profile, label) in choices {
+            let title = profile == current ? "\(label) ✓" : label
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.saveAndroidPerformanceProfile(profile)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        if let pop = sheet.popoverPresentationController, let cell = tableView.cellForRow(at: indexPath) {
+            pop.sourceView = cell
+            pop.sourceRect = cell.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    private func saveAndroidPerformanceProfile(_ profile: AndroidBuildPerformanceProfile) {
+        guard profile != androidPerformanceProfile, !isUpdatingPerformanceProfile else { return }
+        isUpdatingPerformanceProfile = true
+        updateRows()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let updated = try await LurosService.app.androidSetDefaults(buildPerformanceProfile: profile)
+                androidPerformanceProfile = updated.buildPerformanceProfile ?? profile
+                isUpdatingPerformanceProfile = false
+                updateRows()
+            } catch {
+                isUpdatingPerformanceProfile = false
+                updateRows()
+                presentNotice(title: "Unable to Update Setting", message: error.readableMessage)
+            }
+        }
     }
 
     // MARK: - Android Release Signing
