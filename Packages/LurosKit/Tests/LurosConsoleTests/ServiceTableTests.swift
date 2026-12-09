@@ -121,8 +121,8 @@ final class ServiceTableTests: XCTestCase {
         case .androidLocalRuntimeImport:
             return Row(reply: handle) {
                 _ = try await $0.androidLocalRuntimeImport(
-                    componentID: "android-runtime-rootfs-35",
-                    archivePath: "/tmp/rootfs.tar.zst"
+                    componentID: "android-vm-lineage-arm64",
+                    archivePath: "/tmp/lineage.zip"
                 )
             }
         case .extensionList:

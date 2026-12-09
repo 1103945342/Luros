@@ -85,9 +85,8 @@ public enum AndroidCatalog {
     ]
 
     public static let localRuntimePresetIDs: [String] = [
-        "android-runtime-engine-ios",
-        "android-runtime-rootfs-35",
-        "android-runtime-art-35-highva",
+        "android-vm-qemu-ios",
+        "android-vm-lineage-arm64",
     ]
 
     /// Recommended default version for each multi-version component kind when the
@@ -401,51 +400,66 @@ public enum AndroidCatalog {
             notes: "Selectively fetches arm64-v8a sysroot + Clang 17 + LLD 17 via HTTP Range (LTS)"
         ),
 
-        // MARK: Local Android 15 Native Runtime (Optional Developer Tools)
+        // MARK: Local Android ARM64 Virtual Machine (Optional Developer Tools)
         Release(
-            id: "android-runtime-engine-ios",
+            id: "android-vm-qemu-ios",
             kind: "localRuntime",
-            displayName: "Local Runtime Engine (iOS arm64)",
-            version: "1.0.0",
+            displayName: "QEMU ARM64 VM Engine (iOS)",
+            version: "10.0.12",
             requiredForBase: false,
             archiveKind: .tarArchive,
             urls: [
-                "https://github.com/1103945342/Apelin/releases/download/android15-runtime/luros-linux-exec-ios-arm64.tar.zst",
+                "https://github.com/1103945342/Apelin/releases/download/android-vm-runtime/luros-qemu-aarch64-ios-arm64.tar.zst",
             ],
-            relativeDestination: "runtime/engine",
-            downloadBytes: 250_000,
+            relativeDestination: "runtime/qemu",
+            downloadBytes: 22_000_000,
             needsMachORetarget: false,
-            notes: "Zero-trap tpidrro_el0 + luros-binderd native ARM64 Linux ELF executor"
+            notes: "Standalone qemu-system-aarch64 (TCG JIT, VNC, SLIRP) + UEFI firmware for iOS 16+"
         ),
         Release(
-            id: "android-runtime-rootfs-35",
+            id: "android-vm-lineage-arm64",
             kind: "localRuntime",
-            displayName: "Android 15 Userspace Rootfs (arm64)",
-            version: "35",
+            displayName: "LineageOS Android ARM64 VM Image",
+            version: "24.0-20261129",
             requiredForBase: false,
-            archiveKind: .tarArchive,
+            archiveKind: .zip,
             urls: [
-                "https://github.com/1103945342/Apelin/releases/download/android15-runtime/luros-android15-rootfs-arm64.tar.zst",
+                "https://github.com/jqssun/android-lineage-qemu/releases/download/v2026.11.29/UTM-VM-lineage-24.0-20261129-jqssun-virtio_arm64only.zip",
             ],
-            relativeDestination: "runtime/rootfs-android35",
-            downloadBytes: 135_000_000,
+            relativeDestination: "runtime/vm-image",
+            downloadBytes: 1_122_000_000,
             needsMachORetarget: false,
-            notes: "Compact official AOSP API 35 Bionic, APEX, and framework rootfs"
+            notes: "Complete LineageOS virtio_arm64only Android VM (Compose, NDK, real ADB on port 5555)"
         ),
         Release(
-            id: "android-runtime-art-35-highva",
+            id: "android-vm-kernarium-ios17",
             kind: "localRuntime",
-            displayName: "High-VA ART VM (Android 15)",
-            version: "35-highva",
+            displayName: "Kernarium Linux 6.18 UML Engine (iOS 17+ Beta)",
+            version: "1.2-ios17",
             requiredForBase: false,
             archiveKind: .tarArchive,
             urls: [
-                "https://github.com/1103945342/Apelin/releases/download/android15-runtime/luros-android15-highva-art-arm64.tar.zst",
+                "https://github.com/1103945342/Apelin/releases/download/android-vm-runtime/luros-kernarium-ios17-arm64.tar.zst",
             ],
-            relativeDestination: "runtime/art-highva-35",
-            downloadBytes: 35_000_000,
+            relativeDestination: "runtime/kernarium",
+            downloadBytes: 45_000_000,
             needsMachORetarget: false,
-            notes: "Custom >4 GiB heap-base libart.so & dalvikvm64 compatible with iOS __PAGEZERO"
+            notes: "Native Linux 6.18 UML kernel + ARM64 JIT + Mesa llvmpipe software renderer + VNC/ADB"
+        ),
+        Release(
+            id: "android-vm-kernarium-lineage24",
+            kind: "localRuntime",
+            displayName: "Kernarium LineageOS 24 Rootfs + Kernel",
+            version: "24-r33",
+            requiredForBase: false,
+            archiveKind: .tarArchive,
+            urls: [
+                "https://github.com/imxieyi/Kernarium/releases/download/andarium-1.2/lineage24-mainline6.18-4k-20261201-los24-r33.tar.gz",
+            ],
+            relativeDestination: "runtime/kernarium-rootfs",
+            downloadBytes: 1_096_000_000,
+            needsMachORetarget: false,
+            notes: "Official Kernarium/Andarium LineageOS 24 guest image (works with Kernarium engine)"
         ),
     ]
 

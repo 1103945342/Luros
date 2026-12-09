@@ -13,9 +13,10 @@ private func runtimeProcPIDInfo(
     _ size: Int32
 ) -> Int32
 
-/// Manages the optional on-device Android 15 native ARM64 runtime
-/// (`luros-binderd`, `luros-linux-exec`, loop ADB bridge, and persistent
-/// 6 GB RAM arbitration state under `Android/runtime/state.json`).
+/// Manages the optional on-device Android ARM64 Virtual Machine (`qemu-system-aarch64`
+/// + LineageOS `virtio_arm64only`, or `kernarium-android` UML Linux 6.18 if installed),
+/// exposing VNC display (`127.0.0.1:5900`), forwarded ADB (`127.0.0.1:15555`),
+/// and 6 GB RAM build arbitration under `Android/runtime/state.json`.
 public final class AndroidLocalRuntimeService: @unchecked Sendable {
     public struct PersistedState: Codable, Sendable {
         public var autoPauseDuringBuild: Bool
@@ -24,6 +25,7 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         public var binderPID: Int32?
         public var displayPID: Int32?
         public var adbPort: Int
+        public var backendKind: String?
 
         public init(
             autoPauseDuringBuild: Bool = true,
@@ -31,7 +33,8 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
             pid: Int32? = nil,
             binderPID: Int32? = nil,
             displayPID: Int32? = nil,
-            adbPort: Int = 15555
+            adbPort: Int = 15555,
+            backendKind: String? = nil
         ) {
             self.autoPauseDuringBuild = autoPauseDuringBuild
             self.pausedForBuild = pausedForBuild
@@ -39,6 +42,7 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
             self.binderPID = binderPID
             self.displayPID = displayPID
             self.adbPort = adbPort
+            self.backendKind = backendKind
         }
     }
 
@@ -70,93 +74,119 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         case .start, .resumeAfterBuild:
             return try lock.withLock {
                 let paths = resolvePaths()
-                guard let engineExec = paths.engineExec, let binderdExec = paths.binderdExec else {
-                    throw LurosError(.unavailable, "Local Runtime Engine is not installed. Install it in Settings ▸ Environment ▸ Android.")
+                var st = loadStateLocked()
+                if let existingVM = st.pid, isProcessAlive(existingVM) {
+                    st.pausedForBuild = false
+                    try saveStateLocked(st)
+                    return AndroidLocalRuntimeControlResponse(
+                        status: snapshotStatusLocked(),
+                        output: "Android ARM64 VM already running (pid \(existingVM), VNC 127.0.0.1:5900, ADB 127.0.0.1:\(st.adbPort)).",
+                        exitCode: 0
+                    )
                 }
-                guard let rootfs = paths.rootfs else {
-                    throw LurosError(.unavailable, "Android 15 rootfs is not installed. Install or import it in Settings ▸ Environment ▸ Android.")
-                }
+
+                // Clean up any stale helper processes from older runs.
+                _ = terminatePIDIfAlive(st.displayPID)
+                _ = terminatePIDIfAlive(st.binderPID)
+                st.displayPID = nil
+                st.binderPID = nil
 
                 try layout.make(layout.data.androidRuntime)
-                var st = loadStateLocked()
-                var detailLines: [String] = []
+                try? FileManager.default.removeItem(atPath: paths.serialLog.path)
 
-                if let existingBinder = st.binderPID, isProcessAlive(existingBinder) {
-                    detailLines.append("luros-binderd already active (pid \(existingBinder))")
+                let vmPID: Int32
+                let backendLabel: String
+                let summary: String
+
+                if let kernBin = paths.kernariumBin, let kernRoot = paths.kernariumRootfs {
+                    var env: [String: String] = [:]
+                    if let wx = resolveWXJITDylib() {
+                        env["DYLD_INSERT_LIBRARIES"] = wx.path
+                    }
+                    let kernLib = kernBin.deletingLastPathComponent().deletingLastPathComponent()
+                        .appendingPathComponent("lib", isDirectory: true)
+                    if FileManager.default.fileExists(atPath: kernLib.path) {
+                        env["DYLD_LIBRARY_PATH"] = kernLib.path
+                    }
+                    var args = [
+                        "--vnc-port", "5900",
+                        "--adb-port", "\(st.adbPort)",
+                        "--rootfs", kernRoot.path,
+                        "--ram-mb", "1536",
+                        "--serial-log", paths.serialLog.path,
+                    ]
+                    if let kernel = paths.kernariumKernel {
+                        args += ["--kernel", kernel.path]
+                    }
+                    vmPID = try spawnDaemon(executable: kernBin.path, arguments: args, extraEnvironment: env)
+                    backendLabel = "kernarium"
+                    summary = "Started Kernarium Linux 6.18 UML Android VM (pid \(vmPID), VNC 127.0.0.1:5900, ADB 127.0.0.1:\(st.adbPort))."
                 } else {
-                    let sockPath = paths.binderSocket.path
-                    try? FileManager.default.removeItem(atPath: sockPath)
-                    let binderPID = try spawnDaemon(executable: binderdExec.path, arguments: ["--socket", sockPath])
-                    st.binderPID = binderPID
-                    detailLines.append("started luros-binderd (pid \(binderPID))")
+                    guard let qemuBin = paths.qemuBin, let uefiCode = paths.uefiCode else {
+                        throw LurosError(.unavailable, "QEMU ARM64 VM Engine is not installed. Install it in Settings ▸ Environment ▸ Android.")
+                    }
+                    guard let vda = paths.vda, let vdb = paths.vdb, let efiVars = paths.efiVars else {
+                        throw LurosError(.unavailable, "LineageOS Android ARM64 VM Image is not installed. Download or import UTM-VM-lineage-*.zip in Settings ▸ Environment ▸ Android.")
+                    }
+
+                    var env: [String: String] = [:]
+                    if let qemuLib = paths.qemuLib {
+                        env["DYLD_LIBRARY_PATH"] = qemuLib.path
+                    }
+                    if let wx = resolveWXJITDylib() {
+                        env["DYLD_INSERT_LIBRARIES"] = wx.path
+                    }
+
+                    let args: [String] = [
+                        "-machine", "virt,gic-version=3",
+                        "-cpu", "max,pauth-impdef=on",
+                        "-accel", "tcg,tb-size=256,thread=multi",
+                        "-m", "1536",
+                        "-smp", "4",
+                        "-drive", "if=pflash,unit=0,file=\(uefiCode.path),file.locking=off,format=raw,readonly=on",
+                        "-drive", "if=pflash,unit=1,file=\(efiVars.path),format=raw",
+                        "-device", "virtio-blk-pci,drive=vda,bootindex=0",
+                        "-drive", "file=\(vda.path),if=none,id=vda,discard=unmap,detect-zeroes=unmap",
+                        "-device", "virtio-blk-pci,drive=vdb,bootindex=1",
+                        "-drive", "file=\(vdb.path),if=none,id=vdb,discard=unmap,detect-zeroes=unmap",
+                        "-device", "virtio-net-pci,netdev=net0",
+                        "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:\(st.adbPort)-:5555,hostfwd=tcp:127.0.0.1:15554-:5554",
+                        "-device", "virtio-gpu-pci,xres=540,yres=1170",
+                        "-device", "qemu-xhci,id=usb-bus",
+                        "-device", "usb-tablet,bus=usb-bus.0",
+                        "-device", "usb-kbd,bus=usb-bus.0",
+                        "-device", "virtio-rng-pci",
+                        "-vnc", "127.0.0.1:0",
+                        "-serial", "file:\(paths.serialLog.path)",
+                    ]
+
+                    vmPID = try spawnDaemon(executable: qemuBin.path, arguments: args, extraEnvironment: env)
+                    backendLabel = "qemu"
+                    summary = "Started QEMU ARM64 Android VM (pid \(vmPID), VNC 127.0.0.1:5900, ADB 127.0.0.1:\(st.adbPort)). Booting UEFI + Android…"
                 }
 
-                if let adbd = paths.miniAdbd, FileManager.default.isExecutableFile(atPath: adbd.path) {
-                    if let existingMain = st.pid, isProcessAlive(existingMain) {
-                        detailLines.append("runtime already active (pid \(existingMain))")
-                    } else {
-                        let mainPID = try spawnDaemon(
-                            executable: engineExec.path,
-                            arguments: [
-                                "--sysroot", rootfs.path,
-                                "--binder-sock", paths.binderSocket.path,
-                                "--display-shm", paths.displayShm.path,
-                                "--input-sock", "udp:127.0.0.1:15556",
-                                adbd.path, "\(st.adbPort)",
-                            ]
-                        )
-                        st.pid = mainPID
-                        detailLines.append("started mini-adbd (pid \(mainPID), port \(st.adbPort))")
-                        connectLocalADBIfAvailable(port: st.adbPort)
-                    }
-                } else {
-                    // Smoke check dynamic linker / toybox when starting binder-only local runtime.
-                    let probe = runCapturedCommand(
-                        executable: engineExec.path,
-                        arguments: ["--sysroot", rootfs.path, rootfs.appendingPathComponent("system/bin/toybox").path, "uname", "-a"],
-                        timeoutSeconds: 10
-                    )
-                    if probe.status == 0 {
-                        detailLines.append(probe.output.trimmingCharacters(in: .whitespacesAndNewlines))
-                    }
+                usleep(250_000)
+                guard isProcessAlive(vmPID) else {
+                    let tail = tailRuntimeLog(maxLines: 15)
+                    let reason = tail.isEmpty ? "Check Android/runtime/runtime.log for details." : tail
+                    throw LurosError(.internal, "Android VM exited right after launch:\n\(reason)")
                 }
 
-                if let disp = paths.displayDemo, FileManager.default.isExecutableFile(atPath: disp.path) {
-                    if let existingDisp = st.displayPID, isProcessAlive(existingDisp) {
-                        detailLines.append("display surface already active (pid \(existingDisp))")
-                    } else {
-                        let dispPID = try spawnDaemon(
-                            executable: engineExec.path,
-                            arguments: [
-                                "--sysroot", rootfs.path,
-                                "--binder-sock", paths.binderSocket.path,
-                                "--display-shm", paths.displayShm.path,
-                                "--input-sock", "udp:127.0.0.1:15556",
-                                disp.path,
-                            ]
-                        )
-                        st.displayPID = dispPID
-                        detailLines.append("started 60 FPS surface bridge (pid \(dispPID), 540x1170 RGBA8888)")
-                    }
-                }
-
+                st.pid = vmPID
+                st.backendKind = backendLabel
                 st.pausedForBuild = false
                 try saveStateLocked(st)
                 let snap = snapshotStatusLocked()
-                return AndroidLocalRuntimeControlResponse(
-                    status: snap,
-                    output: detailLines.joined(separator: "\n"),
-                    exitCode: 0
-                )
+                return AndroidLocalRuntimeControlResponse(status: snap, output: summary, exitCode: 0)
             }
 
         case .stop, .pauseForBuild:
             return try lock.withLock {
                 var st = loadStateLocked()
+                let killedVM = terminatePIDIfAlive(st.pid)
                 let killedDisplay = terminatePIDIfAlive(st.displayPID)
-                let killedMain = terminatePIDIfAlive(st.pid)
                 let killedBinder = terminatePIDIfAlive(st.binderPID)
-                if killedMain { disconnectLocalADBIfAvailable(port: st.adbPort) }
+                if killedVM { disconnectLocalADBIfAvailable(port: st.adbPort) }
                 st.pid = nil
                 st.binderPID = nil
                 st.displayPID = nil
@@ -164,105 +194,122 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
                 try saveStateLocked(st)
                 let snap = snapshotStatusLocked()
                 let summary = st.pausedForBuild
-                    ? "Paused local Android runtime for Gradle build (data preserved)."
-                    : "Stopped local Android runtime (display_stopped=\(killedDisplay), binderd_stopped=\(killedBinder), runtime_stopped=\(killedMain))."
+                    ? "Paused Android ARM64 VM for Gradle build (disk images preserved)."
+                    : "Stopped Android ARM64 VM (vm_stopped=\(killedVM || killedDisplay || killedBinder))."
                 return AndroidLocalRuntimeControlResponse(status: snap, output: summary, exitCode: 0)
             }
+
+        case .launchAPK:
+            let apkURL = try resolveAPKURL(
+                artifactID: request.artifactID,
+                apkPath: request.apkPath,
+                projectName: request.projectName
+            )
+            let (vmAlive, adbPort) = lock.withLock { () -> (Bool, Int) in
+                let st = loadStateLocked()
+                let alive = st.pid.map { isProcessAlive($0) } ?? false
+                return (alive, st.adbPort)
+            }
+            guard vmAlive else {
+                throw LurosError(.unavailable, "Android ARM64 VM is not running. Tap Start first.")
+            }
+
+            let adbURL = layout.data.androidSDK.appendingPathComponent("platform-tools/adb")
+            guard FileManager.default.isExecutableFile(atPath: adbURL.path) else {
+                throw LurosError(.unavailable, "Android Platform-Tools (adb) is not installed. Install Base tools in Settings ▸ Environment ▸ Android.")
+            }
+
+            let serial = "127.0.0.1:\(adbPort)"
+            _ = runADBCommand(adb: adbURL, arguments: ["connect", serial], timeoutSeconds: 8)
+
+            var booted = false
+            for attempt in 0 ..< 6 {
+                let check = runADBCommand(
+                    adb: adbURL,
+                    arguments: ["-s", serial, "shell", "getprop", "sys.boot_completed"],
+                    timeoutSeconds: 4
+                )
+                if check.status == 0,
+                   check.output.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+                {
+                    booted = true
+                    break
+                }
+                if attempt == 2 {
+                    _ = runADBCommand(adb: adbURL, arguments: ["connect", serial], timeoutSeconds: 5)
+                }
+                sleep(1)
+            }
+
+            let snap = status()
+            guard booted else {
+                let msg = "Android VM is still booting (watch the live VNC screen above). Tap ▶ again once the Android home screen appears."
+                return AndroidLocalRuntimeControlResponse(status: snap, output: msg, exitCode: 0)
+            }
+
+            let install = runADBCommand(
+                adb: adbURL,
+                arguments: ["-s", serial, "install", "-r", apkURL.path],
+                timeoutSeconds: 90
+            )
+            var lines: [String] = []
+            let installOut = install.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !installOut.isEmpty { lines.append("[adb install] \(installOut)") }
+            guard install.status == 0 else {
+                return AndroidLocalRuntimeControlResponse(
+                    status: status(),
+                    output: lines.isEmpty ? "adb install failed (exit \(install.status))" : lines.joined(separator: "\n"),
+                    exitCode: install.status
+                )
+            }
+
+            if let component = resolveLaunchComponent(apkURL: apkURL) {
+                let launch = runADBCommand(
+                    adb: adbURL,
+                    arguments: ["-s", serial, "shell", "am", "start", "-n", component],
+                    timeoutSeconds: 15
+                )
+                let launchOut = launch.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                lines.append("[am start \(component)] \(launchOut)")
+                return AndroidLocalRuntimeControlResponse(
+                    status: status(),
+                    output: lines.joined(separator: "\n"),
+                    exitCode: launch.status
+                )
+            }
+
+            return AndroidLocalRuntimeControlResponse(
+                status: status(),
+                output: lines.joined(separator: "\n"),
+                exitCode: 0
+            )
 
         case .exec:
             let command = request.command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !command.isEmpty else {
                 throw LurosError(.badRequest, "command is required for exec")
             }
-            let (engineExec, rootfs, binderSock, binderLive) = lock.withLock { () -> (URL?, URL?, URL, Bool) in
-                let p = resolvePaths()
+            let (vmAlive, adbPort) = lock.withLock { () -> (Bool, Int) in
                 let st = loadStateLocked()
-                let live = st.binderPID.map { isProcessAlive($0) } ?? false
-                return (p.engineExec, p.rootfs, p.binderSocket, live)
+                let alive = st.pid.map { isProcessAlive($0) } ?? false
+                return (alive, st.adbPort)
             }
-            guard let engineExec else {
-                throw LurosError(.unavailable, "Local Runtime Engine is not installed.")
+            guard vmAlive else {
+                throw LurosError(.unavailable, "Android ARM64 VM is not running.")
             }
-            guard let rootfs else {
-                throw LurosError(.unavailable, "Android rootfs is not installed.")
+            let adbURL = layout.data.androidSDK.appendingPathComponent("platform-tools/adb")
+            guard FileManager.default.isExecutableFile(atPath: adbURL.path) else {
+                throw LurosError(.unavailable, "adb is not installed.")
             }
-            var args = ["--sysroot", rootfs.path]
-            if binderLive, FileManager.default.fileExists(atPath: binderSock.path) {
-                args += ["--binder-sock", binderSock.path]
-            }
-            let guestShell = rootfs.appendingPathComponent("system/bin/sh").path
-            args += [guestShell, "-c", command]
-            let res = runCapturedCommand(executable: engineExec.path, arguments: args, timeoutSeconds: 30)
-            let snap = status()
-            return AndroidLocalRuntimeControlResponse(status: snap, output: res.output, exitCode: res.status)
-
-        case .launchAPK:
-            return try lock.withLock {
-                try layout.make(layout.data.androidRuntime)
-                let paths = resolvePaths()
-                guard let hostJar = paths.androidHostJar else {
-                    throw LurosError(.unavailable, "luros-android-host.jar is not installed under Android/runtime/engine/lib/.")
-                }
-                guard let javaBin = resolveJavaBinary() else {
-                    throw LurosError(.unavailable, "OpenJDK 17 is not installed. Install it in Settings ▸ Environment ▸ Android.")
-                }
-                let apkURL = try resolveAPKURL(
-                    artifactID: request.artifactID,
-                    apkPath: request.apkPath,
-                    projectName: request.projectName
-                )
-
-                var st = loadStateLocked()
-                _ = terminatePIDIfAlive(st.displayPID)
-                st.displayPID = nil
-
-                var args: [String] = [
-                    "-Xmx256m",
-                ]
-                if let coretextLib = paths.coretextDylib {
-                    args.append("-Dluros.coretext.lib=\(coretextLib.path)")
-                }
-                args += [
-                    "-cp", hostJar.path,
-                    "com.luros.runtime.LurosApkLauncher",
-                    "--apk", apkURL.path,
-                    "--display-shm", paths.displayShm.path,
-                    "--input-port", "15556",
-                ]
-                if let aapt2 = resolveLatestAapt2() {
-                    args += ["--aapt2", aapt2.path]
-                }
-                let classpathEntries = collectProjectClasspath(apkURL: apkURL, projectName: request.projectName)
-                if !classpathEntries.isEmpty {
-                    args += ["--classes", classpathEntries.joined(separator: ":")]
-                }
-
-                var extraEnv: [String: String] = [
-                    "JAVA_TOOL_OPTIONS": "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops",
-                    "ANDROID_HOME": layout.data.androidSDK.path,
-                    "ANDROID_SDK_ROOT": layout.data.androidSDK.path,
-                ]
-                if let wx = resolveWXJITDylib() {
-                    extraEnv["DYLD_INSERT_LIBRARIES"] = wx.path
-                }
-
-                let apkPID = try spawnDaemon(executable: javaBin.path, arguments: args, extraEnvironment: extraEnv)
-                usleep(150_000)
-                guard isProcessAlive(apkPID) else {
-                    throw LurosError(.internal, "APK launcher exited unexpectedly while loading \(apkURL.lastPathComponent); check runtime.log.")
-                }
-                st.displayPID = apkPID
-                st.pausedForBuild = false
-                try saveStateLocked(st)
-                let snap = snapshotStatusLocked()
-                let msg = "Launched \(apkURL.lastPathComponent) on 60 FPS surface (pid \(apkPID), classes=\(classpathEntries.count))"
-                return AndroidLocalRuntimeControlResponse(status: snap, output: msg, exitCode: 0)
-            }
+            let serial = "127.0.0.1:\(adbPort)"
+            _ = runADBCommand(adb: adbURL, arguments: ["connect", serial], timeoutSeconds: 5)
+            let res = runADBCommand(adb: adbURL, arguments: ["-s", serial, "shell", command], timeoutSeconds: 30)
+            return AndroidLocalRuntimeControlResponse(status: status(), output: res.output, exitCode: res.status)
         }
     }
 
     /// Invoked by `AndroidGradleBuild` before starting Gradle so 6 GB devices
-    /// reclaim runtime memory automatically while preserving `Android/runtime/`.
+    /// reclaim VM memory automatically while preserving `Android/runtime/`.
     public static func pauseForGradleBuildIfRunning(dataFolder: DataFolder) -> Bool {
         let stateURL = dataFolder.androidRuntime.appendingPathComponent("state.json")
         guard FileManager.default.fileExists(atPath: stateURL.path) else { return false }
@@ -296,73 +343,66 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
     // MARK: Internals
 
     private struct ResolvedPaths {
-        var engineExec: URL?
-        var binderdExec: URL?
-        var miniAdbd: URL?
-        var displayDemo: URL?
-        var androidHostJar: URL?
-        var coretextDylib: URL?
-        var rootfs: URL?
-        var highVaArtInstalled: Bool
-        var binderSocket: URL
-        var displayShm: URL
+        var qemuBin: URL?
+        var qemuLib: URL?
+        var uefiCode: URL?
+        var vda: URL?
+        var vdb: URL?
+        var efiVars: URL?
+        var kernariumBin: URL?
+        var kernariumKernel: URL?
+        var kernariumRootfs: URL?
+        var serialLog: URL
     }
 
     private func resolvePaths() -> ResolvedPaths {
         let fm = FileManager.default
-        let engineBin = layout.data.androidRuntime.appendingPathComponent("engine/bin", isDirectory: true)
-        let engineLib = layout.data.androidRuntime.appendingPathComponent("engine/lib", isDirectory: true)
-        let exec = engineBin.appendingPathComponent("luros-linux-exec")
-        let binderd = engineBin.appendingPathComponent("luros-binderd")
-        let adbd = engineBin.appendingPathComponent("mini-adbd")
-        let dispDemo = engineBin.appendingPathComponent("android15-surface-demo")
-        let hostJar = engineLib.appendingPathComponent("luros-android-host.jar")
-        let coretextLib = engineLib.appendingPathComponent("libluros_coretext.dylib")
+        let qemuRoot = layout.data.androidRuntime.appendingPathComponent("qemu", isDirectory: true)
+        let qemuBin = qemuRoot.appendingPathComponent("bin/qemu-system-aarch64")
+        let qemuLib = qemuRoot.appendingPathComponent("lib", isDirectory: true)
+        let uefiCode = qemuRoot.appendingPathComponent("share/qemu/edk2-aarch64-code.fd")
 
-        let rootfs35 = layout.data.androidRuntime.appendingPathComponent("rootfs-android35", isDirectory: true)
-        let rootfs28 = layout.data.androidRuntime.appendingPathComponent("rootfs-android28", isDirectory: true)
-        let rootfs: URL? = if fm.fileExists(atPath: rootfs35.appendingPathComponent("system/bin/linker64").path) {
-            rootfs35
-        } else if fm.fileExists(atPath: rootfs28.appendingPathComponent("system/bin/linker64").path) {
-            rootfs28
-        } else {
-            nil
-        }
+        let vmImageDir = layout.data.androidRuntime.appendingPathComponent("vm-image", isDirectory: true)
+        let vda = findFile(named: "vda.qcow2", under: vmImageDir)
+        let vdb = findFile(named: "vdb.qcow2", under: vmImageDir)
+        let efiVars = findFile(named: "efi_vars.fd", under: vmImageDir)
 
-        let highVaArt = fm.fileExists(atPath: layout.data.androidRuntime.appendingPathComponent("art-highva-35/lib64/libart.so").path)
-            || fm.fileExists(atPath: rootfs35.appendingPathComponent("apex/com.android.art/lib64/libart.so").path)
+        let kernRoot = layout.data.androidRuntime.appendingPathComponent("kernarium", isDirectory: true)
+        let kernBin = kernRoot.appendingPathComponent("bin/kernarium-android")
+        let kernKernelDir = kernRoot.appendingPathComponent("share/kernel", isDirectory: true)
+        let kernKernel = fm.fileExists(atPath: kernKernelDir.path) ? kernKernelDir : nil
+        let kernRootfsDir = layout.data.androidRuntime.appendingPathComponent("kernarium-rootfs", isDirectory: true)
+        let kernRootfs = hasNonEmptyContents(at: kernRootfsDir) ? kernRootfsDir : nil
 
         return ResolvedPaths(
-            engineExec: fm.isExecutableFile(atPath: exec.path) ? exec : nil,
-            binderdExec: fm.isExecutableFile(atPath: binderd.path) ? binderd : nil,
-            miniAdbd: fm.fileExists(atPath: adbd.path) ? adbd : nil,
-            displayDemo: fm.isExecutableFile(atPath: dispDemo.path) ? dispDemo : nil,
-            androidHostJar: fm.fileExists(atPath: hostJar.path) ? hostJar : nil,
-            coretextDylib: fm.fileExists(atPath: coretextLib.path) ? coretextLib : nil,
-            rootfs: rootfs,
-            highVaArtInstalled: highVaArt,
-            binderSocket: layout.data.androidRuntime.appendingPathComponent("binder.sock"),
-            displayShm: layout.data.androidRuntime.appendingPathComponent("display.shm")
+            qemuBin: fm.isExecutableFile(atPath: qemuBin.path) ? qemuBin : nil,
+            qemuLib: fm.fileExists(atPath: qemuLib.path) ? qemuLib : nil,
+            uefiCode: fm.fileExists(atPath: uefiCode.path) ? uefiCode : nil,
+            vda: vda,
+            vdb: vdb,
+            efiVars: efiVars,
+            kernariumBin: fm.isExecutableFile(atPath: kernBin.path) ? kernBin : nil,
+            kernariumKernel: kernKernel,
+            kernariumRootfs: kernRootfs,
+            serialLog: layout.data.androidRuntime.appendingPathComponent("serial.log")
         )
     }
 
     private func snapshotStatusLocked() -> AndroidLocalRuntimeStatus {
         let p = resolvePaths()
         var st = loadStateLocked()
-        let engineOK = p.engineExec != nil && p.binderdExec != nil
-        let rootfsOK = p.rootfs != nil
+
+        let qemuEngineOK = p.qemuBin != nil && p.uefiCode != nil
+        let qemuImageOK = p.vda != nil && p.vdb != nil && p.efiVars != nil
+        let kernReady = p.kernariumBin != nil && p.kernariumRootfs != nil
+        let engineOK = kernReady ? true : qemuEngineOK
+        let rootfsOK = kernReady ? true : qemuImageOK
 
         if let pid = st.pid, !isProcessAlive(pid) {
             st.pid = nil
         }
-        if let bpid = st.binderPID, !isProcessAlive(bpid) {
-            st.binderPID = nil
-        }
-        if let dpid = st.displayPID, !isProcessAlive(dpid) {
-            st.displayPID = nil
-        }
 
-        let isLive = (st.pid != nil || st.binderPID != nil || st.displayPID != nil)
+        let isLive = (st.pid != nil)
         let state: AndroidLocalRuntimeState = if !(engineOK && rootfsOK) {
             .notInstalled
         } else if isLive {
@@ -373,30 +413,21 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
             .stopped
         }
 
-        var totalRSS: Int64 = 0
-        if let pid = st.pid, let r = residentMemoryBytes(pid: pid) {
-            totalRSS += r
-        }
-        if let bpid = st.binderPID, let r = residentMemoryBytes(pid: bpid) {
-            totalRSS += r
-        }
-        if let dpid = st.displayPID, let r = residentMemoryBytes(pid: dpid) {
-            totalRSS += r
-        }
+        let totalRSS = st.pid.flatMap { residentMemoryBytes(pid: $0) } ?? 0
+        let serial: String? = isLive ? "127.0.0.1:\(st.adbPort)" : nil
+        let activeBackend = (st.backendKind == "kernarium" || kernReady) ? "Kernarium UML Linux 6.18" : "QEMU ARM64 VM"
+        let detail = "\(activeBackend) · VNC :5900 · ADB :\(st.adbPort)"
 
-        let serial: String? = (st.pid != nil && p.miniAdbd != nil) ? "127.0.0.1:\(st.adbPort)" : nil
-        let rootName = p.rootfs?.lastPathComponent ?? "none"
-        let detail = "\(rootName) · highVA=\(p.highVaArtInstalled ? "yes" : "no")"
         return AndroidLocalRuntimeStatus(
             state: state,
             engineInstalled: engineOK,
             rootfsInstalled: rootfsOK,
-            highVaArtInstalled: p.highVaArtInstalled,
+            highVaArtInstalled: rootfsOK,
             adbSerial: serial,
             adbPort: st.adbPort,
-            binderSocketPath: p.binderSocket.path,
+            binderSocketPath: nil,
             pid: st.pid,
-            binderPID: st.binderPID,
+            binderPID: nil,
             pausedForBuild: st.pausedForBuild,
             autoPauseDuringBuild: st.autoPauseDuringBuild,
             memoryRSSBytes: totalRSS > 0 ? totalRSS : nil,
@@ -437,7 +468,7 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
     private func terminatePIDIfAlive(_ pid: Int32?) -> Bool {
         guard let pid, isProcessAlive(pid) else { return false }
         _ = Darwin.kill(pid, SIGTERM)
-        for _ in 0 ..< 10 {
+        for _ in 0 ..< 16 {
             if !isProcessAlive(pid) { return true }
             usleep(50_000)
         }
@@ -455,6 +486,26 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         guard readBytes == 96 else { return nil }
         let rss = buffer.withUnsafeBytes { $0.load(fromByteOffset: 8, as: UInt64.self) }
         return Int64(rss)
+    }
+
+    private func findFile(named fileName: String, under directory: URL) -> URL? {
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        for case let item as URL in enumerator where item.lastPathComponent == fileName {
+            return item
+        }
+        return nil
+    }
+
+    private func hasNonEmptyContents(at directory: URL) -> Bool {
+        let entries = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { !$0.hasPrefix(".") }
+        return !entries.isEmpty
     }
 
     private func resolveAPKURL(artifactID: String?, apkPath: String?, projectName: String?) throws -> URL {
@@ -502,25 +553,30 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         throw LurosError(.badRequest, "provide artifactID, apkPath, or projectName with a built APK")
     }
 
-    private func resolveJavaBinary() -> URL? {
-        let fm = FileManager.default
-        let root = layout.data.androidJDK
-        guard let enumerator = fm.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return nil
-        }
-        for case let item as URL in enumerator {
-            if item.lastPathComponent == "java",
-               item.deletingLastPathComponent().lastPathComponent == "bin",
-               fm.isExecutableFile(atPath: item.path)
-            {
-                return item
+    private func resolveLaunchComponent(apkURL: URL) -> String? {
+        guard let aapt2 = resolveLatestAapt2() else { return nil }
+        let res = runCapturedCommand(executable: aapt2.path, arguments: ["dump", "badging", apkURL.path], timeoutSeconds: 10)
+        guard res.status == 0 else { return nil }
+        var pkg: String?
+        var activity: String?
+        for raw in res.output.split(separator: "\n") {
+            let line = String(raw)
+            if line.hasPrefix("package:") {
+                pkg = extractQuotedAttribute(in: line, key: "name='")
+            } else if line.hasPrefix("launchable-activity:") {
+                activity = extractQuotedAttribute(in: line, key: "name='")
             }
         }
-        return nil
+        guard let pkg, let activity, !pkg.isEmpty, !activity.isEmpty else { return nil }
+        let fqAct = activity.hasPrefix(".") ? "\(pkg)\(activity)" : activity
+        return "\(pkg)/\(fqAct)"
+    }
+
+    private func extractQuotedAttribute(in line: String, key: String) -> String? {
+        guard let startRange = line.range(of: key) else { return nil }
+        let rest = line[startRange.upperBound...]
+        guard let endIdx = rest.firstIndex(of: "'") else { return nil }
+        return String(rest[..<endIdx])
     }
 
     private func resolveLatestAapt2() -> URL? {
@@ -548,53 +604,10 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         return candidates.first { fm.fileExists(atPath: $0.path) }
     }
 
-    private func collectProjectClasspath(apkURL: URL, projectName: String?) -> [String] {
-        let fm = FileManager.default
-        var entries: [String] = []
-        let apkPath = apkURL.path
-        let variant = apkPath.contains("/apk/release/") ? "release" : "debug"
-        let capVariant = variant == "release" ? "Release" : "Debug"
-
-        var moduleBuildDir: URL?
-        if let r = apkPath.range(of: "/build/outputs/apk/") {
-            let prefixPath = String(apkPath[..<r.lowerBound])
-            moduleBuildDir = URL(fileURLWithPath: prefixPath, isDirectory: true).appendingPathComponent("build", isDirectory: true)
-        } else if let projectName, !projectName.isEmpty {
-            moduleBuildDir = layout.data.projects
-                .appendingPathComponent(projectName, isDirectory: true)
-                .appendingPathComponent("app/build", isDirectory: true)
-        }
-
-        if let buildDir = moduleBuildDir {
-            let kotlinClasses = buildDir.appendingPathComponent("tmp/kotlin-classes/\(variant)", isDirectory: true)
-            if fm.fileExists(atPath: kotlinClasses.path) { entries.append(kotlinClasses.path) }
-
-            let javaClasses = buildDir.appendingPathComponent("intermediates/javac/\(variant)/classes", isDirectory: true)
-            if fm.fileExists(atPath: javaClasses.path) { entries.append(javaClasses.path) }
-
-            let rJar = buildDir.appendingPathComponent(
-                "intermediates/compile_and_runtime_not_namespaced_r_class_jar/\(variant)/process\(capVariant)Resources/R.jar"
-            )
-            if fm.fileExists(atPath: rJar.path) { entries.append(rJar.path) }
-        }
-
-        let kstdlibRoot = layout.data.androidGradleHome.appendingPathComponent(
-            "caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib",
-            isDirectory: true
-        )
-        if let enumK = fm.enumerator(at: kstdlibRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            var jars: [String] = []
-            for case let u as URL in enumK {
-                let name = u.lastPathComponent
-                if name.hasPrefix("kotlin-stdlib-"), name.hasSuffix(".jar"), !name.contains("-sources"), !name.contains("-javadoc") {
-                    jars.append(u.path)
-                }
-            }
-            if let newest = jars.sorted(by: >).first {
-                entries.append(newest)
-            }
-        }
-        return entries
+    private func tailRuntimeLog(maxLines: Int) -> String {
+        let logURL = layout.data.androidRuntime.appendingPathComponent("runtime.log")
+        guard let raw = try? String(contentsOf: logURL, encoding: .utf8) else { return "" }
+        return raw.split(separator: "\n", omittingEmptySubsequences: false).suffix(maxLines).joined(separator: "\n")
     }
 
     private func spawnDaemon(
@@ -607,7 +620,7 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         let logURL = layout.data.androidRuntime.appendingPathComponent("runtime.log")
-        posix_spawn_file_actions_addopen(&actions, 1, logURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        posix_spawn_file_actions_addopen(&actions, 1, logURL.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         posix_spawn_file_actions_adddup2(&actions, 1, 2)
 
         let prefix = layout.installRoot == "/" ? "" : layout.installRoot
@@ -635,21 +648,30 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         return pid
     }
 
-    private func connectLocalADBIfAvailable(port: Int) {
-        let adb = AndroidADBService(layout: layout)
-        _ = try? adb.connect(AndroidConnectRequest(address: "127.0.0.1:\(port)"))
-    }
-
     private func disconnectLocalADBIfAvailable(port: Int) {
         let adbURL = layout.data.androidSDK.appendingPathComponent("platform-tools/adb")
         guard FileManager.default.isExecutableFile(atPath: adbURL.path) else { return }
-        _ = runCapturedCommand(executable: adbURL.path, arguments: ["disconnect", "127.0.0.1:\(port)"], timeoutSeconds: 5)
+        _ = runADBCommand(adb: adbURL, arguments: ["disconnect", "127.0.0.1:\(port)"], timeoutSeconds: 5)
+    }
+
+    private func runADBCommand(adb: URL, arguments: [String], timeoutSeconds: Int) -> (status: Int32, output: String) {
+        var extraEnv: [String: String] = [:]
+        if let wx = resolveWXJITDylib() {
+            extraEnv["DYLD_INSERT_LIBRARIES"] = wx.path
+        }
+        return runCapturedCommand(
+            executable: adb.path,
+            arguments: arguments,
+            timeoutSeconds: timeoutSeconds,
+            extraEnvironment: extraEnv
+        )
     }
 
     private func runCapturedCommand(
         executable: String,
         arguments: [String],
-        timeoutSeconds: Int
+        timeoutSeconds: Int,
+        extraEnvironment: [String: String] = [:]
     ) -> (status: Int32, output: String) {
         var fds: [Int32] = [0, 0]
         guard Darwin.pipe(&fds) == 0 else { return (-1, "pipe failed") }
@@ -664,11 +686,14 @@ public final class AndroidLocalRuntimeService: @unchecked Sendable {
         posix_spawn_file_actions_adddup2(&actions, writeEnd, 2)
 
         let prefix = layout.installRoot == "/" ? "" : layout.installRoot
-        let env: [String: String] = [
+        var env: [String: String] = [
             "HOME": layout.home,
             "ANDROID_USER_HOME": layout.data.android.appendingPathComponent(".android").path,
             "PATH": "\(prefix)/usr/bin:\(prefix)/bin:/usr/bin:/bin",
         ]
+        for (k, v) in extraEnvironment {
+            env[k] = v
+        }
         let argv = [executable] + arguments
         let envStrings = env.map { "\($0.key)=\($0.value)" }
         let cArgv = argv.map { strdup($0) } + [nil]

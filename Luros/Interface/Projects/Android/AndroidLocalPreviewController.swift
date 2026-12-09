@@ -16,7 +16,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
     private var logLines: [String] = []
     private var logExpanded = false
     private var didStartInitialFlow = false
-    private var importComponentID = "android-runtime-rootfs-35"
+    private var importComponentID = "android-vm-qemu-ios"
 
     private let headerContainer = UIView()
     private let grabberView = UIView()
@@ -37,6 +37,8 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
     private let capsuleDot = UIView()
     private let capsuleTitleLabel = UILabel()
     private let capsulePreviewLabel = UILabel()
+    private let capsuleBackButton = UIButton(type: .system)
+    private let capsuleHomeButton = UIButton(type: .system)
     private let capsulePowerButton = UIButton(type: .system)
     private let capsuleToggleButton = UIButton(type: .system)
     private let expandedPanel = UIView()
@@ -114,7 +116,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
         headerContainer.addSubview(grabberView)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = projectName ?? String(localized: "Android 15 Simulator")
+        titleLabel.text = projectName ?? String(localized: "Android ARM64 VM")
         titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
         titleLabel.textColor = .white
 
@@ -180,7 +182,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
         statusBadge.translatesAutoresizingMaskIntoConstraints = false
         statusBadge.font = .systemFont(ofSize: 13, weight: .semibold)
         statusBadge.textColor = .white
-        statusBadge.text = String(localized: "Android 15 · Native ARM64")
+        statusBadge.text = String(localized: "Android ARM64 VM (QEMU)")
         bezelView.addSubview(statusBadge)
 
         detailLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -190,7 +192,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
         bezelView.addSubview(detailLabel)
 
         var resumeCfg = UIButton.Configuration.filled()
-        resumeCfg.title = String(localized: "Resume Android 15 Runtime")
+        resumeCfg.title = String(localized: "Resume Android VM")
         resumeCfg.image = UIImage(systemName: "play.fill")
         resumeCfg.imagePadding = 6
         resumeCfg.baseBackgroundColor = .systemGreen
@@ -218,7 +220,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
 
         let importBtn = UIButton(type: .system)
         var importCfg = UIButton.Configuration.tinted()
-        importCfg.title = String(localized: "Import Local .tar.zst…")
+        importCfg.title = String(localized: "Import VM Engine or Image…")
         importCfg.image = UIImage(systemName: "doc.badge.plus")
         importCfg.imagePadding = 6
         importCfg.cornerStyle = .capsule
@@ -243,7 +245,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
         viewportLogView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         viewportLogView.textColor = UIColor(white: 0.9, alpha: 1)
         viewportLogView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        viewportLogView.text = String(localized: "SurfaceFlinger/Metal viewport ready once High-VA ART GUI bridge lands.\nRuntime console output and build/launch logs appear below.")
+        viewportLogView.text = String(localized: "Live VNC (127.0.0.1:5900) + ADB (127.0.0.1:15555) console.\nTap Start or Run to boot the Android ARM64 virtual machine.")
         bezelView.addSubview(viewportLogView)
 
         surfaceView.translatesAutoresizingMaskIntoConstraints = false
@@ -251,6 +253,9 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
         surfaceView.layer.cornerCurve = .continuous
         surfaceView.clipsToBounds = true
         surfaceView.isHidden = true
+        surfaceView.onConnectionStateChanged = { [weak self] msg in
+            self?.appendLog("[vnc] \(msg)")
+        }
         surfaceView.onFrameRendered = { [weak self] w, h, fps in
             guard let self else { return }
             if !self.hasRenderedSurfaceFrame {
@@ -328,6 +333,24 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
         capsulePreviewLabel.lineBreakMode = .byTruncatingTail
         topBar.addSubview(capsulePreviewLabel)
 
+        capsuleBackButton.translatesAutoresizingMaskIntoConstraints = false
+        capsuleBackButton.tintColor = .white
+        capsuleBackButton.setImage(UIImage(systemName: "chevron.left"), for: .normal)
+        capsuleBackButton.accessibilityLabel = String(localized: "Android Back")
+        capsuleBackButton.addAction(UIAction { [weak self] _ in
+            self?.surfaceView.sendKey(keysym: 0xFF1B)
+        }, for: .touchUpInside)
+        topBar.addSubview(capsuleBackButton)
+
+        capsuleHomeButton.translatesAutoresizingMaskIntoConstraints = false
+        capsuleHomeButton.tintColor = .white
+        capsuleHomeButton.setImage(UIImage(systemName: "house"), for: .normal)
+        capsuleHomeButton.accessibilityLabel = String(localized: "Android Home")
+        capsuleHomeButton.addAction(UIAction { [weak self] _ in
+            self?.surfaceView.sendKey(keysym: 0xFF50)
+        }, for: .touchUpInside)
+        topBar.addSubview(capsuleHomeButton)
+
         capsulePowerButton.translatesAutoresizingMaskIntoConstraints = false
         capsulePowerButton.tintColor = .white
         capsulePowerButton.setImage(UIImage(systemName: "play.fill"), for: .normal)
@@ -389,7 +412,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
         commandField.textColor = .white
         commandField.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         commandField.attributedPlaceholder = NSAttributedString(
-            string: "/system/bin/toybox uname -a",
+            string: "getprop sys.boot_completed",
             attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.4)]
         )
         commandField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
@@ -433,11 +456,21 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
 
             capsulePreviewLabel.leadingAnchor.constraint(equalTo: capsuleTitleLabel.trailingAnchor, constant: 10),
             capsulePreviewLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            capsulePreviewLabel.trailingAnchor.constraint(lessThanOrEqualTo: capsulePowerButton.leadingAnchor, constant: -10),
+            capsulePreviewLabel.trailingAnchor.constraint(lessThanOrEqualTo: capsuleBackButton.leadingAnchor, constant: -8),
 
-            capsulePowerButton.trailingAnchor.constraint(equalTo: capsuleToggleButton.leadingAnchor, constant: -8),
+            capsuleBackButton.trailingAnchor.constraint(equalTo: capsuleHomeButton.leadingAnchor, constant: -4),
+            capsuleBackButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            capsuleBackButton.widthAnchor.constraint(equalToConstant: 32),
+            capsuleBackButton.heightAnchor.constraint(equalToConstant: 36),
+
+            capsuleHomeButton.trailingAnchor.constraint(equalTo: capsulePowerButton.leadingAnchor, constant: -4),
+            capsuleHomeButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            capsuleHomeButton.widthAnchor.constraint(equalToConstant: 32),
+            capsuleHomeButton.heightAnchor.constraint(equalToConstant: 36),
+
+            capsulePowerButton.trailingAnchor.constraint(equalTo: capsuleToggleButton.leadingAnchor, constant: -6),
             capsulePowerButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            capsulePowerButton.widthAnchor.constraint(equalToConstant: 36),
+            capsulePowerButton.widthAnchor.constraint(equalToConstant: 34),
             capsulePowerButton.heightAnchor.constraint(equalToConstant: 36),
 
             capsuleToggleButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
@@ -558,8 +591,8 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
 
         switch status.state {
         case .notInstalled:
-            statusBadge.text = String(localized: "Local Runtime Not Installed")
-            subtitleLabel.text = String(localized: "Optional Android 15 toolset")
+            statusBadge.text = String(localized: "Android VM Not Installed")
+            subtitleLabel.text = String(localized: "Download QEMU Engine + LineageOS Image")
             capsuleDot.backgroundColor = .systemGray
             capsulePowerButton.setImage(UIImage(systemName: "play.fill"), for: .normal)
             capsulePowerButton.accessibilityLabel = String(localized: "Start Runtime")
@@ -570,7 +603,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
             hasRenderedSurfaceFrame = false
             viewportLogView.isHidden = true
         case .running:
-            statusBadge.text = String(localized: "Android 15 · Running (Native A16)")
+            statusBadge.text = String(localized: "Android ARM64 VM · Running")
             subtitleLabel.text = "\(status.adbSerial ?? "127.0.0.1:\(status.adbPort)") · RSS \(rssText)"
             capsuleDot.backgroundColor = .systemGreen
             capsulePowerButton.setImage(UIImage(systemName: "stop.fill"), for: .normal)
@@ -594,8 +627,8 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
             viewportLogView.isHidden = false
         case .stopped, .starting:
             statusBadge.text = status.state == .starting
-                ? String(localized: "Starting Android 15…")
-                : String(localized: "Android 15 · Stopped")
+                ? String(localized: "Starting Android VM…")
+                : String(localized: "Android VM · Stopped")
             subtitleLabel.text = status.statusDetail ?? "127.0.0.1:\(status.adbPort)"
             capsuleDot.backgroundColor = .systemYellow
             capsulePowerButton.setImage(UIImage(systemName: "play.fill"), for: .normal)
@@ -610,8 +643,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
 
         let engineFlag = status.engineInstalled ? "OK" : "Missing"
         let rootFlag = status.rootfsInstalled ? "OK" : "Missing"
-        let artFlag = status.highVaArtInstalled ? "High-VA OK" : "Optional"
-        detailLabel.text = "Engine: \(engineFlag) · Rootfs: \(rootFlag) · ART: \(artFlag)"
+        detailLabel.text = "VM Engine: \(engineFlag) · System Image: \(rootFlag) · VNC :5900"
     }
 
     private func toggleRuntimePower() {
@@ -685,7 +717,7 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
                 self.apply(started.status)
                 if !started.output.isEmpty { self.appendLog(started.output) }
 
-                self.appendLog("[apk] Launching APK onto 60 FPS Android 15 display…")
+                self.appendLog("[adb] Checking guest Android boot state & installing APK…")
                 let launched = try await LurosService.app.androidLocalRuntimeControl(
                     action: .launchAPK,
                     artifactID: artifactID,
@@ -701,21 +733,24 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
     }
 
     private func fetchLogcatLines() {
-        let logFileURL = DataFolder.app.androidRuntime.appendingPathComponent("runtime.log")
-        if let raw = try? String(contentsOf: logFileURL, encoding: .utf8), !raw.isEmpty {
-            let tail = raw.split(separator: "\n", omittingEmptySubsequences: false).suffix(120).joined(separator: "\n")
-            if !tail.isEmpty {
-                logLines = tail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                renderLogs()
-            }
-        }
         Task { [weak self] in
             guard let self else { return }
-            if let serial = self.runtimeStatus?.adbSerial {
-                if let res = try? await LurosService.app.androidLogcat(serial: serial, lines: 80),
-                   !res.text.isEmpty
-                {
-                    self.appendLog(res.text)
+            if let serial = self.runtimeStatus?.adbSerial,
+               let res = try? await LurosService.app.androidLogcat(serial: serial, lines: 120),
+               !res.text.isEmpty
+            {
+                self.appendLog(res.text)
+                return
+            }
+            for filename in ["serial.log", "runtime.log"] {
+                let url = DataFolder.app.androidRuntime.appendingPathComponent(filename)
+                if let raw = try? String(contentsOf: url, encoding: .utf8), !raw.isEmpty {
+                    let tail = raw.split(separator: "\n", omittingEmptySubsequences: false).suffix(100).joined(separator: "\n")
+                    if !tail.isEmpty {
+                        self.logLines = tail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                        self.renderLogs()
+                        return
+                    }
                 }
             }
         }
@@ -770,9 +805,10 @@ final class AndroidLocalPreviewController: UIViewController, UIDocumentPickerDel
             preferredStyle: .actionSheet
         )
         let choices: [(String, String)] = [
-            ("Local Runtime Engine (iOS arm64)", "android-runtime-engine-ios"),
-            ("Android 15 Userspace Rootfs (arm64)", "android-runtime-rootfs-35"),
-            ("High-VA ART VM (Android 15)", "android-runtime-art-35-highva"),
+            ("QEMU ARM64 VM Engine (iOS)", "android-vm-qemu-ios"),
+            ("LineageOS Android ARM64 VM Image (.zip)", "android-vm-lineage-arm64"),
+            ("Kernarium Linux 6.18 UML Engine (iOS 17+ Beta)", "android-vm-kernarium-ios17"),
+            ("Kernarium LineageOS 24 Rootfs", "android-vm-kernarium-lineage24"),
         ]
         for (label, id) in choices {
             sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in

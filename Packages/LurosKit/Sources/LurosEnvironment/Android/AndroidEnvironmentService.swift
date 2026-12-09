@@ -68,11 +68,20 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         let baseRequired: Set<AndroidComponentKind> = [.jdk, .platform, .buildTools, .platformTools, .gradle]
         let baseReady = baseRequired.isSubset(of: installedKinds)
         let ndkReady = installedKinds.contains(.cmake) && installedKinds.contains(.ndk)
-        let engineExec = layout.data.androidRuntime.appendingPathComponent("engine/bin/luros-linux-exec").path
-        let rootfs35 = layout.data.androidRuntime.appendingPathComponent("rootfs-android35/system/bin/linker64").path
-        let rootfs28 = layout.data.androidRuntime.appendingPathComponent("rootfs-android28/system/bin/linker64").path
-        let localRuntimeReady = FileManager.default.isExecutableFile(atPath: engineExec)
-            && (FileManager.default.fileExists(atPath: rootfs35) || FileManager.default.fileExists(atPath: rootfs28))
+        let fm = FileManager.default
+        let qemuExec = layout.data.androidRuntime.appendingPathComponent("qemu/bin/qemu-system-aarch64").path
+        let uefiCode = layout.data.androidRuntime.appendingPathComponent("qemu/share/qemu/edk2-aarch64-code.fd").path
+        let vmImgDir = layout.data.androidRuntime.appendingPathComponent("vm-image", isDirectory: true)
+        let qemuReady = fm.isExecutableFile(atPath: qemuExec)
+            && fm.fileExists(atPath: uefiCode)
+            && findFile(named: "vda.qcow2", under: vmImgDir) != nil
+            && findFile(named: "vdb.qcow2", under: vmImgDir) != nil
+            && findFile(named: "efi_vars.fd", under: vmImgDir) != nil
+
+        let kernBin = layout.data.androidRuntime.appendingPathComponent("kernarium/bin/kernarium-android").path
+        let kernRoot = layout.data.androidRuntime.appendingPathComponent("kernarium-rootfs", isDirectory: true)
+        let kernReady = fm.isExecutableFile(atPath: kernBin) && hasNonEmptyContents(at: kernRoot)
+        let localRuntimeReady = qemuReady || kernReady
         let defaults = resolvedDefaultVersions(present: present, saved: reg.defaultVersions)
         return AndroidStatusResponse(
             baseReady: baseReady,
@@ -175,9 +184,19 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             let work = staging.appendingPathComponent(release.id, isDirectory: true)
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
 
+            let customOverrideURL: URL? = if releases.count == 1,
+                                             release.kind == "localRuntime",
+                                             let raw = request.customURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                             !raw.isEmpty
+            {
+                URL(string: raw)
+            } else {
+                nil
+            }
+
             switch release.archiveKind {
             case .zip:
-                guard let url = release.resolvedURLs(mirrorBaseURL: mirror).first else {
+                guard let url = customOverrideURL ?? release.resolvedURLs(mirrorBaseURL: mirror).first else {
                     throw LurosError(.badRequest, "invalid URL for \(release.id)")
                 }
                 reporter.stage("downloading")
@@ -214,15 +233,7 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
                 reporter.stage("downloading")
                 try await installSelectiveNDK(from: url, into: dest, label: label, reporter: reporter)
             case .tarArchive:
-                let overrideURL: URL? = if releases.count == 1,
-                                           let raw = request.customURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                           !raw.isEmpty
-                {
-                    URL(string: raw)
-                } else {
-                    nil
-                }
-                guard let url = overrideURL ?? release.resolvedURLs(mirrorBaseURL: mirror).first else {
+                guard let url = customOverrideURL ?? release.resolvedURLs(mirrorBaseURL: mirror).first else {
                     throw LurosError(.badRequest, "invalid URL for \(release.id)")
                 }
                 reporter.stage("downloading")
@@ -232,9 +243,7 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
                 reporter.stage("extracting")
                 reporter.progress("extracting", completed: Int64(index), total: Int64(releases.count), detail: label)
                 try extractArchiveUnwrappingTopFolder(archive, to: dest)
-                if release.id == "android-runtime-art-35-highva" {
-                    try? overlayHighVAARTIfRootfsPresent(from: dest)
-                }
+                ensureExecutablePermissions(in: dest)
             }
 
             if release.kind == "gradle" {
@@ -311,9 +320,7 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         let stagingWork = staging.appendingPathComponent("import-\(release.id)", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingWork, withIntermediateDirectories: true)
         try extractArchiveUnwrappingTopFolder(URL(fileURLWithPath: resolvedArchive), to: dest)
-        if release.id == "android-runtime-art-35-highva" {
-            try? overlayHighVAARTIfRootfsPresent(from: dest)
-        }
+        ensureExecutablePermissions(in: dest)
 
         reporter.stage("validating")
         let passed = runComponentSelfTest(release: release, destination: dest)
@@ -747,16 +754,38 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         try extractZip(archive, to: destination)
     }
 
-    private func overlayHighVAARTIfRootfsPresent(from source: URL) throws {
-        let artRoot = layout.data.androidRuntime.appendingPathComponent("rootfs-android35/apex/com.android.art", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: artRoot.path) else { return }
-        for sub in ["bin", "lib64"] {
-            let src = source.appendingPathComponent(sub, isDirectory: true)
-            let dst = artRoot.appendingPathComponent(sub, isDirectory: true)
-            if FileManager.default.fileExists(atPath: src.path) {
-                try mergeDirectory(from: src, into: dst)
+    private func ensureExecutablePermissions(in destination: URL) {
+        let fm = FileManager.default
+        for subdir in ["bin", "lib"] {
+            let dir = destination.appendingPathComponent(subdir, isDirectory: true)
+            guard let items = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+            for name in items {
+                let target = dir.appendingPathComponent(name)
+                if subdir == "bin" || name.hasSuffix(".dylib") || name.contains(".dylib.") {
+                    _ = Darwin.chmod(target.path, 0o755)
+                }
             }
         }
+    }
+
+    private func findFile(named fileName: String, under directory: URL) -> URL? {
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        for case let item as URL in enumerator where item.lastPathComponent == fileName {
+            return item
+        }
+        return nil
+    }
+
+    private func hasNonEmptyContents(at directory: URL) -> Bool {
+        let entries = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { !$0.hasPrefix(".") }
+        return !entries.isEmpty
     }
 
     private func extractDeb(_ deb: URL, into destination: URL, work: URL) throws {
@@ -883,16 +912,20 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             return FileManager.default.fileExists(atPath: bin.path) || FileManager.default.fileExists(atPath: alt.path)
         case "localRuntime":
             switch release.id {
-            case "android-runtime-engine-ios":
-                let exec = destination.appendingPathComponent("bin/luros-linux-exec")
-                let binderd = destination.appendingPathComponent("bin/luros-binderd")
-                return FileManager.default.isExecutableFile(atPath: exec.path)
-                    && FileManager.default.isExecutableFile(atPath: binderd.path)
-            case "android-runtime-rootfs-35":
-                return FileManager.default.fileExists(atPath: destination.appendingPathComponent("system/bin/linker64").path)
-                    && FileManager.default.fileExists(atPath: destination.appendingPathComponent("system/lib64/libc.so").path)
-            case "android-runtime-art-35-highva":
-                return FileManager.default.fileExists(atPath: destination.appendingPathComponent("lib64/libart.so").path)
+            case "android-vm-qemu-ios":
+                let qemuBin = destination.appendingPathComponent("bin/qemu-system-aarch64")
+                let uefiCode = destination.appendingPathComponent("share/qemu/edk2-aarch64-code.fd")
+                return FileManager.default.isExecutableFile(atPath: qemuBin.path)
+                    && FileManager.default.fileExists(atPath: uefiCode.path)
+            case "android-vm-lineage-arm64":
+                return findFile(named: "vda.qcow2", under: destination) != nil
+                    && findFile(named: "vdb.qcow2", under: destination) != nil
+                    && findFile(named: "efi_vars.fd", under: destination) != nil
+            case "android-vm-kernarium-ios17":
+                let kernBin = destination.appendingPathComponent("bin/kernarium-android")
+                return FileManager.default.isExecutableFile(atPath: kernBin.path)
+            case "android-vm-kernarium-lineage24":
+                return hasNonEmptyContents(at: destination)
             default:
                 return FileManager.default.fileExists(atPath: destination.path)
             }

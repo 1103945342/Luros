@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Cross-compiles standalone `qemu-system-aarch64` (TCG JIT, VNC, SLIRP,
+# virtio-gpu-pci, UEFI edk2-aarch64-code.fd) for jailbroken iOS arm64 (16.0+)
+# on a macOS host using UTM's pinned open-source dependency versions.
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+OUT_TAR="${1:-$PWD/build/qemu-ios-dist/luros-qemu-aarch64-ios-arm64.tar.zst}"
+OUT_DIR="$(dirname "$OUT_TAR")"
+
+WORK_ROOT="${RUNNER_TEMP:-$PWD/build}/qemu-ios-work"
+SRC_CACHE="$WORK_ROOT/src"
+BUILD_ROOT="$WORK_ROOT/build"
+PREFIX="$WORK_ROOT/sysroot"
+STAGE="$WORK_ROOT/stage"
+
+rm -rf "${BUILD_ROOT:?}" "${PREFIX:?}" "${STAGE:?}"
+mkdir -p "$SRC_CACHE" "$BUILD_ROOT" "$PREFIX/lib/pkgconfig" "$PREFIX/include" "$STAGE/bin" "$STAGE/lib" "$STAGE/share/qemu" "$OUT_DIR"
+
+IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+IOS_CLANG="$(xcrun --sdk iphoneos --find clang)"
+IOS_CXX="$(xcrun --sdk iphoneos --find clang++)"
+IOS_AR="$(xcrun --sdk iphoneos --find ar)"
+IOS_NM="$(xcrun --sdk iphoneos --find nm)"
+IOS_RANLIB="$(xcrun --sdk iphoneos --find ranlib)"
+IOS_STRIP="$(xcrun --sdk iphoneos --find strip)"
+NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+TARGET_TRIPLE="-target arm64-apple-ios16.0"
+ARCH_FLAGS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=16.0 $TARGET_TRIPLE -O2"
+CROSS_CFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC"
+CROSS_CXXFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC"
+CROSS_LDFLAGS="$ARCH_FLAGS -L$PREFIX/lib"
+
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+export ac_cv_func_pipe2=no
+export ac_cv_func_dup3=no
+
+# Copy macOS IOKit/libkern headers into sysroot include (UTM approach) so QEMU's
+# block/darwin probing builds cleanly targeting iPhoneOS.
+if [ -d "$MACOS_SDK/System/Library/Frameworks/IOKit.framework/Headers" ]; then
+    cp -R "$MACOS_SDK/System/Library/Frameworks/IOKit.framework/Headers" "$PREFIX/include/IOKit"
+    rm -f "$PREFIX/include/IOKit/storage/IOMedia.h"
+    find "$PREFIX/include/IOKit" -type f -exec sed -i '' \
+        -e 's/#if KERNEL_USER32/#if 0/g' \
+        -e 's/#if !KERNEL_USER32/#if 1/g' \
+        -e 's/#if KERNEL/#if 0/g' \
+        -e 's/#if !KERNEL/#if 1/g' \
+        -e 's/__UNAVAILABLE_PUBLIC_IOS;/;/g' {} +
+fi
+if [ -f "$MACOS_SDK/usr/include/libkern/OSTypes.h" ]; then
+    mkdir -p "$PREFIX/include/libkern"
+    cp "$MACOS_SDK/usr/include/libkern/OSTypes.h" "$PREFIX/include/libkern/OSTypes.h"
+fi
+
+LIBUCONTEXT_REPO="https://github.com/utmapp/libucontext.git"
+LIBUCONTEXT_COMMIT="9b1d8f01a6e99166f9808c79966abe10786de8b6"
+FFI_URL="https://github.com/libffi/libffi/releases/download/v3.5.0/libffi-3.5.0.tar.gz"
+ICONV_URL="https://ftp.gnu.org/gnu/libiconv/libiconv-1.16.tar.gz"
+GETTEXT_URL="https://ftp.gnu.org/gnu/gettext/gettext-0.22.5.tar.gz"
+GLIB_URL="https://download.gnome.org/sources/glib/2.83/glib-2.83.0.tar.xz"
+PIXMAN_URL="https://www.cairographics.org/releases/pixman-0.38.0.tar.gz"
+SLIRP_URL="https://github.com/utmapp/libslirp/releases/download/v4.9.1-release-mirror/libslirp-v4.9.1.tar.gz"
+QEMU_URL="https://github.com/utmapp/qemu/releases/download/v10.0.12-utm/qemu-10.0.12-utm.tar.xz"
+
+write_meson_cross() {
+    local cross_path="$1"
+    local sys_name="$2"
+    cat > "$cross_path" <<EOF
+[binaries]
+c = '$IOS_CLANG'
+cpp = '$IOS_CXX'
+objc = '$IOS_CLANG'
+objcpp = '$IOS_CXX'
+ar = '$IOS_AR'
+nm = '$IOS_NM'
+ranlib = '$IOS_RANLIB'
+strip = '$IOS_STRIP'
+pkgconfig = 'pkg-config'
+pkg-config = 'pkg-config'
+python = '$(command -v python3)'
+glib-mkenums = '$(command -v glib-mkenums || echo glib-mkenums)'
+glib-compile-resources = '$(command -v glib-compile-resources || echo glib-compile-resources)'
+
+[host_machine]
+system = '$sys_name'
+kernel = 'xnu'
+subsystem = 'ios'
+cpu_family = 'aarch64'
+cpu = 'arm64'
+endian = 'little'
+
+[built-in options]
+c_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC']
+cpp_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC']
+objc_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC']
+c_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
+cpp_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
+objc_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
+
+[properties]
+needs_exe_wrapper = true
+growing_stack = false
+has_function_pipe2 = false
+has_function_dup3 = false
+have_posix_getpwuid_r = true
+have_posix_getgrgid_r = true
+EOF
+}
+
+CROSS_IOS="$WORK_ROOT/meson-ios-arm64.cross"
+CROSS_DARWIN="$WORK_ROOT/meson-darwin-arm64.cross"
+write_meson_cross "$CROSS_IOS" "ios"
+write_meson_cross "$CROSS_DARWIN" "darwin"
+
+fetch_and_unpack() {
+    local url="$1"
+    local file
+    file="$(basename "$url")"
+    local archive="$SRC_CACHE/$file"
+    if [ ! -f "$archive" ]; then
+        echo "=== Downloading $file ===" >&2
+        curl -fL --retry 4 --retry-delay 5 "$url" -o "$archive"
+    fi
+    local name="${file%.tar.*}"
+    local dir="$BUILD_ROOT/$name"
+    rm -rf "${dir:?}"
+    tar -xf "$archive" -C "$BUILD_ROOT"
+    echo "$dir"
+}
+
+run_autotools() {
+    local dir="$1"
+    shift
+    echo "=== Building $(basename "$dir") ==="
+    mkdir -p "$dir/build-ios"
+    (
+        cd "$dir/build-ios"
+        export CC="$IOS_CLANG"
+        export CXX="$IOS_CXX"
+        export AR="$IOS_AR"
+        export RANLIB="$IOS_RANLIB"
+        export STRIP="$IOS_STRIP"
+        export CFLAGS="$CROSS_CFLAGS"
+        export CXXFLAGS="$CROSS_CXXFLAGS"
+        export LDFLAGS="$CROSS_LDFLAGS"
+        ../configure --prefix="$PREFIX" --host=aarch64-apple-darwin --disable-shared --enable-static "$@"
+        make -j"$NCPU"
+        make install
+    )
+}
+
+run_meson() {
+    local cross_file="$1"
+    local dir="$2"
+    shift 2
+    echo "=== Meson building $(basename "$dir") ==="
+    local bdir="$dir/build-ios"
+    rm -rf "${bdir:?}"
+    meson setup "$bdir" "$dir" \
+        --cross-file="$cross_file" \
+        --prefix="$PREFIX" \
+        --default-library=static \
+        --buildtype=release \
+        "$@"
+    ninja -C "$bdir" -j"$NCPU"
+    ninja -C "$bdir" install
+}
+
+# 1. libucontext (replaces broken sigaltstack coroutines on iOS)
+UCONTEXT_DIR="$BUILD_ROOT/libucontext"
+rm -rf "${UCONTEXT_DIR:?}"
+git clone "$LIBUCONTEXT_REPO" "$UCONTEXT_DIR"
+git -C "$UCONTEXT_DIR" checkout "$LIBUCONTEXT_COMMIT"
+run_meson "$CROSS_IOS" "$UCONTEXT_DIR" -Dfreestanding=true
+
+# 2. libffi
+FFI_DIR="$(fetch_and_unpack "$FFI_URL")"
+run_autotools "$FFI_DIR"
+
+# 3. libiconv
+ICONV_DIR="$(fetch_and_unpack "$ICONV_URL")"
+run_autotools "$ICONV_DIR"
+
+# 4. gettext runtime (intl only)
+GETTEXT_DIR="$(fetch_and_unpack "$GETTEXT_URL")"
+run_autotools "$GETTEXT_DIR/gettext-runtime" --disable-java --disable-csharp --without-emacs
+
+# 5. glib (uses system='ios' cross file)
+GLIB_DIR="$(fetch_and_unpack "$GLIB_URL")"
+run_meson "$CROSS_IOS" "$GLIB_DIR" -Dtests=false -Ddtrace=disabled -Dlibmount=disabled -Dselinux=disabled
+
+# 6. pixman
+PIXMAN_DIR="$(fetch_and_unpack "$PIXMAN_URL")"
+run_autotools "$PIXMAN_DIR" --disable-arm-iwmmxt --disable-arm-simd --disable-arm-neon --disable-arm-a64-neon --disable-gtk
+
+# 7. libslirp (uses system='darwin' cross file)
+SLIRP_DIR="$(fetch_and_unpack "$SLIRP_URL")"
+run_meson "$CROSS_DARWIN" "$SLIRP_DIR"
+
+# 8. QEMU 10.0.12-utm (aarch64-softmmu with TCG JIT, VNC, SLIRP, virtio-gpu)
+QEMU_DIR="$(fetch_and_unpack "$QEMU_URL")"
+QEMU_BUILD="$QEMU_DIR/build-ios"
+rm -rf "${QEMU_BUILD:?}"
+mkdir -p "$QEMU_BUILD"
+
+echo "=== Building QEMU (aarch64-softmmu) ==="
+(
+    cd "$QEMU_BUILD"
+    export CC="$IOS_CLANG"
+    export CXX="$IOS_CXX"
+    export OBJC="$IOS_CLANG"
+    export AR="$IOS_AR"
+    export RANLIB="$IOS_RANLIB"
+    export CFLAGS="$CROSS_CFLAGS -Wno-unused-command-line-argument -D_FORTIFY_SOURCE=0"
+    export CXXFLAGS="$CROSS_CXXFLAGS -Wno-unused-command-line-argument -D_FORTIFY_SOURCE=0"
+    export OBJCFLAGS="$CROSS_CFLAGS -Wno-unused-command-line-argument"
+    export LDFLAGS="$CROSS_LDFLAGS -framework Foundation -framework CoreFoundation"
+    ../configure \
+        --prefix="$PREFIX" \
+        --cross-prefix="" \
+        --cpu=aarch64 \
+        --target-list=aarch64-softmmu \
+        --enable-tcg \
+        --enable-vnc \
+        --enable-slirp \
+        --enable-ucontext \
+        --with-coroutine=libucontext \
+        --disable-cocoa \
+        --disable-sdl \
+        --disable-gtk \
+        --disable-spice \
+        --disable-coreaudio \
+        --disable-libusb \
+        --disable-curl \
+        --disable-curses \
+        --disable-docs \
+        --disable-tools \
+        --disable-guest-agent \
+        --disable-slirp-smbd \
+        --disable-gnutls \
+        --disable-gcrypt \
+        --disable-nettle \
+        --disable-zstd \
+        --disable-vnc-jpeg \
+        --disable-vnc-sasl \
+        --disable-debug-info \
+        --disable-werror
+    ninja -j"$NCPU" qemu-system-aarch64
+)
+
+cp "$QEMU_BUILD/qemu-system-aarch64" "$STAGE/bin/qemu-system-aarch64"
+chmod +x "$STAGE/bin/qemu-system-aarch64"
+
+if [ -f "$QEMU_DIR/pc-bios/edk2-aarch64-code.fd.bz2" ]; then
+    bzip2 -dc "$QEMU_DIR/pc-bios/edk2-aarch64-code.fd.bz2" > "$STAGE/share/qemu/edk2-aarch64-code.fd"
+elif [ -f "$QEMU_BUILD/pc-bios/edk2-aarch64-code.fd" ]; then
+    cp "$QEMU_BUILD/pc-bios/edk2-aarch64-code.fd" "$STAGE/share/qemu/edk2-aarch64-code.fd"
+else
+    echo "error: edk2-aarch64-code.fd not found in QEMU build" >&2
+    exit 1
+fi
+
+# Rebase any non-system dylibs if dynamically linked
+while IFS= read -r dep; do
+    case "$dep" in
+        /System/*|/usr/lib/*|@*|""|*"qemu-system-aarch64"*)
+            ;;
+        *)
+            base="$(basename "$dep")"
+            if [ -f "$dep" ]; then
+                cp -L "$dep" "$STAGE/lib/$base"
+                chmod +x "$STAGE/lib/$base"
+                install_name_tool -id "@rpath/$base" "$STAGE/lib/$base"
+                install_name_tool -change "$dep" "@executable_path/../lib/$base" "$STAGE/bin/qemu-system-aarch64"
+                ldid -S "$STAGE/lib/$base"
+            fi
+            ;;
+    esac
+done < <(otool -L "$STAGE/bin/qemu-system-aarch64" | awk 'NR>1 {print $1}')
+
+echo "=== Linked libraries check ==="
+otool -L "$STAGE/bin/qemu-system-aarch64"
+if otool -L "$STAGE/bin/qemu-system-aarch64" | grep -E '/opt/homebrew|/usr/local' ; then
+    echo "error: leaked Homebrew/usr/local dylib reference" >&2
+    exit 1
+fi
+
+ldid -S"$SCRIPT_DIR/entitlements.plist" "$STAGE/bin/qemu-system-aarch64"
+ldid -e "$STAGE/bin/qemu-system-aarch64"
+
+tar -C "$STAGE" -cf - . | zstd -19 -T0 -f -o "$OUT_TAR"
+(cd "$OUT_DIR" && shasum -a 256 "$(basename "$OUT_TAR")" > SHA256SUMS && cat SHA256SUMS)
+ls -lh "$OUT_TAR"

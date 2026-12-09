@@ -100,7 +100,7 @@ final class AndroidEnvironmentController: UITableViewController, UIDocumentPicke
     private var loading = true
     private var busyAction = false
     private var loadTask: Task<Void, Never>?
-    private var pendingImportComponentID = "android-runtime-rootfs-35"
+    private var pendingImportComponentID = "android-vm-lineage-arm64"
 
     init() {
         super.init(style: .insetGrouped)
@@ -1343,7 +1343,7 @@ final class AndroidVersionListController: UITableViewController, UIDocumentPicke
     private var status: AndroidStatusResponse?
     private let mirrorBaseURL: String?
     private var busy = false
-    private var pendingImportComponentID = "android-runtime-rootfs-35"
+    private var pendingImportComponentID = "android-vm-lineage-arm64"
 
     init(
         kind: AndroidComponentKind,
