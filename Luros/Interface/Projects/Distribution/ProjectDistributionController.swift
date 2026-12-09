@@ -27,7 +27,7 @@ final class ProjectDistributionController: TableController {
     }
 
     private enum Row: Hashable {
-        case project, obfuscation(BuildConfiguration), androidSigning, package(BuildBootstrap), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), configureSigning, issue(Int), prepare, unavailable
+        case project, platform, obfuscation(BuildConfiguration), androidSigning, package(BuildBootstrap), apk(BuildConfiguration), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), configureSigning, issue(Int), prepare, unavailable
     }
 
     private struct RowContent: Equatable {
@@ -87,6 +87,8 @@ final class ProjectDistributionController: TableController {
     /// The release packages builds left, per target, read again each time
     /// the page appears; the ones picked to publish, by artifact.
     private var packages: [BuildBootstrap: DistributionPackage] = [:]
+    /// Built Android APKs (Release and Debug) already on disk in `Builds/`.
+    private var androidAPKs: [BuildConfiguration: DistributionAPK] = [:]
     @objc private dynamic var selectedPackages: Set<String> = []
     private var packageReader: Task<Void, Never>?
     /// While a package is read back to be shared or published.
@@ -121,18 +123,26 @@ final class ProjectDistributionController: TableController {
             self?.configure(cell, value: content)
             return cell
         }
-        dataSource.headerTitle = { section in
+        dataSource.headerTitle = { [weak self] section in
             switch section {
             case .project: nil
-            case .packages: String(localized: "Packages")
-            case .target: String(localized: "Target")
+            case .packages:
+                self?.method == .gradle
+                    ? String(localized: "Built APKs")
+                    : String(localized: "Packages")
+            case .target:
+                self?.choosesConfiguration == true
+                    ? String(localized: "Build Configuration")
+                    : String(localized: "Target")
             case .readiness: String(localized: "Before Distributing")
             }
         }
         dataSource.footerTitle = { [weak self] section in
             switch section {
             case .packages:
-                String(localized: "Publish the selected packages to your package repository together, or share one. Each is the file its build made, unchanged.")
+                self?.method == .gradle
+                    ? String(localized: "Share an .apk or install it on a connected Android device over Wireless ADB without rebuilding.")
+                    : String(localized: "Publish the selected packages to your package repository together, or share one. Each is the file its build made, unchanged.")
             case .target:
                 self?.choosesConfiguration == true
                     ? String(localized: "Choose Debug or Release, then tap “Build”.")
@@ -176,6 +186,9 @@ final class ProjectDistributionController: TableController {
                 selectedPackages.insert(package.artifactID)
             }
             updateRows()
+        case let .apk(configuration):
+            guard let apk = androidAPKs[configuration] else { return }
+            presentAPKActions(apk, at: indexPath)
         case .publish:
             publish()
         case let .target(target) where target != selectedTarget:
@@ -202,7 +215,7 @@ final class ProjectDistributionController: TableController {
 
     private func configure(_ cell: UITableViewCell, value: RowContent) {
         var content: UIListContentConfiguration = switch value.row {
-        case .project: .valueCell()
+        case .project, .platform: .valueCell()
         case .ready, .issue: .explanatoryCell()
         default: .stackedValueCell()
         }
@@ -216,8 +229,21 @@ final class ProjectDistributionController: TableController {
         cell.accessibilityTraits = .staticText
         cell.accessibilityCustomActions = nil
         switch value.row {
-        case .project:
+        case .project, .platform:
             break
+        case let .apk(configuration):
+            content.image = UIImage(systemName: "shippingbox.fill")
+            content.imageProperties.tintColor = .systemGreen
+            cell.selectionStyle = .default
+            cell.accessibilityTraits = .button
+            cell.accessoryView = shareAPKButton(for: configuration)
+            cell.accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: String(localized: "Share .apk")) { [weak self, weak cell] _ in
+                    guard let self, let cell else { return false }
+                    shareAPK(configuration, from: cell)
+                    return true
+                },
+            ]
         case let .package(target):
             content.image = UIImage(systemName: value.selected ? "checkmark.circle.fill" : "circle")
             content.imageProperties.tintColor = value.selected ? .tintColor : .tertiaryLabel
@@ -287,6 +313,19 @@ final class ProjectDistributionController: TableController {
         cell.accessibilityValue = value.spokenValue
     }
 
+    /// The Share button at an Android APK row's trailing edge.
+    private func shareAPKButton(for configuration: BuildConfiguration) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "square.and.arrow.up"), for: .normal)
+        button.accessibilityLabel = String(localized: "Share .apk")
+        button.sizeToFit()
+        button.addAction(UIAction { [weak self, weak button] _ in
+            guard let self, let button else { return }
+            shareAPK(configuration, from: button)
+        }, for: .touchUpInside)
+        return button
+    }
+
     /// The Share button at a package row's trailing edge.
     private func shareButton(for target: BuildBootstrap) -> UIButton {
         let button = UIButton(type: .system)
@@ -344,6 +383,13 @@ final class ProjectDistributionController: TableController {
         var projectRows: [RowContent] = [
             RowContent(row: .project, text: String(localized: "Project"), secondaryText: displayName ?? projectName),
         ]
+        if method == .gradle {
+            projectRows.append(RowContent(
+                row: .platform,
+                text: String(localized: "Platform"),
+                secondaryText: "Android (.apk)",
+            ))
+        }
         if method == .description {
             // The switch writes the configuration the page will build: an .ipa
             // project builds the configuration chosen below it, a package Release.
@@ -381,24 +427,45 @@ final class ProjectDistributionController: TableController {
             ))
         }
         var sections: [(Section, [RowContent])] = [(.project, projectRows)]
-        let listed = BuildBootstrap.allCases.compactMap { packages[$0] }
-        if !listed.isEmpty {
-            let rows = listed.map { package in
-                let state = package.state.title
-                return RowContent(
-                    row: .package(package.bootstrap),
-                    text: package.bootstrap.rawValue,
-                    secondaryText: "\(package.version) · \(state)",
-                    spokenText: "\(package.bootstrap.rawValue), \(package.version)",
-                    spokenValue: state,
-                    selected: selectedPackages.contains(package.artifactID),
-                )
+        if method == .gradle {
+            let builtAPKs = [BuildConfiguration.release, .debug].compactMap { androidAPKs[$0] }
+            if !builtAPKs.isEmpty {
+                let rows = builtAPKs.map { apk in
+                    let title = apk.configuration == .release
+                        ? String(localized: "Release APK")
+                        : String(localized: "Debug APK")
+                    let sizeText = ByteCountFormatter.string(fromByteCount: apk.byteCount, countStyle: .file)
+                    let state = apk.state.title
+                    return RowContent(
+                        row: .apk(apk.configuration),
+                        text: title,
+                        secondaryText: "\(apk.version) · \(sizeText) · \(state)",
+                        spokenText: "\(title), \(apk.version), \(sizeText)",
+                        spokenValue: state,
+                    )
+                }
+                sections.append((.packages, rows))
             }
-            let canPublish = !isPreparingPackage && listed.contains { selectedPackages.contains($0.artifactID) }
-            let publish = RowContent(row: .publish, text: String(localized: "Publish to Repository"), enabled: canPublish)
-            sections.append((.packages, rows + [publish]))
+        } else {
+            let listed = BuildBootstrap.allCases.compactMap { packages[$0] }
+            if !listed.isEmpty {
+                let rows = listed.map { package in
+                    let state = package.state.title
+                    return RowContent(
+                        row: .package(package.bootstrap),
+                        text: package.bootstrap.rawValue,
+                        secondaryText: "\(package.version) · \(state)",
+                        spokenText: "\(package.bootstrap.rawValue), \(package.version)",
+                        spokenValue: state,
+                        selected: selectedPackages.contains(package.artifactID),
+                    )
+                }
+                let canPublish = !isPreparingPackage && listed.contains { selectedPackages.contains($0.artifactID) }
+                let publish = RowContent(row: .publish, text: String(localized: "Publish to Repository"), enabled: canPublish)
+                sections.append((.packages, rows + [publish]))
+            }
         }
-        if canBuild {
+        if method != nil, canBuild {
             sections.append((.target, choosesConfiguration
                 ? [BuildConfiguration.debug, .release].map { configuration in
                     RowContent(
@@ -495,18 +562,29 @@ final class ProjectDistributionController: TableController {
         packageReader = Task { [weak self] in
             guard let self else { return }
             var found: [BuildBootstrap: DistributionPackage] = [:]
+            var foundAPKs: [BuildConfiguration: DistributionAPK] = [:]
+            var resolvedMethod: ProjectBuildMethod?
             if let project = try? await DistributionProject.resolve(named: projectName), project.method.canBuild {
+                resolvedMethod = project.method
                 isIPA = project.isIPA
-                // the link needs no network; a failure leaves every package unpublished
-                let linked = try? await LurosService.app.distributionRepositoryList(repositories: false).linked
-                found = await DistributionPackages.newest(
-                    projectID: project.id,
-                    package: project.package,
-                    isWorkspace: project.method == .script,
-                    repository: linked,
-                )
+                if project.method == .gradle {
+                    foundAPKs = await DistributionPackages.newestAPKs(projectID: project.id)
+                } else {
+                    // the link needs no network; a failure leaves every package unpublished
+                    let linked = try? await LurosService.app.distributionRepositoryList(repositories: false).linked
+                    found = await DistributionPackages.newest(
+                        projectID: project.id,
+                        package: project.package,
+                        isWorkspace: project.method == .script,
+                        repository: linked,
+                    )
+                }
             }
             guard !Task.isCancelled else { return }
+            if let resolvedMethod, method == nil {
+                method = resolvedMethod
+            }
+            androidAPKs = foundAPKs
             show(found)
         }
     }
@@ -522,6 +600,115 @@ final class ProjectDistributionController: TableController {
         }.map(\.artifactID))
         packages = found
         updateRows()
+    }
+
+    private func shareAPK(_ configuration: BuildConfiguration, from anchor: UIView) {
+        guard let apk = androidAPKs[configuration], !isPreparingPackage, presentedViewController == nil else { return }
+        isPreparingPackage = true
+        Task { [weak self] in
+            guard let self else { return }
+            await DistributionPublishing.share(apk.item, from: self, anchor: anchor) { [weak self] in
+                self?.updateRows()
+            }
+            isPreparingPackage = false
+        }
+    }
+
+    private func presentAPKActions(_ apk: DistributionAPK, at indexPath: IndexPath) {
+        let title = apk.configuration == .release
+            ? String(localized: "Release APK")
+            : String(localized: "Debug APK")
+        let sizeText = ByteCountFormatter.string(fromByteCount: apk.byteCount, countStyle: .file)
+        let sheet = UIAlertController(
+            title: title,
+            message: "\(apk.file.lastPathComponent)\n\(apk.packageID) · \(apk.version) · \(sizeText)",
+            preferredStyle: .actionSheet,
+        )
+        sheet.addAction(UIAlertAction(title: String(localized: "Share .apk"), style: .default) { [weak self] _ in
+            guard let self, let cell = tableView.cellForRow(at: indexPath) else { return }
+            shareAPK(apk.configuration, from: cell)
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Install via Wireless ADB"), style: .default) { [weak self] _ in
+            self?.installAPKViaADB(apk, at: indexPath)
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        if let pop = sheet.popoverPresentationController, let cell = tableView.cellForRow(at: indexPath) {
+            pop.sourceView = cell
+            pop.sourceRect = cell.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    private func installAPKViaADB(_ apk: DistributionAPK, at indexPath: IndexPath) {
+        guard !isPreparingPackage else { return }
+        isPreparingPackage = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let response = try await LurosService.app.androidDevices()
+                let online = response.devices.filter { $0.state == "device" }
+                isPreparingPackage = false
+                if online.isEmpty {
+                    let alert = UIAlertController(
+                        title: String(localized: "No Android Device Connected"),
+                        message: String(localized: "Connect a device over Wireless ADB in Settings ▸ Environment ▸ Android first."),
+                        preferredStyle: .alert,
+                    )
+                    alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+                    alert.addAction(UIAlertAction(title: String(localized: "Open Android Settings"), style: .default) { [weak self] _ in
+                        self?.navigationController?.pushViewController(AndroidEnvironmentController(), animated: true)
+                    })
+                    present(alert, animated: true)
+                } else if online.count == 1, let only = online.first {
+                    runADBInstall(apk: apk, serial: only.serial)
+                } else {
+                    let picker = UIAlertController(
+                        title: String(localized: "Choose an Android Device"),
+                        message: nil,
+                        preferredStyle: .actionSheet,
+                    )
+                    for device in online {
+                        let label = device.model.map { "\($0) (\(device.serial))" } ?? device.serial
+                        picker.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                            self?.runADBInstall(apk: apk, serial: device.serial)
+                        })
+                    }
+                    picker.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+                    if let pop = picker.popoverPresentationController, let cell = tableView.cellForRow(at: indexPath) {
+                        pop.sourceView = cell
+                        pop.sourceRect = cell.bounds
+                    }
+                    present(picker, animated: true)
+                }
+            } catch {
+                isPreparingPackage = false
+                presentNotice(title: "Wireless ADB Install Failed", message: error.readableMessage)
+            }
+        }
+    }
+
+    private func runADBInstall(apk: DistributionAPK, serial: String) {
+        isPreparingPackage = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await LurosService.app.androidInstallAPK(
+                    serial: serial,
+                    artifactID: apk.artifactID,
+                )
+                isPreparingPackage = false
+                let alert = UIAlertController(
+                    title: String(localized: "Installed on Android"),
+                    message: "\(result.serial)\n\(result.output)",
+                    preferredStyle: .alert,
+                )
+                alert.addAction(UIAlertAction(title: String(localized: "Close"), style: .default))
+                present(alert, animated: true)
+            } catch {
+                isPreparingPackage = false
+                presentNotice(title: "Wireless ADB Install Failed", message: error.readableMessage)
+            }
+        }
     }
 
     private func share(_ target: BuildBootstrap, from anchor: UIView) {
@@ -790,11 +977,18 @@ enum DistributionProject {
             else {
                 throw LurosError(.notFound, String(localized: "This project is no longer available."))
             }
-            let value = try JSONCoding.decode(JSONValue.self, from: Data(contentsOf: URL(fileURLWithPath: manifest)))
+            let rootURL = URL(fileURLWithPath: canonical, isDirectory: true)
+            let manifestURL = URL(fileURLWithPath: manifest)
+            let rawValue = try JSONCoding.decode(JSONValue.self, from: Data(contentsOf: manifestURL))
+            let value = ProjectBuildMethod.syncAndroidManifestIfNeeded(
+                at: rootURL,
+                manifestURL: manifestURL,
+                manifest: rawValue,
+            )
             guard let id = value["projectID"]?.stringValue else {
                 throw LurosError(.notFound, String(localized: "This project is no longer available."))
             }
-            let method = ProjectBuildMethod(manifest: value)
+            let method = ProjectBuildMethod(manifest: value, projectRoot: rootURL)
             var package: (id: String, version: String)?
             if method == .description, let packageID = value["package"]?["id"]?.stringValue,
                let version = value["package"]?["version"]?.stringValue

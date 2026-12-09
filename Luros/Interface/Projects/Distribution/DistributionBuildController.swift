@@ -195,7 +195,7 @@ final class DistributionBuildController: TableController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = isIPA
+        title = (isIPA || method == .gradle)
             ? (configuration == .debug ? String(localized: "Debug") : String(localized: "Release"))
             : target.rawValue
         navigationItem.largeTitleDisplayMode = .never
@@ -432,7 +432,7 @@ final class DistributionBuildController: TableController {
                 }
             }
             try Task.checkCancellation()
-            guard succeeded, let artifact, artifact.bootstrap == target.rawValue else {
+            guard succeeded, let artifact, artifact.isAPK || artifact.bootstrap == target.rawValue else {
                 throw LurosError(
                     .internal,
                     failure ?? (method == .script
@@ -524,7 +524,7 @@ final class DistributionBuildController: TableController {
 
     /// The package this build made, as sharing and publishing take it.
     private var item: DistributionPublishing.Item? {
-        guard let artifact, artifact.bootstrap == target.rawValue else { return nil }
+        guard let artifact, artifact.isAPK || artifact.bootstrap == target.rawValue else { return nil }
         return DistributionPublishing.Item(
             path: artifact.path,
             digest: artifact.digest,
