@@ -115,7 +115,13 @@ public enum AndroidGradleBuild {
         let taskName = inputs.configuration == .debug
             ? ":\(inputs.project.config.module):assembleDebug"
             : ":\(inputs.project.config.module):assembleRelease"
-        let explicitHeapMB = runtime.explicitHeapMB(for: inputs.project)
+        let profile = Self.savedPerformanceProfile(dataFolder: dataFolder)
+        let isReleaseR8 = inputs.configuration == .release && Self.projectUsesR8(project: inputs.project)
+        let budget = runtime.buildBudget(
+            profile: profile,
+            project: inputs.project,
+            isReleaseR8: isReleaseR8,
+        )
 
         var args: [String] = [
             taskName,
@@ -123,7 +129,7 @@ public enum AndroidGradleBuild {
             "--console=plain",
             "-Dorg.gradle.native=false",
             "-Dorg.gradle.vfs.watch=false",
-            "-Dorg.gradle.jvmargs=\(runtime.gradleJVMArgsString(tmpDir: tmpDir, explicitHeapMB: explicitHeapMB))",
+            "-Dorg.gradle.jvmargs=\(runtime.gradleJVMArgsString(tmpDir: tmpDir, budget: budget))",
             // Kotlin Gradle Plugin reads project properties (`-P`), not JVM `-D`
             // properties; passing `-P` forces compilation in-process inside the
             // Gradle daemon JVM so it shares the full elastic heap and CompressedOops
@@ -133,14 +139,14 @@ public enum AndroidGradleBuild {
             "-Dkotlin.compiler.execution.strategy=in-process",
             "-Pandroid.aapt2FromMavenOverride=\(runtime.aapt2.path)",
         ]
-        if !AndroidGradleBuild.ResolvedRuntime.hasGradleProperty("org.gradle.parallel", in: inputs.project.root) {
+        if isReleaseR8 || !AndroidGradleBuild.ResolvedRuntime.hasGradleProperty("org.gradle.parallel", in: inputs.project.root) {
             args.append("-Dorg.gradle.parallel=false")
         }
         let extraArgs = inputs.project.config.extraGradleArgs ?? []
-        let hasExplicitWorkers = AndroidGradleBuild.ResolvedRuntime.hasGradleProperty("org.gradle.workers.max", in: inputs.project.root)
-            || extraArgs.contains(where: { $0.hasPrefix("--max-workers") || $0.hasPrefix("-Dorg.gradle.workers.max") })
-        if !hasExplicitWorkers {
-            args.append("--max-workers=\(runtime.recommendedMaxWorkers())")
+        let hasExplicitCLIWorkers = extraArgs.contains(where: { $0.hasPrefix("--max-workers") || $0.hasPrefix("-Dorg.gradle.workers.max") })
+        let hasGradlePropWorkers = AndroidGradleBuild.ResolvedRuntime.hasGradleProperty("org.gradle.workers.max", in: inputs.project.root)
+        if !hasExplicitCLIWorkers, (isReleaseR8 || profile == .conservative || !hasGradlePropWorkers) {
+            args.append("--max-workers=\(budget.maxWorkers)")
         }
 
         // Inject Release signing via a temporary init script in work/tmp so
@@ -172,8 +178,8 @@ public enum AndroidGradleBuild {
         }
 
         reporter.stage("gradle", product: inputs.project.config.module)
-        let heapLabel = explicitHeapMB.map { "\($0)m" } ?? "auto (up to 80% RAM)"
-        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk), JVM heap \(heapLabel) (CompressedOops+G1)")
+        let r8Tag = budget.isReleaseR8 ? " + R8 guard" : ""
+        log("Android toolchain: Gradle \(runtime.gradleVersion), Build-Tools \(runtime.buildToolsVersion), SDK API \(inputs.project.config.compileSdk), profile \(budget.profile.rawValue)\(r8Tag), \(budget.processors) CPUs (nice +\(budget.niceValue)), heap \(budget.softHeapMB)m soft / \(budget.hardHeapMB)m max")
         let invocation: ToolInvocation
         if let launcherJar = runtime.gradleLauncherJar {
             let javaArgs = runtime.gradleLauncherJVMArguments(tmpDir: tmpDir)
@@ -183,14 +189,16 @@ public enum AndroidGradleBuild {
                 executable: runtime.javaBin.path,
                 arguments: javaArgs,
                 workingDirectory: inputs.project.root.path,
-                environment: env
+                environment: env,
+                niceValue: budget.niceValue
             )
         } else {
             invocation = ToolInvocation(
                 executable: runtime.shellPath,
                 arguments: [runtime.gradleBin.path] + args,
                 workingDirectory: inputs.project.root.path,
-                environment: env
+                environment: env,
+                niceValue: budget.niceValue
             )
         }
         log("$ \(invocation.displayLine)")
@@ -275,6 +283,16 @@ public enum AndroidGradleBuild {
 
     // MARK: Runtime environment
 
+    public struct BuildBudget: Sendable, Equatable {
+        public let profile: AndroidBuildPerformanceProfile
+        public let processors: Int
+        public let niceValue: Int32
+        public let softHeapMB: Int
+        public let hardHeapMB: Int
+        public let maxWorkers: Int
+        public let isReleaseR8: Bool
+    }
+
     public struct ResolvedRuntime: Sendable {
         public let javaHome: URL
         public let javaBin: URL
@@ -289,6 +307,74 @@ public enum AndroidGradleBuild {
         public let shimDylib: URL?
         public let shellPath: String
         public let installRoot: String
+
+        /// Computes balanced CPU, scheduling priority, worker count, and soft/hard
+        /// JVM heap budgets so heavy Kotlin/R8 builds stay fast without starving
+        /// SpringBoard or triggering system-wide iOS Jetsam kills.
+        public func buildBudget(
+            profile: AndroidBuildPerformanceProfile,
+            project: ResolvedAndroidProject?,
+            isReleaseR8: Bool,
+        ) -> BuildBudget {
+            let ncpu = max(2, ProcessInfo.processInfo.activeProcessorCount)
+            let totalMB = max(1024, Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024)))
+
+            let baseProcs: Int
+            let nice: Int32
+            let softRatio: Double
+            let hardRatio: Double
+            let reserveSystemMB: Int
+            let defaultWorkers: Int
+
+            switch profile {
+            case .conservative:
+                baseProcs = max(2, min(3, ncpu - 3))
+                nice = 15
+                softRatio = 0.38
+                hardRatio = 0.50
+                reserveSystemMB = 2300
+                defaultWorkers = 1
+            case .balanced:
+                baseProcs = max(2, ncpu - 2)
+                nice = 10
+                softRatio = 0.45
+                hardRatio = 0.60
+                reserveSystemMB = 2048
+                defaultWorkers = totalMB >= 5000 ? 2 : 1
+            case .fast:
+                baseProcs = max(2, ncpu - 1)
+                nice = 5
+                softRatio = 0.55
+                hardRatio = 0.68
+                reserveSystemMB = 1600
+                defaultWorkers = totalMB >= 5000 ? 2 : 1
+            }
+
+            let processors = isReleaseR8 ? max(2, baseProcs - 1) : baseProcs
+            let maxWorkers = isReleaseR8 ? 1 : defaultWorkers
+
+            let hardHeapMB: Int
+            let softHeapMB: Int
+            if let explicit = project?.config.maxHeapMB, explicit > 0 {
+                hardHeapMB = max(256, explicit)
+                softHeapMB = max(256, Int(Double(hardHeapMB) * 0.8))
+            } else {
+                let byPercent = Int(Double(totalMB) * hardRatio)
+                let byReserve = max(1024, totalMB - reserveSystemMB)
+                hardHeapMB = max(768, min(byPercent, byReserve))
+                softHeapMB = min(hardHeapMB, max(512, Int(Double(totalMB) * softRatio)))
+            }
+
+            return BuildBudget(
+                profile: profile,
+                processors: processors,
+                niceValue: nice,
+                softHeapMB: softHeapMB,
+                hardHeapMB: hardHeapMB,
+                maxWorkers: maxWorkers,
+                isReleaseR8: isReleaseR8,
+            )
+        }
 
         /// Thin outer Gradle client JVM args: under `--no-daemon`, Gradle forks a
         /// single-use build daemon sized by `-Dorg.gradle.jvmargs=...`, so the
@@ -306,38 +392,15 @@ public enum AndroidGradleBuild {
             ]
         }
 
-        public func gradleJVMArguments(tmpDir: URL, explicitHeapMB: Int? = nil) -> [String] {
-            var args = [
-                "-XX:ReservedCodeCacheSize=64m",
-                "-XX:-UseCompressedClassPointers",
-                "-XX:+UseCompressedOops",
-                "-XX:+UseG1GC",
-                "-XX:+UseStringDeduplication",
-                "-XX:MinHeapFreeRatio=10",
-                "-XX:MaxHeapFreeRatio=25",
-            ]
-            if let explicitHeapMB {
-                args.append("-Xmx\(explicitHeapMB)m")
-            } else {
-                args.append("-XX:MaxRAMPercentage=80.0")
-            }
-            args.append(contentsOf: [
-                "-Dfile.encoding=UTF-8",
-                "-Dorg.gradle.appname=gradle",
-                "-Dorg.gradle.native=false",
-                "-Djava.io.tmpdir=\(tmpDir.path)",
-            ])
-            return args
-        }
-
         /// Matching `org.gradle.jvmargs` value passed to Gradle's single-use daemon:
-        /// keeps `-XX:-UseCompressedClassPointers` (required on iOS), enables
-        /// `-XX:+UseCompressedOops` (~32% heap reduction) + G1 string deduplication,
-        /// and leaves heap/Metaspace elastic (`-XX:MaxRAMPercentage=80.0`, no
-        /// `MaxMetaspaceSize` cap) unless the project explicitly sets `maxHeapMB`.
-        public func gradleJVMArgsString(tmpDir: URL, explicitHeapMB: Int? = nil) -> String {
-            let heapFlag = explicitHeapMB.map { "-Xmx\($0)m" } ?? "-XX:MaxRAMPercentage=80.0"
-            return "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops -XX:+UseG1GC -XX:+UseStringDeduplication -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 \(heapFlag) -Dfile.encoding=UTF-8 -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
+        /// - `-XX:-UseCompressedClassPointers` + `-XX:+UseCompressedOops` (~32% heap saved)
+        /// - `-XX:ActiveProcessorCount=<N>` automatically scales R8 ForkJoinPool, G1GC,
+        ///   and C1/C2 JIT compiler threads so iOS / SpringBoard always keep spare cores
+        /// - `-XX:SoftMaxHeapSize` + `-Xmx` + `-XX:G1PeriodicGCInterval=15000` let G1
+        ///   stay lean and uncommit pages back to iOS while preserving ≥2 GB system cushion
+        /// - Unlimited Metaspace (no `MaxMetaspaceSize` cap)
+        public func gradleJVMArgsString(tmpDir: URL, budget: BuildBudget) -> String {
+            "-XX:ReservedCodeCacheSize=64m -XX:-UseCompressedClassPointers -XX:+UseCompressedOops -XX:+UseG1GC -XX:+UseStringDeduplication -XX:ActiveProcessorCount=\(budget.processors) -XX:G1PeriodicGCInterval=15000 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:SoftMaxHeapSize=\(budget.softHeapMB)m -Xmx\(budget.hardHeapMB)m -Dfile.encoding=UTF-8 -Dorg.gradle.native=false -Djava.io.tmpdir=\(tmpDir.path)"
         }
 
         public func environment(tmpDir: URL) -> [String: String] {
@@ -371,22 +434,6 @@ public enum AndroidGradleBuild {
             return env
         }
 
-        /// Returns an explicit heap cap only when the project deliberately sets
-        /// `android.maxHeapMB` in `luros-project.json`. Otherwise returns `nil`
-        /// so the JVM grows lazily on demand via `-XX:MaxRAMPercentage=80.0`
-        /// without hitting an artificial `-Xmx` or `MaxMetaspaceSize` ceiling.
-        public func explicitHeapMB(for project: ResolvedAndroidProject?) -> Int? {
-            guard let explicit = project?.config.maxHeapMB, explicit > 0 else {
-                return nil
-            }
-            return max(256, explicit)
-        }
-
-        public func recommendedMaxWorkers() -> Int {
-            let gib = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
-            return gib >= 5.0 ? 2 : 1
-        }
-
         public static func hasGradleProperty(_ key: String, in root: URL) -> Bool {
             let props = root.appendingPathComponent("gradle.properties")
             guard let text = try? String(contentsOf: props, encoding: .utf8) else { return false }
@@ -399,6 +446,33 @@ public enum AndroidGradleBuild {
             }
             return false
         }
+    }
+
+    public static func savedPerformanceProfile(dataFolder: DataFolder) -> AndroidBuildPerformanceProfile {
+        struct PartialRegistry: Decodable {
+            var buildPerformanceProfile: AndroidBuildPerformanceProfile?
+        }
+        guard let data = try? Data(contentsOf: dataFolder.androidRegistry) else { return .balanced }
+        // persisted-read: read-only performance profile probe; defaults to balanced.
+        let decoded = try? JSONDecoder().decode(PartialRegistry.self, from: data)
+        return decoded?.buildPerformanceProfile ?? .balanced
+    }
+
+    /// Detects whether the module's Gradle script enables R8 minification for Release.
+    public static func projectUsesR8(project: ResolvedAndroidProject) -> Bool {
+        let modDir = project.root.appendingPathComponent(project.config.module, isDirectory: true)
+        let candidates = [
+            modDir.appendingPathComponent("build.gradle.kts"),
+            modDir.appendingPathComponent("build.gradle"),
+        ]
+        guard let text = candidates.compactMap({ try? String(contentsOf: $0, encoding: .utf8) }).first else {
+            return false
+        }
+        let cleaned = text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            if let range = line.range(of: "//") { return String(line[..<range.lowerBound]) }
+            return String(line)
+        }.joined(separator: "\n")
+        return cleaned.range(of: #"(?:isMinifyEnabled|minifyEnabled)\s*=?\s*true"#, options: .regularExpression) != nil
     }
 
     public static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {

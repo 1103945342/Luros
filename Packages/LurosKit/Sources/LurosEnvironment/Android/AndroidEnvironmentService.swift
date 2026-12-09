@@ -20,17 +20,20 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
         var keystores: PreservedList<AndroidKeystoreSummary>
         var mirrorBaseURL: String?
         var defaultVersions: [String: String]?
+        var buildPerformanceProfile: AndroidBuildPerformanceProfile?
 
         init(
             components: PreservedList<AndroidInstalledComponent> = PreservedList(),
             keystores: PreservedList<AndroidKeystoreSummary> = PreservedList(),
             mirrorBaseURL: String? = nil,
-            defaultVersions: [String: String]? = nil
+            defaultVersions: [String: String]? = nil,
+            buildPerformanceProfile: AndroidBuildPerformanceProfile? = nil
         ) {
             self.components = components
             self.keystores = keystores
             self.mirrorBaseURL = mirrorBaseURL
             self.defaultVersions = defaultVersions
+            self.buildPerformanceProfile = buildPerformanceProfile
         }
     }
 
@@ -71,7 +74,8 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             ndkReady: ndkReady,
             components: present,
             mirrorBaseURL: reg.mirrorBaseURL,
-            defaultVersions: defaults
+            defaultVersions: defaults,
+            buildPerformanceProfile: reg.buildPerformanceProfile ?? .balanced
         )
     }
 
@@ -97,6 +101,9 @@ public final class AndroidEnvironmentService: @unchecked Sendable {
             updated[rawKind] = trimmed
         }
         reg.defaultVersions = updated.isEmpty ? nil : updated
+        if let profile = request.buildPerformanceProfile {
+            reg.buildPerformanceProfile = profile
+        }
         try saveRegistry(reg)
         return status()
     }

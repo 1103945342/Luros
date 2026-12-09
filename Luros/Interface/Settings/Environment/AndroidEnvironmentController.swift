@@ -345,7 +345,7 @@ final class AndroidEnvironmentController: UITableViewController {
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section) {
         case .tasks: activeTasks.count
-        case .overview: 4
+        case .overview: 5
         case .components: max(1, componentEntries.count)
         case .devices: devices.count + 2
         case .signing: keystores.count + 2
@@ -414,7 +414,7 @@ final class AndroidEnvironmentController: UITableViewController {
                 content.image = UIImage(systemName: "arrow.down.circle")
                 content.imageProperties.tintColor = busyAction ? .secondaryLabel : view.tintColor
                 cell.selectionStyle = busyAction ? .none : .default
-            default:
+            case 3:
                 let installedCount = status?.components.count ?? 0
                 content.text = String(localized: "Run Self-Test")
                 content.secondaryText = installedCount > 0
@@ -426,6 +426,15 @@ final class AndroidEnvironmentController: UITableViewController {
                 content.image = UIImage(systemName: "checkmark.shield")
                 content.imageProperties.tintColor = enabled ? view.tintColor : .secondaryLabel
                 cell.selectionStyle = enabled ? .default : .none
+            default:
+                let profile = status?.buildPerformanceProfile ?? .balanced
+                content.text = String(localized: "Build Performance")
+                content.secondaryText = Self.performanceTitle(for: profile)
+                content.secondaryTextProperties.color = .secondaryLabel
+                content.image = UIImage(systemName: "speedometer")
+                content.imageProperties.tintColor = view.tintColor
+                cell.accessoryType = .disclosureIndicator
+                cell.selectionStyle = busyAction ? .none : .default
             }
 
         case .components:
@@ -580,6 +589,8 @@ final class AndroidEnvironmentController: UITableViewController {
                 if (status?.components.count ?? 0) > 0 {
                     runSelfTest()
                 }
+            case 4:
+                promptPerformanceProfile(at: indexPath)
             default:
                 break
             }
@@ -990,6 +1001,59 @@ final class AndroidEnvironmentController: UITableViewController {
             }
         })
         present(alert, animated: true)
+    }
+
+    private static func performanceTitle(for profile: AndroidBuildPerformanceProfile) -> String {
+        switch profile {
+        case .conservative: String(localized: "Conservative")
+        case .balanced: String(localized: "Balanced")
+        case .fast: String(localized: "Fast")
+        }
+    }
+
+    private func promptPerformanceProfile(at indexPath: IndexPath) {
+        let current = status?.buildPerformanceProfile ?? .balanced
+        let sheet = UIAlertController(
+            title: String(localized: "Build Performance"),
+            message: String(localized: "Balances Gradle/R8 speed against iOS stability. Release builds with R8 automatically reserve an extra CPU core and limit parallel workers."),
+            preferredStyle: .actionSheet,
+        )
+        let choices: [(AndroidBuildPerformanceProfile, String)] = [
+            (.balanced, String(localized: "Balanced (Recommended)")),
+            (.conservative, String(localized: "Conservative (Lowest Heat & RAM)")),
+            (.fast, String(localized: "Fast (Higher CPU & RAM)")),
+        ]
+        for (profile, label) in choices {
+            let title = profile == current ? "\(label) ✓" : label
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.savePerformanceProfile(profile)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        configurePopover(sheet, for: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func savePerformanceProfile(_ profile: AndroidBuildPerformanceProfile) {
+        busyAction = true
+        tableView.reloadSections(IndexSet(integer: Section.overview.rawValue), with: .none)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let updated = try await LurosService.app.androidSetDefaults(buildPerformanceProfile: profile)
+                await MainActor.run {
+                    self.busyAction = false
+                    self.status = updated
+                    self.tableView.reloadSections(IndexSet(integer: Section.overview.rawValue), with: .none)
+                }
+            } catch {
+                await MainActor.run {
+                    self.busyAction = false
+                    self.tableView.reloadSections(IndexSet(integer: Section.overview.rawValue), with: .none)
+                    self.presentMessage(title: String(localized: "Unable to Update Setting"), message: error.localizedDescription)
+                }
+            }
+        }
     }
 
     private func promptMirrorOptions(at indexPath: IndexPath) {

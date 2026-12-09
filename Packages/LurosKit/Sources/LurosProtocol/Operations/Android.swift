@@ -81,6 +81,17 @@ public struct AndroidStatusRequest: OperationRequest {
     public init() {}
 }
 
+/// Resource budget profile for on-device Android Gradle / R8 builds.
+public enum AndroidBuildPerformanceProfile: String, Codable, Sendable, CaseIterable {
+    /// Lowest CPU/RAM pressure: 2–3 cores, nice +15, 1 worker, 38%/50% RAM soft/hard.
+    case conservative
+    /// Default balance: reserves 2 cores for iOS, nice +10, 45%/60% RAM soft/hard,
+    /// and automatically throttles Release + R8 builds by 1 extra core and 1 worker.
+    case balanced
+    /// Maximum speed: reserves 1 core for iOS, nice +5, 55%/68% RAM soft/hard.
+    case fast
+}
+
 public struct AndroidStatusResponse: Codable, Sendable, Equatable {
     public var baseReady: Bool
     public var ndkReady: Bool
@@ -88,31 +99,40 @@ public struct AndroidStatusResponse: Codable, Sendable, Equatable {
     public var mirrorBaseURL: String?
     /// Active default version per component kind (`platform`, `buildTools`, `gradle`, `cmake`, `ndk`).
     public var defaultVersions: [String: String]?
+    /// Build performance profile (`conservative`, `balanced`, `fast`); defaults to `balanced`.
+    public var buildPerformanceProfile: AndroidBuildPerformanceProfile?
 
     public init(
         baseReady: Bool,
         ndkReady: Bool,
         components: [AndroidInstalledComponent],
         mirrorBaseURL: String? = nil,
-        defaultVersions: [String: String]? = nil
+        defaultVersions: [String: String]? = nil,
+        buildPerformanceProfile: AndroidBuildPerformanceProfile? = nil
     ) {
         self.baseReady = baseReady
         self.ndkReady = ndkReady
         self.components = components
         self.mirrorBaseURL = mirrorBaseURL
         self.defaultVersions = defaultVersions
+        self.buildPerformanceProfile = buildPerformanceProfile
     }
 }
 
 /// Updates preferred default versions (keyed by `AndroidComponentKind.rawValue`)
-/// among currently installed Android components.
+/// and/or the build performance profile in `Android/registry.json`.
 public struct AndroidSetDefaultsRequest: OperationRequest {
     public typealias Response = AndroidStatusResponse
     public static let operation = AppOperation.androidSetDefaults
     public var defaultVersions: [String: String]
+    public var buildPerformanceProfile: AndroidBuildPerformanceProfile?
 
-    public init(defaultVersions: [String: String]) {
+    public init(
+        defaultVersions: [String: String] = [:],
+        buildPerformanceProfile: AndroidBuildPerformanceProfile? = nil
+    ) {
         self.defaultVersions = defaultVersions
+        self.buildPerformanceProfile = buildPerformanceProfile
     }
 }
 
@@ -426,8 +446,14 @@ public extension LurosService {
         try await send(AndroidKeystoreListRequest())
     }
 
-    func androidSetDefaults(_ defaultVersions: [String: String]) async throws -> AndroidStatusResponse {
-        try await send(AndroidSetDefaultsRequest(defaultVersions: defaultVersions))
+    func androidSetDefaults(
+        _ defaultVersions: [String: String] = [:],
+        buildPerformanceProfile: AndroidBuildPerformanceProfile? = nil
+    ) async throws -> AndroidStatusResponse {
+        try await send(AndroidSetDefaultsRequest(
+            defaultVersions: defaultVersions,
+            buildPerformanceProfile: buildPerformanceProfile
+        ))
     }
 
     func androidKeystoreCreate(
