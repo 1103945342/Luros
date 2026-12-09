@@ -1,3 +1,4 @@
+import Darwin
 import LurosCore
 import LurosProtocol
 import Then
@@ -54,7 +55,7 @@ final class DistributionBuildController: TableController {
     }
 
     private enum Row: Hashable {
-        case stage(Stage), outcome, finding(Int), install, liveLog
+        case stage(Stage), outcome, finding(Int), install, liveLog, resources
     }
 
     private struct RowContent: Equatable {
@@ -83,6 +84,9 @@ final class DistributionBuildController: TableController {
     private var finishedState: TaskState?
     private lazy var stepCells = Dictionary(uniqueKeysWithValues: Stage.stages(for: method).map { ($0, TaskStepCell(stage: String($0.rawValue))) })
     private lazy var liveLogCell = LiveBuildLogCell()
+    private lazy var resourceCell = BuildResourceCell()
+    private var resourceMonitor = DeviceResourceSampler()
+    private var resourceTimer: Timer?
     private var logLines: [String] = []
     private var logRefreshPending = false
     @objc private dynamic weak var logPage: TaskLogController?
@@ -212,6 +216,9 @@ final class DistributionBuildController: TableController {
             if content.row == .liveLog {
                 return self?.liveLogCell
             }
+            if content.row == .resources {
+                return self?.resourceCell
+            }
             let cell = tableView.dequeueReusableCell(withIdentifier: "Build", for: indexPath)
             self?.configure(cell, value: content)
             return cell
@@ -224,6 +231,32 @@ final class DistributionBuildController: TableController {
             }
         }
         start()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        startResourceMonitoring()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopResourceMonitoring()
+    }
+
+    private func startResourceMonitoring() {
+        stopResourceMonitoring()
+        resourceCell.update(resourceMonitor.sample())
+        resourceTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.resourceCell.update(self.resourceMonitor.sample())
+            }
+        }
+    }
+
+    private func stopResourceMonitoring() {
+        resourceTimer?.invalidate()
+        resourceTimer = nil
     }
 
     // MARK: - Rows
@@ -242,7 +275,7 @@ final class DistributionBuildController: TableController {
         cell.accessibilityTraits = .staticText
         cell.accessibilityValue = nil
         switch value.row {
-        case .stage, .liveLog:
+        case .stage, .liveLog, .resources:
             break
         case .outcome:
             content.textProperties.numberOfLines = 0
@@ -310,7 +343,7 @@ final class DistributionBuildController: TableController {
                 sections.append((.outcome, rows))
             }
         }
-        sections.append((.log, [RowContent(row: .liveLog)]))
+        sections.append((.log, [RowContent(row: .liveLog), RowContent(row: .resources)]))
         dataSource.update(sections, reconfigure: true)
     }
 
@@ -655,5 +688,202 @@ private final class LiveBuildLogCell: UITableViewCell {
             let maxOffsetY = max(0, textView.contentSize.height - textView.bounds.height)
             textView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
         }
+    }
+}
+
+/// Live system-wide CPU and memory sampler using Mach host statistics
+/// (`HOST_CPU_LOAD_INFO` + `HOST_VM_INFO64`), zero heap allocation per tick.
+private struct DeviceResourceSample {
+    let cpuFraction: Double?
+    let memoryUsedBytes: UInt64
+    let memoryTotalBytes: UInt64
+
+    var memoryFraction: Double {
+        guard memoryTotalBytes > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(memoryUsedBytes) / Double(memoryTotalBytes)))
+    }
+}
+
+private struct DeviceResourceSampler {
+    private var previousTicks: (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)?
+
+    mutating func sample() -> DeviceResourceSample {
+        let cpu = sampleCPU()
+        let (used, total) = sampleMemory()
+        return DeviceResourceSample(
+            cpuFraction: cpu,
+            memoryUsedBytes: used,
+            memoryTotalBytes: total,
+        )
+    }
+
+    private mutating func sampleCPU() -> Double? {
+        var load = host_cpu_load_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr = withUnsafeMutablePointer(to: &load) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        let current = (load.cpu_ticks.0, load.cpu_ticks.1, load.cpu_ticks.2, load.cpu_ticks.3)
+        defer { previousTicks = current }
+        guard let prev = previousTicks else { return nil }
+        let dUser = UInt64(current.0 &- prev.user)
+        let dSys = UInt64(current.1 &- prev.system)
+        let dIdle = UInt64(current.2 &- prev.idle)
+        let dNice = UInt64(current.3 &- prev.nice)
+        let total = dUser + dSys + dIdle + dNice
+        guard total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(dUser + dSys + dNice) / Double(total)))
+    }
+
+    private func sampleMemory() -> (used: UInt64, total: UInt64) {
+        let total = ProcessInfo.processInfo.physicalMemory
+        var vm = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr = withUnsafeMutablePointer(to: &vm) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return (0, total) }
+        let pageSize = UInt64(vm_kernel_page_size)
+        let internalPages = UInt64(vm.internal_page_count)
+        let purgeablePages = UInt64(vm.purgeable_count)
+        let appPages = internalPages > purgeablePages ? (internalPages - purgeablePages) : 0
+        let wiredPages = UInt64(vm.wire_count)
+        let compressedPages = UInt64(vm.compressor_page_count)
+        let used = min(total, (appPages + wiredPages + compressedPages) * pageSize)
+        return (used, total)
+    }
+}
+
+/// Compact live CPU & Memory gauge row placed directly beneath the inline
+/// build log. Updates in place once per second without diffing the table.
+private final class BuildResourceCell: UITableViewCell {
+    private let cpuValueLabel = UILabel()
+    private let cpuBar = UIProgressView(progressViewStyle: .default)
+    private let memValueLabel = UILabel()
+    private let memBar = UIProgressView(progressViewStyle: .default)
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+        isAccessibilityElement = true
+        accessibilityLabel = String(localized: "System Resources")
+        accessibilityTraits = .updatesFrequently
+
+        let cpuColumn = makeMetricColumn(
+            symbol: "cpu",
+            title: String(localized: "CPU"),
+            valueLabel: cpuValueLabel,
+            progressBar: cpuBar,
+        )
+        let memColumn = makeMetricColumn(
+            symbol: "memorychip",
+            title: String(localized: "Memory"),
+            valueLabel: memValueLabel,
+            progressBar: memBar,
+        )
+
+        let stack = UIStackView(arrangedSubviews: [cpuColumn, memColumn])
+        stack.axis = .horizontal
+        stack.spacing = 16
+        stack.distribution = .fillEqually
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("Use init(style:reuseIdentifier:)")
+    }
+
+    private func makeMetricColumn(
+        symbol: String,
+        title: String,
+        valueLabel: UILabel,
+        progressBar: UIProgressView,
+    ) -> UIView {
+        let icon = UIImageView(image: UIImage(systemName: symbol))
+        icon.tintColor = .secondaryLabel
+        icon.contentMode = .scaleAspectFit
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 14),
+            icon.heightAnchor.constraint(equalToConstant: 14),
+        ])
+
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .preferredFont(forTextStyle: .caption1)
+        titleLabel.textColor = .secondaryLabel
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        valueLabel.font = .monospacedDigitSystemFont(
+            ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize,
+            weight: .medium,
+        )
+        valueLabel.textColor = .label
+        valueLabel.textAlignment = .right
+        valueLabel.adjustsFontSizeToFitWidth = true
+        valueLabel.minimumScaleFactor = 0.8
+        valueLabel.text = "—"
+
+        let header = UIStackView(arrangedSubviews: [icon, titleLabel, valueLabel])
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 4
+
+        progressBar.trackTintColor = .systemFill
+        progressBar.progress = 0
+        progressBar.layer.cornerRadius = 2
+        progressBar.clipsToBounds = true
+        progressBar.translatesAutoresizingMaskIntoConstraints = false
+        progressBar.heightAnchor.constraint(equalToConstant: 4).isActive = true
+
+        let col = UIStackView(arrangedSubviews: [header, progressBar])
+        col.axis = .vertical
+        col.spacing = 6
+        return col
+    }
+
+    func update(_ sample: DeviceResourceSample) {
+        let cpuText: String
+        if let cpu = sample.cpuFraction {
+            let pct = Int((cpu * 100).rounded())
+            cpuText = "\(pct)%"
+            cpuBar.setProgress(Float(cpu), animated: true)
+            cpuBar.progressTintColor = Self.tint(for: cpu, warn: 0.65, critical: 0.85)
+        } else {
+            cpuText = "—"
+            cpuBar.setProgress(0, animated: false)
+            cpuBar.progressTintColor = .systemGreen
+        }
+        cpuValueLabel.text = cpuText
+
+        let memFrac = sample.memoryFraction
+        let usedGB = Double(sample.memoryUsedBytes) / 1_073_741_824.0
+        let totalGB = Double(sample.memoryTotalBytes) / 1_073_741_824.0
+        let memText = String(format: "%.1f / %.1f GB", usedGB, totalGB)
+        memValueLabel.text = memText
+        memBar.setProgress(Float(memFrac), animated: true)
+        memBar.progressTintColor = Self.tint(for: memFrac, warn: 0.65, critical: 0.82)
+
+        accessibilityValue = "\(String(localized: "CPU")) \(cpuText), \(String(localized: "Memory")) \(memText)"
+    }
+
+    private static func tint(for fraction: Double, warn: Double, critical: Double) -> UIColor {
+        if fraction >= critical { return .systemRed }
+        if fraction >= warn { return .systemOrange }
+        return .systemGreen
     }
 }
