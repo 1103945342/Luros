@@ -1,13 +1,6 @@
 name: Android VM Runtime (Kernarium Linux 6.18 iOS 17 Backport Beta)
 
 on:
-  push:
-    branches:
-      - feat/android-local-runtime
-      - main
-    paths:
-      - ".github/workflows/android-kernarium-ios17.yml"
-      - "Tools/KernariumiOS17/**"
   workflow_dispatch:
     inputs:
       publish_release:
@@ -47,8 +40,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/build/kernarium-ios17-dist"
+          LOG="$RUNNER_TEMP/kernarium-build.log"
+          set +e
           bash Tools/KernariumiOS17/build-kernarium-ios17.sh \
-            "$GITHUB_WORKSPACE/build/kernarium-ios17-dist/luros-kernarium-ios17-arm64.tar.zst"
+            "$GITHUB_WORKSPACE/build/kernarium-ios17-dist/luros-kernarium-ios17-arm64.tar.zst" 2>&1 | tee "$LOG"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            summary="$(tail -n 30 "$LOG" | tr '\r\n' ' ' | sed 's/  */ /g' | cut -c1-1800)"
+            echo "::error::Kernarium iOS 17 build failed (rc=$rc): $summary"
+            exit "$rc"
+          fi
 
       - name: Upload Kernarium iOS 17 artifact
         uses: actions/upload-artifact@v4
@@ -62,7 +64,7 @@ jobs:
   publish-release:
     name: Publish Kernarium iOS 17 Beta to android-vm-runtime
     needs: [build-kernarium-ios17]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+    if: ${{ inputs.publish_release }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

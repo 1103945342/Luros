@@ -50,8 +50,17 @@ jobs:
           set -euo pipefail
           export PATH="$(brew --prefix bison)/bin:$(brew --prefix gettext)/bin:$PATH"
           mkdir -p "$GITHUB_WORKSPACE/build/qemu-ios-dist"
+          LOG="$RUNNER_TEMP/qemu-build.log"
+          set +e
           bash Tools/QEMUiOS/build-ios-qemu.sh \
-            "$GITHUB_WORKSPACE/build/qemu-ios-dist/luros-qemu-aarch64-ios-arm64.tar.zst"
+            "$GITHUB_WORKSPACE/build/qemu-ios-dist/luros-qemu-aarch64-ios-arm64.tar.zst" 2>&1 | tee "$LOG"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            summary="$(tail -n 30 "$LOG" | tr '\r\n' ' ' | sed 's/  */ /g' | cut -c1-1800)"
+            echo "::error::QEMU iOS build failed (rc=$rc): $summary"
+            exit "$rc"
+          fi
 
       - name: Upload QEMU iOS artifact
         uses: actions/upload-artifact@v4

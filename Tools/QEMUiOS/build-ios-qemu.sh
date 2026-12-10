@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Cross-compiles standalone `qemu-system-aarch64` (TCG JIT, VNC, SLIRP,
 # virtio-gpu-pci, UEFI edk2-aarch64-code.fd) for jailbroken iOS arm64 (16.0+)
-# on a macOS host using UTM's pinned open-source dependency versions.
+# on a macOS host using UTM's pinned open-source dependency versions and patches.
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 OUT_TAR="${1:-$PWD/build/qemu-ios-dist/luros-qemu-aarch64-ios-arm64.tar.zst}"
@@ -11,12 +11,26 @@ OUT_DIR="$(dirname "$OUT_TAR")"
 
 WORK_ROOT="${RUNNER_TEMP:-$PWD/build}/qemu-ios-work"
 SRC_CACHE="$WORK_ROOT/src"
+PATCH_CACHE="$WORK_ROOT/patches"
+HOST_BIN="$WORK_ROOT/host-bin"
 BUILD_ROOT="$WORK_ROOT/build"
 PREFIX="$WORK_ROOT/sysroot"
 STAGE="$WORK_ROOT/stage"
 
-rm -rf "${BUILD_ROOT:?}" "${PREFIX:?}" "${STAGE:?}"
-mkdir -p "$SRC_CACHE" "$BUILD_ROOT" "$PREFIX/lib/pkgconfig" "$PREFIX/include" "$STAGE/bin" "$STAGE/lib" "$STAGE/share/qemu" "$OUT_DIR"
+rm -rf "${BUILD_ROOT:?}" "${PREFIX:?}" "${STAGE:?}" "${HOST_BIN:?}"
+mkdir -p "$SRC_CACHE" "$PATCH_CACHE" "$HOST_BIN" "$BUILD_ROOT" \
+    "$PREFIX/lib/pkgconfig" "$PREFIX/include" \
+    "$STAGE/bin" "$STAGE/lib" "$STAGE/share/qemu" "$OUT_DIR"
+
+REAL_PKG_CONFIG="$(command -v pkg-config)"
+cat > "$HOST_BIN/pkg-config" <<EOF
+#!/bin/sh
+exec env PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" "$REAL_PKG_CONFIG" "\$@"
+EOF
+chmod +x "$HOST_BIN/pkg-config"
+export PKG_CONFIG="$HOST_BIN/pkg-config"
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 
 IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
@@ -29,15 +43,15 @@ IOS_STRIP="$(xcrun --sdk iphoneos --find strip)"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 TARGET_TRIPLE="-target arm64-apple-ios16.0"
+COMPAT_CFLAGS="-Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-function-pointer-types -Wno-unused-command-line-argument"
 ARCH_FLAGS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=16.0 $TARGET_TRIPLE -O2"
-CROSS_CFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC"
-CROSS_CXXFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC"
+CROSS_CFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC $COMPAT_CFLAGS"
+CROSS_CXXFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC -Wno-unused-command-line-argument"
 CROSS_LDFLAGS="$ARCH_FLAGS -L$PREFIX/lib"
 
-export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
-export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 export ac_cv_func_pipe2=no
 export ac_cv_func_dup3=no
+export gl_cv_onwards_func_strchrnul=future
 
 # Copy macOS IOKit/libkern headers into sysroot include (UTM approach) so QEMU's
 # block/darwin probing builds cleanly targeting iPhoneOS.
@@ -79,8 +93,8 @@ ar = '$IOS_AR'
 nm = '$IOS_NM'
 ranlib = '$IOS_RANLIB'
 strip = '$IOS_STRIP'
-pkgconfig = 'pkg-config'
-pkg-config = 'pkg-config'
+pkgconfig = '$HOST_BIN/pkg-config'
+pkg-config = '$HOST_BIN/pkg-config'
 python = '$(command -v python3)'
 glib-mkenums = '$(command -v glib-mkenums || echo glib-mkenums)'
 glib-compile-resources = '$(command -v glib-compile-resources || echo glib-compile-resources)'
@@ -94,9 +108,9 @@ cpu = 'arm64'
 endian = 'little'
 
 [built-in options]
-c_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC']
-cpp_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC']
-objc_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC']
+c_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC', '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-Wno-unused-command-line-argument']
+cpp_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC', '-Wno-unused-command-line-argument']
+objc_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC', '-Wno-unused-command-line-argument']
 c_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
 cpp_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
 objc_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
@@ -129,16 +143,27 @@ fetch_and_unpack() {
     local dir="$BUILD_ROOT/$name"
     rm -rf "${dir:?}"
     tar -xf "$archive" -C "$BUILD_ROOT"
+
+    case "$name" in
+        gettext-0.22.5|glib-2.83.0|pixman-0.38.0|libslirp-v4.9.1|qemu-10.0.12-utm)
+            local pfile="$PATCH_CACHE/${name}.patch"
+            echo "=== Applying UTM patch ${name}.patch ===" >&2
+            curl -fsSL --retry 4 --retry-delay 3 \
+                "https://raw.githubusercontent.com/utmapp/UTM/main/patches/${name}.patch" \
+                -o "$pfile"
+            patch -d "$dir" -p1 < "$pfile" >&2
+            ;;
+    esac
+
     echo "$dir"
 }
 
 run_autotools() {
     local dir="$1"
     shift
-    echo "=== Building $(basename "$dir") ==="
-    mkdir -p "$dir/build-ios"
+    echo "=== Autotools building $(basename "$dir") ==="
     (
-        cd "$dir/build-ios"
+        cd "$dir"
         export CC="$IOS_CLANG"
         export CXX="$IOS_CXX"
         export AR="$IOS_AR"
@@ -147,7 +172,7 @@ run_autotools() {
         export CFLAGS="$CROSS_CFLAGS"
         export CXXFLAGS="$CROSS_CXXFLAGS"
         export LDFLAGS="$CROSS_LDFLAGS"
-        ../configure --prefix="$PREFIX" --host=aarch64-apple-darwin --disable-shared --enable-static "$@"
+        ./configure --prefix="$PREFIX" --host=aarch64-apple-darwin --disable-shared --enable-static "$@"
         make -j"$NCPU"
         make install
     )
@@ -176,6 +201,7 @@ rm -rf "${UCONTEXT_DIR:?}"
 git clone "$LIBUCONTEXT_REPO" "$UCONTEXT_DIR"
 git -C "$UCONTEXT_DIR" checkout "$LIBUCONTEXT_COMMIT"
 run_meson "$CROSS_IOS" "$UCONTEXT_DIR" -Dfreestanding=true
+test -f "$PREFIX/lib/libucontext.a"
 
 # 2. libffi
 FFI_DIR="$(fetch_and_unpack "$FFI_URL")"
@@ -187,7 +213,9 @@ run_autotools "$ICONV_DIR"
 
 # 4. gettext runtime (intl only)
 GETTEXT_DIR="$(fetch_and_unpack "$GETTEXT_URL")"
-run_autotools "$GETTEXT_DIR/gettext-runtime" --disable-java --disable-csharp --without-emacs
+run_autotools "$GETTEXT_DIR/gettext-runtime" \
+    --disable-java --disable-csharp --without-emacs \
+    --with-libiconv-prefix="$PREFIX"
 
 # 5. glib (uses system='ios' cross file)
 GLIB_DIR="$(fetch_and_unpack "$GLIB_URL")"
@@ -215,13 +243,15 @@ echo "=== Building QEMU (aarch64-softmmu) ==="
     export OBJC="$IOS_CLANG"
     export AR="$IOS_AR"
     export RANLIB="$IOS_RANLIB"
-    export CFLAGS="$CROSS_CFLAGS -Wno-unused-command-line-argument -D_FORTIFY_SOURCE=0"
-    export CXXFLAGS="$CROSS_CXXFLAGS -Wno-unused-command-line-argument -D_FORTIFY_SOURCE=0"
-    export OBJCFLAGS="$CROSS_CFLAGS -Wno-unused-command-line-argument"
+    export PKG_CONFIG="$HOST_BIN/pkg-config"
+    export CFLAGS="$CROSS_CFLAGS -D_FORTIFY_SOURCE=0"
+    export CXXFLAGS="$CROSS_CXXFLAGS -D_FORTIFY_SOURCE=0"
+    export OBJCFLAGS="$CROSS_CFLAGS"
     export LDFLAGS="$CROSS_LDFLAGS -framework Foundation -framework CoreFoundation"
     ../configure \
         --prefix="$PREFIX" \
         --cross-prefix="" \
+        --pkg-config="$HOST_BIN/pkg-config" \
         --cpu=aarch64 \
         --target-list=aarch64-softmmu \
         --enable-tcg \
