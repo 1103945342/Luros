@@ -32,6 +32,19 @@ export PKG_CONFIG="$HOST_BIN/pkg-config"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 
+cat > "$PREFIX/lib/pkgconfig/zlib.pc" <<'EOF'
+prefix=/usr
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: zlib
+Description: zlib compression library (iPhoneOS SDK)
+Version: 1.2.12
+Libs: -lz
+Cflags:
+EOF
+
 IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
 IOS_CLANG="$(xcrun --sdk iphoneos --find clang)"
@@ -46,6 +59,7 @@ NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 TARGET_TRIPLE="-target arm64-apple-ios16.0"
 COMPAT_CFLAGS="-Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-function-pointer-types -Wno-unused-command-line-argument"
 ARCH_FLAGS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=16.0 $TARGET_TRIPLE -O2"
+CROSS_CPPFLAGS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=16.0 $TARGET_TRIPLE -I$PREFIX/include"
 CROSS_CFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC $COMPAT_CFLAGS"
 CROSS_CXXFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC -Wno-unused-command-line-argument"
 CROSS_LDFLAGS="$ARCH_FLAGS -L$PREFIX/lib"
@@ -172,10 +186,12 @@ run_autotools() {
     (
         cd "$dir"
         export CC="$IOS_CLANG"
+        export CPP="$IOS_CLANG -E"
         export CXX="$IOS_CXX"
         export AR="$IOS_AR"
         export RANLIB="$IOS_RANLIB"
         export STRIP="$IOS_STRIP"
+        export CPPFLAGS="$CROSS_CPPFLAGS"
         export CFLAGS="$CROSS_CFLAGS"
         export CXXFLAGS="$CROSS_CXXFLAGS"
         export LDFLAGS="$CROSS_LDFLAGS"
@@ -246,13 +262,14 @@ echo "=== Building QEMU (aarch64-softmmu) ==="
 (
     cd "$QEMU_BUILD"
     export CC="$IOS_CLANG"
+    export CPP="$IOS_CLANG -E"
     export CXX="$IOS_CXX"
     export OBJC="$IOS_CLANG"
     export OBJCC="$IOS_CLANG"
     export AR="$IOS_AR"
     export RANLIB="$IOS_RANLIB"
     export PKG_CONFIG="$HOST_BIN/pkg-config"
-    export CPPFLAGS="$CROSS_CFLAGS"
+    export CPPFLAGS="$CROSS_CPPFLAGS"
     export CFLAGS="$CROSS_CFLAGS -D_FORTIFY_SOURCE=0"
     export CXXFLAGS="$CROSS_CXXFLAGS -D_FORTIFY_SOURCE=0"
     export OBJCFLAGS="$CROSS_CFLAGS"
