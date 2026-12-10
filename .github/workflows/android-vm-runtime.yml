@@ -81,7 +81,7 @@ jobs:
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" -ne 0 ]; then
-            summary="$(tail -n 30 "$LOG" | tr '\r\n' ' ' | sed 's/  */ /g' | cut -c1-1800)"
+            summary="$(tail -n 45 "$LOG" | tr '\r\n' ' ' | sed 's/  */ /g' | cut -c1-2400)"
             echo "::error::QEMU iOS build failed (rc=$rc): $summary"
             exit "$rc"
           fi

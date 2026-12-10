@@ -25,7 +25,7 @@ mkdir -p "$SRC_CACHE" "$PATCH_CACHE" "$HOST_BIN" "$BUILD_ROOT" \
 REAL_PKG_CONFIG="$(command -v pkg-config || command -v pkgconf)"
 cat > "$HOST_BIN/pkg-config" <<EOF
 #!/bin/sh
-exec env PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" "$REAL_PKG_CONFIG" "\$@"
+exec env PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" "$REAL_PKG_CONFIG" --static "\$@"
 EOF
 chmod +x "$HOST_BIN/pkg-config"
 export PKG_CONFIG="$HOST_BIN/pkg-config"
@@ -62,7 +62,7 @@ ARCH_FLAGS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=16.0 $TARGET_T
 CROSS_CPPFLAGS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=16.0 $TARGET_TRIPLE -I$PREFIX/include"
 CROSS_CFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC $COMPAT_CFLAGS"
 CROSS_CXXFLAGS="$ARCH_FLAGS -I$PREFIX/include -fPIC -Wno-unused-command-line-argument"
-CROSS_LDFLAGS="$ARCH_FLAGS -L$PREFIX/lib"
+CROSS_LDFLAGS="$ARCH_FLAGS -L$PREFIX/lib -liconv -framework CoreFoundation"
 
 export ac_cv_func_pipe2=no
 export ac_cv_func_dup3=no
@@ -132,9 +132,9 @@ endian = 'little'
 c_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC', '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-Wno-unused-command-line-argument']
 cpp_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC', '-Wno-unused-command-line-argument']
 objc_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-O2', '-I$PREFIX/include', '-fPIC', '-Wno-unused-command-line-argument']
-c_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
-cpp_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
-objc_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib']
+c_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib', '-liconv', '-framework', 'CoreFoundation']
+cpp_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib', '-liconv', '-framework', 'CoreFoundation']
+objc_link_args = ['-arch', 'arm64', '-isysroot', '$IOS_SDK', '-miphoneos-version-min=16.0', '-target', 'arm64-apple-ios16.0', '-L$PREFIX/lib', '-liconv', '-framework', 'CoreFoundation']
 
 [properties]
 needs_exe_wrapper = true
@@ -239,6 +239,9 @@ GETTEXT_DIR="$(fetch_and_unpack "$GETTEXT_URL")"
 run_autotools "$GETTEXT_DIR/gettext-runtime" \
     --disable-java --disable-csharp --without-emacs \
     --with-libiconv-prefix="$PREFIX"
+printf '#include <libintl.h>\nint main(void){return ngettext("a","b",1)==0;}\n' | \
+    "$IOS_CLANG" $CROSS_CFLAGS -x c - -o "$WORK_ROOT/test-intl" -lintl $CROSS_LDFLAGS
+rm -f "$WORK_ROOT/test-intl"
 
 # 5. glib (uses system='ios' cross file)
 GLIB_DIR="$(fetch_and_unpack "$GLIB_URL")"
