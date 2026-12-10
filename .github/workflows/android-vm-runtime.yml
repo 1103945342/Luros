@@ -41,16 +41,38 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install \
-            meson ninja pkg-config gettext glib bison autoconf automake libtool ldid zstd || \
-            (brew update && HOMEBREW_NO_INSTALL_CLEANUP=1 brew install \
-              meson ninja pkg-config gettext glib bison autoconf automake libtool ldid zstd)
+          TOOLS_BIN="$RUNNER_TEMP/tools/bin"
+          mkdir -p "$TOOLS_BIN"
+          PY_USER_BIN="$(python3 -m site --user-base)/bin"
+          export PATH="$TOOLS_BIN:$PY_USER_BIN:$PATH"
+          echo "$TOOLS_BIN" >> "$GITHUB_PATH"
+          echo "$PY_USER_BIN" >> "$GITHUB_PATH"
+
+          PIP_PKGS=(meson packaging)
+          if ! command -v ninja >/dev/null 2>&1; then
+            PIP_PKGS+=(ninja)
+          fi
+          python3 -m pip install --user --break-system-packages "${PIP_PKGS[@]}"
+
+          LDID_ARCH="x86_64"
+          if [ "$(uname -m)" = "arm64" ]; then
+            LDID_ARCH="arm64"
+          fi
+          curl -fsSL --retry 4 --retry-delay 3 \
+            "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${LDID_ARCH}" \
+            -o "$TOOLS_BIN/ldid"
+          chmod +x "$TOOLS_BIN/ldid"
+
+          echo "meson: $(meson --version)"
+          echo "ninja: $(ninja --version)"
+          echo "pkg-config: $(command -v pkg-config || command -v pkgconf)"
+          echo "zstd: $(zstd --version)"
+          ls -lh "$TOOLS_BIN/ldid"
 
       - name: Cross-compile & sign qemu-system-aarch64 for iOS arm64
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$(brew --prefix bison)/bin:$(brew --prefix gettext)/bin:$PATH"
           mkdir -p "$GITHUB_WORKSPACE/build/qemu-ios-dist"
           LOG="$RUNNER_TEMP/qemu-build.log"
           set +e

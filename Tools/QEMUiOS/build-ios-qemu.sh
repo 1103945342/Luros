@@ -22,7 +22,7 @@ mkdir -p "$SRC_CACHE" "$PATCH_CACHE" "$HOST_BIN" "$BUILD_ROOT" \
     "$PREFIX/lib/pkgconfig" "$PREFIX/include" \
     "$STAGE/bin" "$STAGE/lib" "$STAGE/share/qemu" "$OUT_DIR"
 
-REAL_PKG_CONFIG="$(command -v pkg-config)"
+REAL_PKG_CONFIG="$(command -v pkg-config || command -v pkgconf)"
 cat > "$HOST_BIN/pkg-config" <<EOF
 #!/bin/sh
 exec env PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" "$REAL_PKG_CONFIG" "\$@"
@@ -97,8 +97,14 @@ strip = '$IOS_STRIP'
 pkgconfig = '$HOST_BIN/pkg-config'
 pkg-config = '$HOST_BIN/pkg-config'
 python = '$(command -v python3)'
-glib-mkenums = '$(command -v glib-mkenums || echo glib-mkenums)'
-glib-compile-resources = '$(command -v glib-compile-resources || echo glib-compile-resources)'
+EOF
+    if command -v glib-mkenums >/dev/null 2>&1; then
+        echo "glib-mkenums = '$(command -v glib-mkenums)'" >> "$cross_path"
+    fi
+    if command -v glib-compile-resources >/dev/null 2>&1; then
+        echo "glib-compile-resources = '$(command -v glib-compile-resources)'" >> "$cross_path"
+    fi
+    cat >> "$cross_path" <<EOF
 
 [host_machine]
 system = '$sys_name'
@@ -220,7 +226,7 @@ run_autotools "$GETTEXT_DIR/gettext-runtime" \
 
 # 5. glib (uses system='ios' cross file)
 GLIB_DIR="$(fetch_and_unpack "$GLIB_URL")"
-run_meson "$CROSS_IOS" "$GLIB_DIR" -Dtests=false -Ddtrace=disabled -Dlibmount=disabled -Dselinux=disabled
+run_meson "$CROSS_IOS" "$GLIB_DIR" -Dtests=false -Ddtrace=disabled -Dlibmount=disabled -Dselinux=disabled -Dnls=disabled
 
 # 6. pixman
 PIXMAN_DIR="$(fetch_and_unpack "$PIXMAN_URL")"
@@ -258,6 +264,8 @@ echo "=== Building QEMU (aarch64-softmmu) ==="
         --cxx="$IOS_CXX" \
         --objc="$IOS_CLANG" \
         --host-cc="$HOST_CLANG" \
+        --python="$(command -v python3)" \
+        --meson="$(command -v meson)" \
         --pkg-config="$HOST_BIN/pkg-config" \
         --cpu=aarch64 \
         --target-list=aarch64-softmmu \
