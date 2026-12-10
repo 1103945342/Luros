@@ -282,11 +282,9 @@ echo "=== Building QEMU (aarch64-softmmu) ==="
         --cross-prefix="" \
         --cc="$IOS_CLANG" \
         --cxx="$IOS_CXX" \
-        --objc="$IOS_CLANG" \
+        --objcc="$IOS_CLANG" \
         --host-cc="$HOST_CLANG" \
         --python="$(command -v python3)" \
-        --meson="$(command -v meson)" \
-        --pkg-config="$HOST_BIN/pkg-config" \
         --cpu=aarch64 \
         --target-list=aarch64-softmmu \
         --enable-tcg \
