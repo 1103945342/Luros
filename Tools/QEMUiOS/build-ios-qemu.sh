@@ -53,7 +53,7 @@ IOS_AR="$(xcrun --sdk iphoneos --find ar)"
 IOS_NM="$(xcrun --sdk iphoneos --find nm)"
 IOS_RANLIB="$(xcrun --sdk iphoneos --find ranlib)"
 IOS_STRIP="$(xcrun --sdk iphoneos --find strip)"
-HOST_CLANG="$(xcrun --sdk macosx --find clang)"
+HOST_CLANG="/usr/bin/clang"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 TARGET_TRIPLE="-target arm64-apple-ios16.0"
@@ -264,19 +264,12 @@ mkdir -p "$QEMU_BUILD"
 echo "=== Building QEMU (aarch64-softmmu) ==="
 (
     cd "$QEMU_BUILD"
-    export CC="$IOS_CLANG"
-    export CPP="$IOS_CLANG -E"
-    export CXX="$IOS_CXX"
-    export OBJC="$IOS_CLANG"
-    export OBJCC="$IOS_CLANG"
+    unset CC CPP CXX OBJC OBJCC CPPFLAGS CFLAGS CXXFLAGS OBJCFLAGS LDFLAGS SDKROOT
     export AR="$IOS_AR"
+    export NM="$IOS_NM"
     export RANLIB="$IOS_RANLIB"
+    export STRIP="$IOS_STRIP"
     export PKG_CONFIG="$HOST_BIN/pkg-config"
-    export CPPFLAGS="$CROSS_CPPFLAGS"
-    export CFLAGS="$CROSS_CFLAGS -D_FORTIFY_SOURCE=0"
-    export CXXFLAGS="$CROSS_CXXFLAGS -D_FORTIFY_SOURCE=0"
-    export OBJCFLAGS="$CROSS_CFLAGS"
-    export LDFLAGS="$CROSS_LDFLAGS -framework Foundation -framework CoreFoundation"
     ../configure \
         --prefix="$PREFIX" \
         --cross-prefix="" \
