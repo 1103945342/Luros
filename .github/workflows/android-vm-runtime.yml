@@ -8,7 +8,6 @@ on:
     tags:
       - "android-vm-runtime*"
     paths:
-      - ".github/workflows/android-vm-runtime.yml"
       - "Tools/QEMUiOS/**"
   workflow_dispatch:
     inputs:
@@ -117,8 +116,11 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh dist
-          gh release view android-vm-runtime >/dev/null 2>&1 || \
-            gh release create android-vm-runtime --prerelease \
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release view android-vm-runtime --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create android-vm-runtime --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" --prerelease \
               --title "Android VM Runtime (QEMU ARM64 for iOS)" \
               --notes "Optional downloadable QEMU aarch64 VM engine + UEFI firmware for Luros."
-          gh release upload android-vm-runtime dist/luros-qemu-aarch64-ios-arm64.tar.zst dist/SHA256SUMS --clobber
+          gh release upload android-vm-runtime --repo "${{ github.repository }}" \
+            dist/luros-qemu-aarch64-ios-arm64.tar.zst dist/SHA256SUMS --clobber

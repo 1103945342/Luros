@@ -1,0 +1,59 @@
+name: Publish Android VM Runtime Release
+
+on:
+  push:
+    branches:
+      - feat/android-local-runtime
+      - main
+    paths:
+      - ".github/workflows/publish-android-vm-release.yml"
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Successful QEMU build workflow run ID containing luros-qemu-aarch64-ios-arm64"
+        type: string
+        default: "48465527396"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    name: Publish built QEMU iOS artifact to android-vm-runtime
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download built QEMU iOS artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${{ inputs.run_id || '48465527396' }}"
+          rm -rf dist
+          mkdir -p dist
+          gh run download "$RUN_ID" \
+            --repo "${{ github.repository }}" \
+            --name luros-qemu-aarch64-ios-arm64 \
+            --dir dist
+
+      - name: Verify checksum & upload to android-vm-runtime GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${{ inputs.run_id || '48465527396' }}"
+          ls -lh dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release view android-vm-runtime --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create android-vm-runtime \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --prerelease \
+              --title "Android VM Runtime (QEMU ARM64 for iOS)" \
+              --notes "Optional downloadable QEMU aarch64 VM engine + UEFI firmware for Luros (built in CI run ${RUN_ID})."
+          gh release upload android-vm-runtime \
+            --repo "${{ github.repository }}" \
+            dist/luros-qemu-aarch64-ios-arm64.tar.zst dist/SHA256SUMS --clobber
