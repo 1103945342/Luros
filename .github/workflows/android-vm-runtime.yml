@@ -27,7 +27,7 @@ concurrency:
 jobs:
   build-qemu-ios:
     name: Build iOS ARM64 QEMU (aarch64-softmmu)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
 
     steps:
@@ -41,8 +41,10 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          brew update
-          brew install meson ninja pkg-config gettext glib bison autoconf automake libtool ldid zstd
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install \
+            meson ninja pkg-config gettext glib bison autoconf automake libtool ldid zstd || \
+            (brew update && HOMEBREW_NO_INSTALL_CLEANUP=1 brew install \
+              meson ninja pkg-config gettext glib bison autoconf automake libtool ldid zstd)
 
       - name: Cross-compile & sign qemu-system-aarch64 for iOS arm64
         shell: bash

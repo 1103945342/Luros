@@ -40,6 +40,7 @@ IOS_AR="$(xcrun --sdk iphoneos --find ar)"
 IOS_NM="$(xcrun --sdk iphoneos --find nm)"
 IOS_RANLIB="$(xcrun --sdk iphoneos --find ranlib)"
 IOS_STRIP="$(xcrun --sdk iphoneos --find strip)"
+HOST_CLANG="$(xcrun --sdk macosx --find clang)"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 TARGET_TRIPLE="-target arm64-apple-ios16.0"
@@ -241,9 +242,11 @@ echo "=== Building QEMU (aarch64-softmmu) ==="
     export CC="$IOS_CLANG"
     export CXX="$IOS_CXX"
     export OBJC="$IOS_CLANG"
+    export OBJCC="$IOS_CLANG"
     export AR="$IOS_AR"
     export RANLIB="$IOS_RANLIB"
     export PKG_CONFIG="$HOST_BIN/pkg-config"
+    export CPPFLAGS="$CROSS_CFLAGS"
     export CFLAGS="$CROSS_CFLAGS -D_FORTIFY_SOURCE=0"
     export CXXFLAGS="$CROSS_CXXFLAGS -D_FORTIFY_SOURCE=0"
     export OBJCFLAGS="$CROSS_CFLAGS"
@@ -251,6 +254,10 @@ echo "=== Building QEMU (aarch64-softmmu) ==="
     ../configure \
         --prefix="$PREFIX" \
         --cross-prefix="" \
+        --cc="$IOS_CLANG" \
+        --cxx="$IOS_CXX" \
+        --objc="$IOS_CLANG" \
+        --host-cc="$HOST_CLANG" \
         --pkg-config="$HOST_BIN/pkg-config" \
         --cpu=aarch64 \
         --target-list=aarch64-softmmu \
@@ -259,6 +266,11 @@ echo "=== Building QEMU (aarch64-softmmu) ==="
         --enable-slirp \
         --enable-ucontext \
         --with-coroutine=libucontext \
+        --disable-hvf \
+        --extra-cflags="$CROSS_CFLAGS -D_FORTIFY_SOURCE=0" \
+        --extra-cxxflags="$CROSS_CXXFLAGS -D_FORTIFY_SOURCE=0" \
+        --extra-objcflags="$CROSS_CFLAGS" \
+        --extra-ldflags="$CROSS_LDFLAGS -framework Foundation -framework CoreFoundation" \
         --disable-cocoa \
         --disable-sdl \
         --disable-gtk \
