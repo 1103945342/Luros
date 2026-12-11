@@ -252,7 +252,7 @@ final class PetHUDSupervisor: @unchecked Sendable {
         let args = [executable, interactive ? "--pet-hud-touch" : "--pet-hud"]
         let env = [
             "HOME=\(home)",
-            "TMPDIR=\(tmpDir)",
+            "TMPDIR=\(LurosControlDirectory.temporaryDirectoryEnvironmentValue(tmpDir))",
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
         ]
 

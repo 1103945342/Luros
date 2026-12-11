@@ -39,6 +39,13 @@ public enum LurosControlDirectory {
         pluginHostSocketName,
     ]
 
+    /// Single-instance lock filenames checked before legacy cleanup unlinks
+    /// anything from an existing directory.
+    public static let lockEntryNames = [
+        petHUDLockName,
+        pluginHostLockName,
+    ]
+
     /// Legacy directories outside the bootstrap used by 1.0.x or experimental
     /// `/var/tmp` builds. Kept only so startup removes them safely.
     public static let legacyLocations: [(parent: String, token: String)] = [
@@ -106,8 +113,15 @@ public enum LurosControlDirectory {
         "\(normalizedHome(home ?? processMobileHome()))/tmp"
     }
 
-    /// Ensures `<home>/tmp` exists (0700, owned by `uid`, never following a
-    /// symlink). Safe to call from both `root` (`lurosd`) and `mobile` (`Luros`).
+    /// Formats a `TMPDIR` path with a trailing slash (matching Darwin's
+    /// convention and shell helpers like `${TMPDIR:?}stage.XXXXXX`).
+    public static func temporaryDirectoryEnvironmentValue(_ path: String) -> String {
+        path.hasSuffix("/") ? path : path + "/"
+    }
+
+    /// Ensures `<home>/tmp` exists (created 0700 and owned by `uid`, or an
+    /// existing real directory owned by `uid`, never following a symlink).
+    /// Safe to call from both `root` (`lurosd`) and `mobile` (`Luros`).
     @discardableResult
     public static func ensureTemporaryDirectory(
         home: String? = nil,
@@ -117,11 +131,8 @@ public enum LurosControlDirectory {
         let dir = temporaryDirectory(home: home)
         let euid = geteuid()
         guard euid == 0 || euid == uid else { return nil }
-        if mkdir(dir, 0o700) == 0 {
-            if euid == 0 {
-                _ = lchown(dir, uid, gid)
-            }
-        } else if errno != EEXIST {
+        let created = mkdir(dir, 0o700) == 0
+        if !created, errno != EEXIST {
             return nil
         }
         let fd = open(dir, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
@@ -129,9 +140,14 @@ public enum LurosControlDirectory {
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0,
-              info.st_mode & S_IFMT == S_IFDIR,
-              info.st_uid == uid
+              info.st_mode & S_IFMT == S_IFDIR
         else { return nil }
+        if created, euid == 0 {
+            guard fchown(fd, uid, gid) == 0,
+                  fstat(fd, &info) == 0
+            else { return nil }
+        }
+        guard info.st_uid == uid else { return nil }
         return dir
     }
 
@@ -173,7 +189,8 @@ public enum LurosControlDirectory {
     }
 
     /// Removes one control directory when it is a real directory owned by
-    /// `expectedUID` containing nothing but `entryNames`.
+    /// `expectedUID` containing nothing but `entryNames`, and none of its lock
+    /// files are currently held by a live process.
     @discardableResult
     public static func removeKnownDirectory(at path: String, expectedUID: UInt32) -> Bool {
         let directory = open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
@@ -190,6 +207,25 @@ public enum LurosControlDirectory {
         guard let listed = listedNames(in: directory),
               listed.allSatisfy(entryNames.contains)
         else { return false }
+
+        var heldLocks: [Int32] = []
+        defer {
+            for fd in heldLocks {
+                close(fd)
+            }
+        }
+        for lockName in lockEntryNames where listed.contains(lockName) {
+            let lockFD = openat(directory, lockName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+            if lockFD < 0 {
+                if errno == ENOENT { continue }
+                return false
+            }
+            if flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
+                close(lockFD)
+                return false
+            }
+            heldLocks.append(lockFD)
+        }
 
         for name in listed {
             unlinkat(directory, name, 0)

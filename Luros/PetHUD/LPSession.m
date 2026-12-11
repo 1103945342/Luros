@@ -185,10 +185,9 @@ static BOOL LPIsRoothideRootName(NSString *name) {
     return check == (uint8_t)(value & 0xFF);
 }
 
-static NSString *LPMobileHome(void) {
-    NSString *source = NSBundle.mainBundle.bundlePath;
-    if (!source.length) source = NSBundle.mainBundle.executablePath;
-    NSArray<NSString *> *parts = [source pathComponents];
+static NSString *LPRoothideMobileHomeFromPath(NSString *path) {
+    if (!path.length) return nil;
+    NSArray<NSString *> *parts = [path pathComponents];
     NSMutableArray<NSString *> *prefix = [NSMutableArray array];
     BOOL found = NO;
     for (NSString *part in parts) {
@@ -199,12 +198,24 @@ static NSString *LPMobileHome(void) {
             break;
         }
     }
-    NSString *home = found
-        ? [@"/" stringByAppendingString:[[prefix arrayByAddingObjectsFromArray:@[@"var", @"mobile"]]
-                                         componentsJoinedByString:@"/"]]
-        : @"/var/mobile";
+    if (!found) return nil;
+    return [@"/" stringByAppendingString:[[prefix arrayByAddingObjectsFromArray:@[@"var", @"mobile"]]
+                                         componentsJoinedByString:@"/"]];
+}
+
+static NSString *LPMobileHome(void) {
+    NSString *home = LPRoothideMobileHomeFromPath(NSBundle.mainBundle.bundlePath);
+    if (!home) {
+        home = LPRoothideMobileHomeFromPath(NSBundle.mainBundle.executablePath);
+    }
+    if (!home) {
+        home = LPRoothideMobileHomeFromPath(NSProcessInfo.processInfo.environment[@"HOME"]);
+    }
+    if (!home) {
+        home = @"/var/mobile";
+    }
     // Strip leading `/private` so roothide paths stay 8 bytes shorter for `sun_path`.
-    if ([home hasPrefix:@"/private/var/"]) {
+    if ([home hasPrefix:@"/private/var/"] || [home isEqualToString:@"/private/var"]) {
         home = [home substringFromIndex:8];
     }
     return home;

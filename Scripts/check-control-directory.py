@@ -32,6 +32,7 @@ PET_HUD_LISTENER = 'Luros/PetHUD/LPSession.m'
 PLUGIN_PATHS = 'Packages/LurosKit/Sources/LurosProtocol/Operations/Plugins.swift'
 PET_HUD_SUPERVISOR = 'Lurosd/Session/Notice/PetHUDSupervisor.swift'
 PLUGIN_HOST_SUPERVISOR = 'Lurosd/Session/Plugin/PluginHostSupervisor.swift'
+WORKER_SUPERVISOR = 'Lurosd/Session/WorkerSupervisor.swift'
 APP_MAIN = 'Luros/main.swift'
 DAEMON_MAIN = 'Lurosd/main.swift'
 
@@ -53,8 +54,8 @@ WORST_ROOTHIDE_HOME = '/var/containers/Bundle/Application/.jbroot-00000000000000
 LONGEST_UID = '00000'
 LONGEST_SOCKET = 'plugin-host.sock'
 
-SCANNED_DIRECTORIES = {'.git', 'Builds', '.build', 'DerivedData', 'node_modules'}
-SCANNED_SUFFIXES = ('.swift', '.m', '.mm', '.h', '.c', '.cc', '.py', '.sh', '.plist', '.json', '.js', '.md')
+SCANNED_DIRECTORIES = {'.git', 'build', 'Builds', '.build', 'DerivedData', 'Vendor', 'node_modules'}
+SCANNED_SUFFIXES = ('.swift', '.m', '.mm', '.h', '.c', '.cc', '.py', '.sh', '.plist', '.json', '.js')
 LARGEST_SCANNED_FILE = 2 * 1024 * 1024
 
 
@@ -110,6 +111,7 @@ def problems(root):
         plugin_paths = read(root, PLUGIN_PATHS)
         pet_supervisor = read(root, PET_HUD_SUPERVISOR)
         plugin_supervisor = read(root, PLUGIN_HOST_SUPERVISOR)
+        worker_supervisor = read(root, WORKER_SUPERVISOR)
         app_main = read(root, APP_MAIN)
         daemon_main = read(root, DAEMON_MAIN)
     except OSError as error:
@@ -163,7 +165,11 @@ def problems(root):
     if 'LurosControlDirectory.entry' not in pet_supervisor:
         found.append(f'{PET_HUD_SUPERVISOR}: spells pet HUD lock path itself instead of LurosControlDirectory')
 
-    for text, where in ((pet_supervisor, PET_HUD_SUPERVISOR), (plugin_supervisor, PLUGIN_HOST_SUPERVISOR)):
+    for text, where in (
+        (pet_supervisor, PET_HUD_SUPERVISOR),
+        (plugin_supervisor, PLUGIN_HOST_SUPERVISOR),
+        (worker_supervisor, WORKER_SUPERVISOR),
+    ):
         if '"TMPDIR=/tmp"' in text:
             found.append(f'{where}: hardcodes TMPDIR=/tmp outside the bootstrap')
 

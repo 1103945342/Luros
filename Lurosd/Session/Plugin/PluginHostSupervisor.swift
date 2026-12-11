@@ -249,7 +249,7 @@ final class PluginHostSupervisor: @unchecked Sendable {
         let args = [executable, "--plugin-host"]
         let env = [
             "HOME=\(home)",
-            "TMPDIR=\(tmpDir)",
+            "TMPDIR=\(LurosControlDirectory.temporaryDirectoryEnvironmentValue(tmpDir))",
             "LUROS_PREFIX=\(prefix)",
             "PATH=\(prefix)/usr/bin:\(prefix)/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         ]

@@ -174,7 +174,7 @@ actor WorkerSupervisor {
             : (LurosControlDirectory.ensureTemporaryDirectory(home: home) ?? fallbackTmp)
         let environment = [
             "HOME=\(home)",
-            "TMPDIR=\(tmpDir)",
+            "TMPDIR=\(LurosControlDirectory.temporaryDirectoryEnvironmentValue(tmpDir))",
             "PATH=\(installRoot == "/" ? "" : installRoot)/usr/bin:/usr/bin:/bin",
             "DISABLE_TWEAKS=1",
             "LUROS_ROLE=\(key.role.rawValue)",

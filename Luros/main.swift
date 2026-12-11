@@ -28,7 +28,7 @@ if BootstrapRootPath.containing(Bundle.main.bundlePath) != nil {
             uid: geteuid(),
             gid: getegid()
         ) {
-            setenv("TMPDIR", safeTmp + "/", 1)
+            setenv("TMPDIR", LurosControlDirectory.temporaryDirectoryEnvironmentValue(safeTmp), 1)
         }
     }
 }

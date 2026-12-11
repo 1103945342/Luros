@@ -60,6 +60,14 @@ final class ControlDirectoryTests: XCTestCase {
         XCTAssertNotNil(tmpPath)
         XCTAssertEqual(lstat(tmpPath!, &info), 0)
         XCTAssertEqual(info.st_mode & S_IFMT, S_IFDIR)
+        XCTAssertEqual(
+            LurosControlDirectory.temporaryDirectoryEnvironmentValue(tmpPath!),
+            tmpPath! + "/"
+        )
+        XCTAssertEqual(
+            LurosControlDirectory.temporaryDirectoryEnvironmentValue(tmpPath! + "/"),
+            tmpPath! + "/"
+        )
     }
 
     func testRemoveKnownDirectoryOnlyRemovesExpectedEntriesAndNeverFollowsSymlinks() throws {
@@ -94,5 +102,21 @@ final class ControlDirectoryTests: XCTestCase {
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
         XCTAssertFalse(LurosControlDirectory.removeKnownDirectory(at: link.path, expectedUID: uid))
         XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
+
+        // 4. Directory holding an active flock on a lock file is left untouched,
+        // and removed cleanly once the lock is released.
+        let active = base.appendingPathComponent("active", isDirectory: true)
+        try FileManager.default.createDirectory(at: active, withIntermediateDirectories: false)
+        let lockURL = active.appendingPathComponent(LurosControlDirectory.petHUDLockName)
+        let sockURL = active.appendingPathComponent(LurosControlDirectory.petHUDSocketName)
+        try Data().write(to: sockURL)
+        let lockFD = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        XCTAssertGreaterThanOrEqual(lockFD, 0)
+        XCTAssertEqual(flock(lockFD, LOCK_EX | LOCK_NB), 0)
+        XCTAssertFalse(LurosControlDirectory.removeKnownDirectory(at: active.path, expectedUID: uid))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockURL.path))
+        close(lockFD)
+        XCTAssertTrue(LurosControlDirectory.removeKnownDirectory(at: active.path, expectedUID: uid))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: active.path))
     }
 }
