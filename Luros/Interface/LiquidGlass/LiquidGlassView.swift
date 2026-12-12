@@ -657,12 +657,11 @@ open class LiquidGlassView: UIView, LiquidGlassRenderable {
     open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
-            if let sourceView = LiquidGlassHelpers.resolveBackdropSource(for: self, explicitSource: backdropSourceView) {
-                LiquidGlassBackdropCache.shared.invalidate(for: sourceView)
-            }
-            updateAccessibilityState()
+            lastFingerprint = nil
             needsRender = true
-            LiquidGlassScheduler.shared.wake(minimumDuration: 0.30)
+            updateAccessibilityState()
+            LiquidGlassBackdropCache.shared.scheduleAppearanceRefresh()
+            LiquidGlassScheduler.shared.wake(minimumDuration: 0.45)
         } else if traitCollection.displayScale != previousTraitCollection?.displayScale {
             setNeedsLayout()
         }

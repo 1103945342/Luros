@@ -543,6 +543,15 @@ open class LiquidGlassSlider: UIControl {
         layoutThumbAndTrack()
     }
 
+    open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            trackView.backgroundColor = UIColor.label.withAlphaComponent(0.16)
+            fillTrackView.backgroundColor = activeTrackColor
+            LiquidGlassBackdropCache.shared.scheduleAppearanceRefresh()
+        }
+    }
+
     private func layoutThumbAndTrack() {
         let trackHeight: CGFloat = 7
         let thumbW: CGFloat = 38
@@ -812,6 +821,14 @@ open class LiquidGlassSwitch: UIControl, LurosToggleControl {
         updateTrackColor()
         if window != nil {
             LiquidGlass.invalidateBackdrop(for: refractionStage)
+        }
+    }
+
+    open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            updateTrackColor()
+            LiquidGlassBackdropCache.shared.scheduleAppearanceRefresh()
         }
     }
 

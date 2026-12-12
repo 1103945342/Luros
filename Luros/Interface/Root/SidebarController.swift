@@ -265,6 +265,9 @@ final class SidebarController: UIViewController {
         super.traitCollectionDidChange(previousTraitCollection)
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
             invalidateBackdrop()
+            if #unavailable(iOS 26) {
+                LiquidGlassBackdropCache.shared.scheduleAppearanceRefresh()
+            }
         }
     }
 

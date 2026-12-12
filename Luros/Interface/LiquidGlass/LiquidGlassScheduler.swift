@@ -62,6 +62,12 @@ final class LiquidGlassScheduler {
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(appWillEnterForeground),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(accessibilityDidChange),
             name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             object: nil
@@ -148,7 +154,7 @@ final class LiquidGlassScheduler {
 
     @objc private func appWillEnterForeground() {
         isAppActive = true
-        wake(minimumDuration: 0.35)
+        wake(minimumDuration: 0.45)
     }
 
     @objc private func accessibilityDidChange() {

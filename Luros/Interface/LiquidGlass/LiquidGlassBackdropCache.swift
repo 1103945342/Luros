@@ -216,6 +216,7 @@ final class LiquidGlassBackdropCache {
 
     private let entries = NSMapTable<UIView, BackdropEntry>.weakToStrongObjects()
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private var pendingAppearanceWork: [DispatchWorkItem] = []
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -236,10 +237,19 @@ final class LiquidGlassBackdropCache {
             name: UIApplication.willEnterForegroundNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        for work in pendingAppearanceWork {
+            work.cancel()
+        }
     }
 
     func invalidate(for sourceView: UIView) {
@@ -255,6 +265,24 @@ final class LiquidGlassBackdropCache {
             entry.isDirty = true
         }
         LiquidGlassScheduler.shared.wake(minimumDuration: 0.30)
+    }
+
+    /// Invalidates all backdrop caches immediately and again after UIKit finishes
+    /// committing dynamic-color redraws and blur recomposition for a Dark/Light switch.
+    func scheduleAppearanceRefresh() {
+        invalidateAll()
+        for work in pendingAppearanceWork {
+            work.cancel()
+        }
+        pendingAppearanceWork.removeAll()
+        for delay in [0.06, 0.28] {
+            let work = DispatchWorkItem { [weak self] in
+                self?.invalidateAll()
+                LiquidGlassScheduler.shared.wake(minimumDuration: 0.45)
+            }
+            pendingAppearanceWork.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
     }
 
     func updateExternalBackdrop(
@@ -286,7 +314,11 @@ final class LiquidGlassBackdropCache {
     }
 
     @objc private func appWillEnterForeground() {
-        LiquidGlassScheduler.shared.wake(minimumDuration: 0.35)
+        scheduleAppearanceRefresh()
+    }
+
+    @objc private func appDidBecomeActive() {
+        scheduleAppearanceRefresh()
     }
 
     /// Returns a ready-to-sample `BackdropEntry` for `sourceView`, capturing and building
@@ -356,6 +388,9 @@ final class LiquidGlassBackdropCache {
         let alreadyCapturedThisTick = (entry.lastCaptureTime == timestamp)
 
         var shouldCapture = needsInitial || entry.isDirty || styleChanged || methodChanged
+        if styleChanged && !needsInitial {
+            scheduleAppearanceRefresh()
+        }
         let slotCount = 3
 
         if !shouldCapture && !alreadyCapturedThisTick {
@@ -519,19 +554,21 @@ final class LiquidGlassBackdropCache {
             }
         }
 
-        switch captureMethod {
-        case .layerRender:
-            let originOffsetX = captureRect.origin.x - sourceView.bounds.origin.x
-            let originOffsetY = captureRect.origin.y - sourceView.bounds.origin.y
-            ctx.translateBy(x: -originOffsetX, y: -originOffsetY)
-            sourceView.layer.render(in: ctx)
-        case .drawHierarchy:
-            UIGraphicsPushContext(ctx)
-            sourceView.drawHierarchy(
-                in: CGRect(origin: .zero, size: sourceView.bounds.size),
-                afterScreenUpdates: false
-            )
-            UIGraphicsPopContext()
+        sourceView.traitCollection.performAsCurrent {
+            switch captureMethod {
+            case .layerRender:
+                let originOffsetX = captureRect.origin.x - sourceView.bounds.origin.x
+                let originOffsetY = captureRect.origin.y - sourceView.bounds.origin.y
+                ctx.translateBy(x: -originOffsetX, y: -originOffsetY)
+                sourceView.layer.render(in: ctx)
+            case .drawHierarchy:
+                UIGraphicsPushContext(ctx)
+                sourceView.drawHierarchy(
+                    in: CGRect(origin: .zero, size: sourceView.bounds.size),
+                    afterScreenUpdates: false
+                )
+                UIGraphicsPopContext()
+            }
         }
 
         if needsTransaction {

@@ -736,6 +736,7 @@ final class RootInterfaceController: UIViewController {
                 let button = LiquidGlassBarButton(
                     shape: .circle(diameter: 38),
                     image: UIImage(systemName: symbolName),
+                    shadowOpacity: 0,
                 )
                 button.accessibilityLabel = label
                 button.backdropSourceView = (controller as? ChatController)?.backdropSourceView

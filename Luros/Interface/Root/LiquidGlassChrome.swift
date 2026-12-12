@@ -245,15 +245,19 @@ final class LiquidGlassBarButton: UIButton {
         set { glassView.captureMethod = newValue }
     }
 
+    /// `shadowOpacity` is 0 for a button hosted in a navigation bar: UIKit clips a
+    /// custom bar item to its own frame, which turns a soft shadow into a gray smudge
+    /// at the corners of the circle.
     init(
         shape: Shape = .circle(),
         image: UIImage? = nil,
         title: String? = nil,
-        pointSize: CGFloat? = nil
+        pointSize: CGFloat? = nil,
+        shadowOpacity: CGFloat = 0.14
     ) {
         self.buttonShape = shape
 
-        let config = LiquidGlassPreset.control(shadowOpacity: 0.14)
+        let config = LiquidGlassPreset.control(shadowOpacity: shadowOpacity)
 
         let lgShape: LiquidGlassShape = switch shape {
         case .circle: .circle
@@ -269,7 +273,7 @@ final class LiquidGlassBarButton: UIButton {
         clipsToBounds = false
         glassView.isUserInteractionEnabled = false
         glassView.captureScale = 1.0
-        LiquidGlassPreset.bind(glassView) { LiquidGlassPreset.control(shadowOpacity: 0.14) }
+        LiquidGlassPreset.bind(glassView) { LiquidGlassPreset.control(shadowOpacity: shadowOpacity) }
         insertSubview(glassView, at: 0)
 
         var buttonConfig = UIButton.Configuration.plain()

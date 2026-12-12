@@ -229,7 +229,8 @@ final class ChatController: UIViewController {
         } else {
             let button = LiquidGlassBarButton(
                 shape: .circle(diameter: 38),
-                image: UIImage(systemName: "ellipsis")
+                image: UIImage(systemName: "ellipsis"),
+                shadowOpacity: 0
             )
             button.accessibilityLabel = String(localized: "More")
             button.backdropSourceView = backdropStage
@@ -362,6 +363,7 @@ final class ChatController: UIViewController {
         view.addGestureRecognizer(keyboardDismissTap)
 
         replaceMessageList()
+        topBlur.backdropSourceView = backdropStage
         view.addSubview(topBlur)
 
         pluginBannerView.isHidden = true
