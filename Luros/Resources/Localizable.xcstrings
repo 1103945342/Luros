@@ -31292,6 +31292,28 @@
         }
       }
     },
+    "Clear Glass": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Glass"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透亮玻璃"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透亮玻璃"
+          }
+        }
+      }
+    },
     "Clear Instructions": {
       "extractionState": "manual",
       "localizations": {
@@ -81126,6 +81148,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在連結儲存庫"
+          }
+        }
+      }
+    },
+    "Liquid Glass": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Liquid Glass"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "液态玻璃"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "液態玻璃"
           }
         }
       }
@@ -186801,6 +186845,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "適用於：%@"
+          }
+        }
+      }
+    },
+    "Uses frosted Regular glass by default. Turn on for crystal-clear glass.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses frosted Regular glass by default. Turn on for crystal-clear glass."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认使用磨砂常规玻璃，开启后切换为透亮玻璃。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預設使用霧面常規玻璃，開啟後切換為透亮玻璃。"
           }
         }
       }
