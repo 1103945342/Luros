@@ -173603,6 +173603,89 @@
         }
       }
     },
+    "Turn off to use classic system materials, menus, and controls.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn off to use classic system materials, menus, and controls."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭后将恢复为经典的系统毛玻璃材质、菜单与控件样式。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉後將恢復為經典的系統毛玻璃材質、選單與控制項樣式。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフにすると、従来のシステムマテリアル・メニュー・コントロールに戻ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끄면 기존의 기본 시스템 재질, 메뉴 및 제어기를 사용합니다."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "أوقفه لاستخدام مواد النظام والقوائم وعناصر التحكم الكلاسيكية."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deaktivieren, um klassische Systemmaterialien, Menüs und Steuerelemente zu verwenden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactívalo para usar los materiales, menús y controles clásicos del sistema."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Désactivez pour retrouver les matériaux, menus et contrôles classiques du système."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disattiva per usare materiali, menu e controlli classici di sistema."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desative para usar materiais, menus e controles clássicos do sistema."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключите, чтобы вернуть классические системные материалы, меню и элементы управления."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tắt để dùng chất liệu, trình đơn và điều khiển hệ thống cổ điển."
+          }
+        }
+      }
+    },
     "Turning On GitHub Pages": {
       "localizations": {
         "ar": {

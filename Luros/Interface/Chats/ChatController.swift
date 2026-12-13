@@ -217,8 +217,20 @@ final class ChatController: UIViewController {
         super.init(nibName: nil, bundle: nil)
         navigationItem.titleView = titleView
         navigationItem.largeTitleDisplayMode = .never
-        let more: UIBarButtonItem
+        configureMoreBarButton()
+    }
+
+    private func configureMoreBarButton() {
+        let useNativeMenu: Bool
         if #available(iOS 26, *) {
+            useNativeMenu = true
+        } else {
+            useNativeMenu = !LiquidGlassAppearance.isEnabled
+        }
+        let more: UIBarButtonItem
+        if useNativeMenu {
+            activeMorphMenu?.dismiss(animated: false)
+            activeMorphMenu = nil
             more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: nil)
             more.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self, weak more] completion in
                 guard let self, let more else { completion([]); return }
@@ -477,6 +489,12 @@ final class ChatController: UIViewController {
             name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             object: nil,
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(liquidGlassAppearanceChanged),
+            name: LiquidGlassAppearance.changed,
+            object: nil,
+        )
         updateModelSelection()
         composer.setBackdropSourceView(backdropStage)
         view.addSubview(composer)
@@ -583,9 +601,14 @@ final class ChatController: UIViewController {
             latestConfiguration.baseBackgroundColor = .secondarySystemGroupedBackground
         } else if #available(iOS 26, *) {
             latestConfiguration = .glass()
-        } else {
+        } else if LiquidGlassAppearance.isEnabled {
             latestConfiguration = .plain()
             latestConfiguration.background.backgroundColor = .clear
+        } else {
+            latestConfiguration = .plain()
+            latestConfiguration.background.customView = UIVisualEffectView(
+                effect: UIBlurEffect(style: .systemMaterial),
+            )
         }
         latestConfiguration.image = UIImage(systemName: "chevron.down")
         latestConfiguration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
@@ -601,7 +624,7 @@ final class ChatController: UIViewController {
         let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         latestMessageButton.configuration = Self.latestButtonConfiguration(reduceTransparency: reduceTransparency)
         if let latestMessageGlassView {
-            latestMessageGlassView.isHidden = reduceTransparency
+            latestMessageGlassView.isHidden = reduceTransparency || !LiquidGlassAppearance.isEnabled
             latestMessageButton.sendSubviewToBack(latestMessageGlassView)
         }
         if reduceTransparency {
@@ -1596,6 +1619,13 @@ final class ChatController: UIViewController {
 
     @objc private func modelParametersChanged() {
         ensureModelSelection()
+    }
+
+    @objc private func liquidGlassAppearanceChanged() {
+        if #unavailable(iOS 26) {
+            configureMoreBarButton()
+            applyTransparencyPreferences()
+        }
     }
 
     /// The list scrolls clear of the composer, and of the keyboard under it.
